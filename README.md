@@ -103,3 +103,48 @@ uv run python scripts/problem_compiler.py --problem symplectic --dim 16 --out pr
 ./scripts/launch_constellation.sh
 ```
 *Launches `seethestars` to observe the critical phase transition $\lambda^*$ across algebraic space.*
+
+---
+
+## Example Problem: Putnam 1986 B6 (Symplectic Identity)
+
+### Problem Statement
+Let $A, B, C, D$ be $n \times n$ matrices with entries in a field $F$ such that:
+1. $A B^T$ is symmetric ($A B^T = B A^T$)
+2. $C D^T$ is symmetric ($C D^T = D C^T$)
+3. $A D^T - B C^T = I_n$
+
+Prove that:
+$$A^T D - C^T B = I_n$$
+
+### Symplectic Reduction
+The conditions define the requirement that a block matrix $M \in \mathbb{R}^{2n \times 2n}$ belongs to the symplectic Lie group $Sp(2n, \mathbb{R})$:
+$$M = \begin{pmatrix} A & B \\ C & D \end{pmatrix}, \quad \Omega = \begin{pmatrix} 0 & I_n \\ -I_n & 0 \end{pmatrix}$$
+
+Expanding $M \Omega M^T = \Omega$ yields:
+$$A B^T - B A^T = 0, \quad C D^T - D C^T = 0, \quad A D^T - B C^T = I_n$$
+Because $M$ is symplectic, its inverse is $M^{-1} = -\Omega M^T \Omega$, which implies $M^T \Omega M = \Omega$.
+The $(1, 2)$ block of $M^T \Omega M = \Omega$ is precisely:
+$$A^T D - C^T B = I_n$$
+
+In Noyer, this belongs to **Archetype 2: Symplectic Invariant Recovery**. For $n = 4$, the problem operates in active dimension $d = 2n = 8$.
+
+### CLI Bash Commands
+
+```bash
+# 1. Compile problem JSON into an 18,496-byte 64-byte aligned binary descriptor and C struct
+uv run python scripts/problem_compiler.py \
+  --spec problems/putnam_1986_b6.json \
+  --out problems/putnam_1986_b6.bin \
+  --export-c problems/putnam_1986_b6.c
+
+# 2. Run step-by-step solver and extract the un-scrambling certificate word
+uv run python scripts/solve_putnam_1986_b6.py
+
+# 3. Run native C verification suite for Putnam 1986 B6
+./bin/test_putnam_1986_b6
+
+# 4. Run standalone demo loading the binary problem descriptor
+./bin/noyer_demo 1 8 0.3 problems/putnam_1986_b6.bin
+```
+

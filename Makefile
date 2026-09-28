@@ -13,7 +13,8 @@ LIB_SHARED = $(BIN_DIR)/libnoyer.so
 
 TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_lie_solvability \
-            $(BIN_DIR)/test_symplectic_16
+            $(BIN_DIR)/test_symplectic_16 \
+            $(BIN_DIR)/test_putnam_1986_b6
 
 ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16 $(BIN_DIR)/seethestars
 
@@ -42,6 +43,9 @@ $(BIN_DIR)/test_lie_solvability: $(TEST_DIR)/test_lie_solvability.c $(OBJS) | $(
 $(BIN_DIR)/test_symplectic_16: $(TEST_DIR)/test_symplectic_16.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_symplectic_16.c $(OBJS) $(LDFLAGS) -o $@
 
+$(BIN_DIR)/test_putnam_1986_b6: $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) $(LDFLAGS) -o $@
+
 $(BIN_DIR)/noyer_demo: $(OCEAN_DIR)/noyer.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(OCEAN_DIR)/noyer.c $(LDFLAGS) -o $@
 
@@ -63,6 +67,8 @@ test: $(TEST_BINS)
 	./$(BIN_DIR)/test_lie_solvability
 	@echo "Running test_symplectic_16..."
 	./$(BIN_DIR)/test_symplectic_16
+	@echo "Running test_putnam_1986_b6..."
+	./$(BIN_DIR)/test_putnam_1986_b6
 	@echo "All tests passed successfully!"
 
 clean:

@@ -29,6 +29,10 @@ int main(int argc, char** argv) {
     if (argc > 1) benchmark = atoi(argv[1]);
     if (argc > 2) dim = atoi(argv[2]);
     if (argc > 3) lambda = (float)atof(argv[3]);
+    if (argc > 4) {
+        printf("Loading custom problem descriptor: %s\n", argv[4]);
+        load_problem_descriptor(argv[4]);
+    }
 
     printf("Starting Noyer Standalone Demo...\n");
     printf("Benchmark: %d, Dim: %d, Initial Lambda: %.2f\n", benchmark, dim, lambda);
