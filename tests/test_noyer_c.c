@@ -164,17 +164,40 @@ static void test_finite_horizon_undiscounted(void) {
     float r2 = shaping_weight * (l1 - l0) - step_penalty; // -1.01
     float sum_cycle = r1 + r2;
     assert(fabsf(sum_cycle - (-0.02f)) < 1e-6f); // Net loss on cycle
-    // Truncation potential shaping neutralization check:
-    // Agent reduces loss from L_0 = 5.0 to L_T = 2.0 over 32 steps but stalls without solving
-    float l_start = 5.0f;
-    float l_end = 2.0f;
+    // Terminal distance penalty checks (Option A):
+    float beta = 2.0f;
+    float c_fail = 5.0f;
     int max_ticks = 32;
-    float unearned_gain = shaping_weight * (l_start - l_end); // +3.0
-    float raw_return = unearned_gain - (float)max_ticks * step_penalty; // +2.68
-    float trunc_penalty = -unearned_gain; // -3.0
-    float net_return = raw_return + trunc_penalty;
-    assert(fabsf(net_return - (-0.32f)) < 1e-6f); // Strictly negative -0.32!
-    printf("  -> PASS: Idling, cyclic, and stalled truncation trajectories produce strictly negative returns.\n");
+
+    // 1. Full-episode idling / NOOP trajectory: L_0 = 5.0 -> L_32 = 5.0
+    float l_start = 5.0f;
+    float l_idle_end = 5.0f;
+    float step_gain_idle = shaping_weight * (l_start - l_idle_end) - (float)max_ticks * step_penalty; // -0.32
+    float trunc_pen_idle = -(beta * l_idle_end + c_fail); // -15.0
+    float g_idle = step_gain_idle + trunc_pen_idle; // -15.32
+    assert(fabsf(g_idle - (-15.32f)) < 1e-6f);
+    assert(g_idle < 0.0f); // Strictly negative!
+
+    // 2. Agent A (Good progress): L_0 = 5.0 -> L_32 = 0.05 (99% solved)
+    float l_good_end = 0.05f;
+    float step_gain_good = shaping_weight * (l_start - l_good_end) - (float)max_ticks * step_penalty; // +4.63
+    float trunc_pen_good = -(beta * l_good_end + c_fail); // -5.10
+    float g_good = step_gain_good + trunc_pen_good; // -0.47
+    assert(fabsf(g_good - (-0.47f)) < 1e-6f);
+
+    // 3. Advantage ranking preservation:
+    float delta_g = g_good - g_idle; // +14.85
+    assert(delta_g > 14.0f); // Massive dense gradient separating progress from idling!
+
+    // 4. High-lambda deep scramble progress credit: L_0 = 7.5 -> L_32 = 0.005
+    float l_deep_start = 7.5f;
+    float l_deep_end = 0.005f;
+    float step_gain_deep = shaping_weight * (l_deep_start - l_deep_end) - (float)max_ticks * step_penalty; // 7.495 - 0.32 = +7.175
+    float trunc_pen_deep = -(beta * l_deep_end + c_fail); // -5.01
+    float g_deep = step_gain_deep + trunc_pen_deep; // +2.165
+    assert(g_deep > 2.0f && g_deep < 2.5f); // Valid progress credit, dwarfed by +100 solve jackpot!
+
+    printf("  -> PASS: Option A terminal distance penalty preserves dense advantage gradient and forbids reward farming.\n");
 }
 
 // Test 6: Online Peephole Rewriter
@@ -220,6 +243,33 @@ static void test_scramble_length(void) {
     printf("  -> PASS: k(lambda) >= 1 strictly guaranteed across entire [0, 1] interval.\n");
 }
 
+// Test 8: Hardened Inverted Range NaN & Divergence Guard
+static void test_hardened_divergence_guard(void) {
+    printf("[TEST 8] Testing Hardened IEEE-754 Divergence Guard !(L >= 0.0f && L <= 100.0f)...\n");
+    float nan_val = 0.0f / 0.0f;          // NAN
+    float pos_inf = 1.0f / 0.0f;          // +INFINITY
+    float neg_inf = -1.0f / 0.0f;         // -INFINITY
+    float overflow_loss = 150.0f;
+    float negative_loss = -0.5f;
+
+    // Macro replicating the exact hardened guard in c_step()
+    #define IS_DIVERGED(L) (!( (L) >= 0.0f && (L) <= 100.0f ))
+
+    assert(IS_DIVERGED(nan_val));
+    assert(IS_DIVERGED(pos_inf));
+    assert(IS_DIVERGED(neg_inf));
+    assert(IS_DIVERGED(overflow_loss));
+    assert(IS_DIVERGED(negative_loss));
+
+    // Valid losses must NOT trip the guard
+    assert(!IS_DIVERGED(0.0f));
+    assert(!IS_DIVERGED(0.05f));
+    assert(!IS_DIVERGED(1.5f));
+    assert(!IS_DIVERGED(50.0f));
+    assert(!IS_DIVERGED(100.0f));
+    printf("  -> PASS: All IEEE-754 NaNs, infinities, and overflows strictly caught by inverted range test.\n");
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -232,6 +282,7 @@ int main(void) {
     test_finite_horizon_undiscounted();
     test_peephole_rewriter();
     test_scramble_length();
+    test_hardened_divergence_guard();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");

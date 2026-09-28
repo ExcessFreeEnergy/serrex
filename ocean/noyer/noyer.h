@@ -101,10 +101,11 @@ typedef struct {
 
     // Reward hyperparameters
     float prev_loss;
-    float initial_loss; // Initial loss L_0 for truncation shaping neutralization
     float shaping_weight;
     float step_penalty;
     float solve_threshold;
+    float trunc_distance_penalty;
+    float trunc_failure_cost;
 
     Client* client;
 } Noyer;
@@ -201,10 +202,7 @@ static inline void c_reset(Noyer* env) {
         env->dim,
         env->base_norm
     );
-
-    // Save initial loss L_0 for potential shaping truncation neutralization
-    env->initial_loss = env->prev_loss;
-
+ 
     // Write initial observation
     write_observation(env, env->prev_loss, 0.0f);
 }
@@ -239,7 +237,7 @@ static inline void c_step(Noyer* env) {
         env->inv_table
     );
 
-    // Evaluate new loss
+    // 1. Evaluate loss and terminal conditions
     float current_loss = compute_loss(
         env->loss_mode,
         env->mat_a,
@@ -249,54 +247,46 @@ static inline void c_step(Noyer* env) {
         env->base_norm
     );
 
-    // Divergence guard (Fibonacci growth / Arnold cat map overflow protection)
-    if (current_loss > 100.0f || isnan(current_loss) || isinf(current_loss)) {
-        float step_rew = -10.0f;
-        env->rewards[0] = step_rew;
-        env->episode_return += step_rew;
-        env->terminals[0] = 1.0f;
-        env->log.episode_length += env->tick;
-        env->log.episode_return += env->episode_return;
-        env->log.n += 1.0f;
-        c_reset(env);
-        env->prev_loss = compute_loss(env->loss_mode, env->mat_a, env->mat_b, env->target_mask, env->dim, env->base_norm);
-        return;
-    }
+    // Hardened IEEE-754 range test: catches NaN, +Inf, -Inf, and values > 100.0f
+    bool diverged = !(current_loss >= 0.0f && current_loss <= 100.0f);
+    bool solved = (!diverged) && (current_loss < env->solve_threshold);
+    bool truncated = (!diverged) && (!solved) && (env->tick >= env->max_steps);
+    bool terminated = (diverged || solved || truncated);
 
-    float loss_delta = env->prev_loss - current_loss;
+    float loss_delta = diverged ? 0.0f : (env->prev_loss - current_loss);
 
-    // Undiscounted step reward: R = alpha * (L_t - L_{t+1}) - c_step
-    float step_rew = env->shaping_weight * loss_delta - env->step_penalty;
-
-    bool solved = (current_loss < env->solve_threshold);
-    bool truncated = (env->tick >= env->max_steps);
-    bool terminated = (solved || truncated);
-
-    if (solved) {
-        step_rew += 100.0f; // Terminal solve jackpot
-        env->terminals[0] = 1.0f;
-    } else if (truncated) {
-        // Neutralize unearned potential shaping on truncation:
-        // Strip out alpha * (L_0 - L_T) so the net trajectory sum telescopes to:
-        // sum_{t=0}^{T-1} R_t = -T * c_{step} = -32 * 0.01 = -0.32 < 0.
-        // Prevents policy from harvesting positive returns on stalled partial reductions!
-        step_rew -= env->shaping_weight * (env->initial_loss - current_loss);
+    // 2. Compute step reward and terminal adjustments
+    float step_rew = 0.0f;
+    if (diverged) {
+        step_rew = -10.0f;
         env->terminals[0] = 1.0f;
     } else {
-        env->terminals[0] = 0.0f;
+        step_rew = env->shaping_weight * loss_delta - env->step_penalty;
+        if (solved) {
+            step_rew += 100.0f; // Terminal solve jackpot
+            env->terminals[0] = 1.0f;
+        } else if (truncated) {
+            // Option A: Terminal distance penalty
+            // Preserves dense advantage ranking between near-solves and idling/drifting
+            step_rew -= (env->trunc_distance_penalty * current_loss + env->trunc_failure_cost);
+            env->terminals[0] = 1.0f;
+        } else {
+            env->terminals[0] = 0.0f;
+        }
     }
 
     env->rewards[0] = step_rew;
     env->episode_return += step_rew;
 
+    // 3. Unified terminal handling, logging, and auto-reset
     if (terminated) {
-        // Log telemetry
+        // Record telemetry
         env->log.score += (solved ? 1.0f : 0.0f);
         env->log.episode_return += env->episode_return;
         env->log.episode_length += env->tick;
-        env->log.perf += (env->episode_return > 0.0f ? env->episode_return / 100.0f : 0.0f);
+        env->log.perf += (solved ? 1.0f : 0.0f) * (1.0f - (float)env->tick / (float)env->max_steps);
         env->log.lambda_param += env->lambda;
-        env->log.obstruction_norm += current_loss;
+        env->log.obstruction_norm += diverged ? 100.0f : current_loss;
         env->log.success_rate += (solved ? 1.0f : 0.0f);
         if (env->lambda >= 0.5f && !solved) {
             env->log.critical_phase_hit += 1.0f;
@@ -316,21 +306,14 @@ static inline void c_step(Noyer* env) {
             env->homotopy_step
         );
 
-        // Auto-reset on termination (PufferLib standard)
+        // Auto-reset on termination (internally re-anchors prev_loss and resets state)
         c_reset(env);
-        // Explicitly re-anchor prev_loss to eliminate phantom negative rewards on step 0
-        env->prev_loss = compute_loss(
-            env->loss_mode,
-            env->mat_a,
-            env->mat_b,
-            env->target_mask,
-            env->dim,
-            env->base_norm
-        );
     } else {
         env->prev_loss = current_loss;
-        write_observation(env, current_loss, loss_delta);
     }
+
+    // 4. Always write observation for the vector client
+    write_observation(env, env->prev_loss, loss_delta);
 }
 
 // Interactive Raylib Renderer
@@ -478,6 +461,8 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->step_penalty = (step_penalty > 0.0f) ? step_penalty : 0.01f;
     env->shaping_weight = (shaping_weight > 0.0f) ? shaping_weight : 1.0f;
     env->solve_threshold = DEFAULT_SOLVE_THRESHOLD;
+    env->trunc_distance_penalty = DEFAULT_TRUNC_DISTANCE_PENALTY;
+    env->trunc_failure_cost = DEFAULT_TRUNC_FAILURE_COST;
     env->client = NULL;
     memset(&env->log, 0, sizeof(Log));
 

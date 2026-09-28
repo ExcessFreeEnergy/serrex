@@ -21,6 +21,10 @@ _Static_assert(NOYER_DIM % 2 == 0, "NOYER_DIM must be an even integer");
 #define MAX_COEFFS (MAX_DIM * MAX_DIM)
 #define NUM_TELEMETRY 10
 
+// Default terminal reward penalty hyperparameters
+#define DEFAULT_TRUNC_DISTANCE_PENALTY 2.0f
+#define DEFAULT_TRUNC_FAILURE_COST     5.0f
+
 // 32-byte AVX alignment macro
 #define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY)
 #define OBS_PADDING ((8 - (RAW_OBS_SIZE % 8)) % 8)
