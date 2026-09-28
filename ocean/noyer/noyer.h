@@ -7,6 +7,14 @@
 #include <stdbool.h>
 #include <math.h>
 
+typedef float obs_t;
+
+#if __has_include("pufferenv.h")
+#include "pufferenv.h"
+#else
+#include "../../include/pufferenv.h"
+#endif
+
 #if __has_include("noyer_core.h")
 #include "noyer_core.h"
 #include "opcodes.h"
@@ -28,7 +36,7 @@
 #endif
 
 // 40-byte float-packed Log struct adhering to PufferLib ABI
-typedef struct {
+struct Log {
     float perf;
     float score;
     float episode_return;
@@ -39,7 +47,7 @@ typedef struct {
     float critical_phase_hit;
     float steps_saved;
     float n; // Required as the last field!
-} Log;
+};
 
 #if defined(__cplusplus)
 static_assert(sizeof(Log) % sizeof(float) == 0, "Log must be float-packed");
@@ -50,7 +58,7 @@ _Static_assert(sizeof(Log) % sizeof(float) == 0, "Log must be float-packed");
 typedef struct Client Client;
 
 // PufferLib Environment Struct for Noyer
-typedef struct {
+struct Env {
     Log log;                     // Required field
     float* observations;         // Required field (OBS_SIZE floats)
     float* actions;              // Required field (1 float holding opcode)
@@ -108,7 +116,8 @@ typedef struct {
     float trunc_failure_cost;
 
     Client* client;
-} Noyer;
+};
+typedef struct Env Noyer;
 
 // Helper to write observation vector with AVX 32-byte alignment
 static inline void write_observation(Noyer* env, float current_loss, float loss_delta) {
@@ -508,6 +517,47 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
         mat_identity_f(env->target_mask, d);
         env->base_norm = (float)d;
     }
+}
+
+// Canonical PufferLib 5.0 C Environment Interface
+void puf_init(Env* env, Dict* kwargs) {
+    int benchmark = (int)dict_get_default(kwargs, "benchmark", 0.0);
+    int dim = (int)dict_get_default(kwargs, "dim", 8.0);
+    int max_steps = (int)dict_get_default(kwargs, "max_steps", 32.0);
+    float lambda_init = (float)dict_get_default(kwargs, "lambda", 0.0);
+    float step_penalty = (float)dict_get_default(kwargs, "step_penalty", 0.01);
+    float shaping_weight = (float)dict_get_default(kwargs, "shaping_weight", 1.0);
+
+    init_noyer_env(env, benchmark, dim, max_steps, lambda_init, step_penalty, shaping_weight);
+}
+
+void puf_reset(Env* env) {
+    c_reset(env);
+}
+
+void puf_step(Env* env) {
+    c_step(env);
+}
+
+void puf_render(Env* env) {
+    c_render(env);
+}
+
+void puf_close(Env* env) {
+    c_close(env);
+}
+
+void puf_log(Log* log, Dict* out) {
+    dict_set(out, "perf", log->perf);
+    dict_set(out, "score", log->score);
+    dict_set(out, "episode_return", log->episode_return);
+    dict_set(out, "episode_length", log->episode_length);
+    dict_set(out, "lambda_param", log->lambda_param);
+    dict_set(out, "obstruction_norm", log->obstruction_norm);
+    dict_set(out, "success_rate", log->success_rate);
+    dict_set(out, "critical_phase_hit", log->critical_phase_hit);
+    dict_set(out, "steps_saved", log->steps_saved);
+    dict_set(out, "n", log->n);
 }
 
 #endif // PUFFER_OCEAN_NOYER_H

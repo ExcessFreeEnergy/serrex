@@ -15,7 +15,7 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_lie_solvability \
             $(BIN_DIR)/test_symplectic_16
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16 $(BIN_DIR)/seethestars
 
 .PHONY: all clean test
 
@@ -50,6 +50,11 @@ $(BIN_DIR)/bench_sps: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 
 $(BIN_DIR)/bench_sps_16: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellation/cJSON.c | $(BIN_DIR)
+	$(CC) -O2 vendor/constellation/constellation.c vendor/constellation/cJSON.c \
+		-Ivendor/constellation -I/usr/local/include -L/usr/local/lib \
+		-lraylib -lGL -lX11 -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
 
 test: $(TEST_BINS)
 	@echo "Running test_noyer_c..."

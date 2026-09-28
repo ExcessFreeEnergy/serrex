@@ -49,10 +49,13 @@ noyer/
 │   ├── engine.c            # AVX2/FMA 8x8 unrolled matmul and generic kernels
 │   └── rewriter.c          # Stack-based peephole rewriter
 ├── ocean/noyer/            # PufferLib 5.0 Ocean environment
-│   ├── noyer.h             # PufferLib C environment (c_reset, c_step, c_render, c_close)
-│   ├── binding.c           # PufferLib static vector environment binding
+│   ├── noyer.h             # PufferLib 5.0 C environment (puf_*, c_*)
 │   └── noyer.c             # Standalone desktop executable & interactive Raylib visualizer
-├── config/                 # PufferLib configuration
+├── vendor/                 # Self-contained third-party dependencies
+│   └── constellation/      # Local Constellation radar visualizer (seethestars)
+├── resources/              # Project runtime data
+│   └── constellation/      # Local Constellation radar telemetry exports
+├── config/                 # Configuration
 │   └── noyer.ini           # Training configuration (4096 agents, gamma=1.0)
 ├── tests/                  # C verification test suite
 │   ├── test_noyer_c.c      # Core mathematical and algorithmic unit tests
@@ -63,8 +66,8 @@ noyer/
 │   ├── problem_compiler.py # Compiles targets into 64-byte aligned binary descriptors
 │   ├── benchmark_sps.py    # Python SPS benchmark with rich terminal tables
 │   ├── constellation_bridge.py # Bridges logs to Constellation radar format
-│   └── launch_constellation.sh # Launches Constellation algebraic radar
-└── Makefile                # Standalone compilation system
+│   └── launch_constellation.sh # Launches local Constellation algebraic radar
+└── Makefile                # Standalone compilation system (C binaries + seethestars)
 ```
 
 ---

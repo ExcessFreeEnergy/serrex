@@ -12,11 +12,7 @@ dependencies = [
     "rich>=14.0.0",
     "scipy>=1.14.0",
     "torch>=2.0.0",
-    "pufferlib",
 ]
-
-[tool.uv.sources]
-pufferlib = { path = "/home/gauss/code/pufferlib", editable = true }
 
 [project.scripts]
 noyer = "noyer:main"

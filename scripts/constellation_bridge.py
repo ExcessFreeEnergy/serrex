@@ -206,7 +206,8 @@ def display_transition_table(records, benchmark_id: int, dim: int):
 def main():
     parser = argparse.ArgumentParser(description="Noyer Constellation Bridge (Stratified Entropy)")
     parser.add_argument("--model-path", type=str, default=None, help="Path to PyTorch policy checkpoint")
-    parser.add_argument("--out", type=str, default="/home/gauss/code/pufferlib/resources/constellation/experiments.json",
+    default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "constellation", "experiments.json")
+    parser.add_argument("--out", type=str, default=default_out,
                         help="Path to constellation experiments.json")
     parser.add_argument("--slices", type=int, default=21, help="Number of stratified lambda slices")
     parser.add_argument("--samples", type=int, default=256, help="Samples per lambda slice")
