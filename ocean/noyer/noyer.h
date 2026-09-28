@@ -57,6 +57,79 @@ _Static_assert(sizeof(Log) % sizeof(float) == 0, "Log must be float-packed");
 
 typedef struct Client Client;
 
+// Shared global problem descriptor loaded once by the main thread (18,496 bytes)
+static ProblemDescriptor GLOBAL_PROBLEM;
+static volatile bool GLOBAL_PROBLEM_LOADED = false;
+
+// Thread-safe main-thread problem loader
+static inline bool load_problem_descriptor(const char* filename) {
+    if (GLOBAL_PROBLEM_LOADED) return true;
+    if (!filename || strlen(filename) == 0) return false;
+    FILE* f = fopen(filename, "rb");
+    if (!f) {
+        fprintf(stderr, "[Noyer] Failed to open problem file: %s\n", filename);
+        return false;
+    }
+    size_t read_bytes = fread(&GLOBAL_PROBLEM, sizeof(ProblemDescriptor), 1, f);
+    fclose(f);
+    if (read_bytes != 1) {
+        fprintf(stderr, "[Noyer] Corrupt problem descriptor file: %s (expected %zu bytes)\n",
+                filename, sizeof(ProblemDescriptor));
+        return false;
+    }
+    GLOBAL_PROBLEM_LOADED = true;
+    printf("[Noyer] Loaded problem descriptor '%s' (Dim %d, Mode %d, Bench %d, %zu bytes)\n",
+           filename, (int)GLOBAL_PROBLEM.active_dim, (int)GLOBAL_PROBLEM.loss_mode,
+           (int)GLOBAL_PROBLEM.benchmark_id, sizeof(ProblemDescriptor));
+    return true;
+}
+
+static inline void init_global_problem_default(int benchmark_id, int dim, int max_steps) {
+    if (GLOBAL_PROBLEM_LOADED) return;
+    int d = (dim > 0 && dim <= NOYER_DIM && dim % 2 == 0) ? dim : 8;
+    memset(&GLOBAL_PROBLEM, 0, sizeof(ProblemDescriptor));
+    GLOBAL_PROBLEM.problem_id = benchmark_id + 1;
+    GLOBAL_PROBLEM.active_dim = (uint8_t)d;
+    GLOBAL_PROBLEM.max_steps = (uint8_t)((max_steps > 0) ? max_steps : 64);
+    GLOBAL_PROBLEM.num_opcodes = NUM_OPCODES;
+    GLOBAL_PROBLEM.benchmark_id = (uint8_t)benchmark_id;
+
+    mat_identity_f(GLOBAL_PROBLEM.state_a, d);
+    mat_identity_f(GLOBAL_PROBLEM.state_b, d);
+    mat_identity_f(GLOBAL_PROBLEM.target_mask, d);
+
+    if (benchmark_id == 0) {
+        GLOBAL_PROBLEM.transform_type = TRANSFORM_CONJUGACY_PAIR;
+        GLOBAL_PROBLEM.loss_mode = LOSS_LIE_SOLVABILITY;
+        generate_solvable_isa(GLOBAL_PROBLEM.generators, GLOBAL_PROBLEM.inverse_table, d, TORUS_ALPHA);
+
+        memset(GLOBAL_PROBLEM.state_a, 0, d * d * sizeof(float));
+        for (int i = 0; i < d - 1; i++) {
+            GLOBAL_PROBLEM.state_a[i * d + (i + 1)] = 1.0f;
+        }
+        memset(GLOBAL_PROBLEM.state_b, 0, d * d * sizeof(float));
+        for (int i = 0; i < d; i++) {
+            GLOBAL_PROBLEM.state_b[i * d + i] = (float)(d - 1 - i);
+        }
+        GLOBAL_PROBLEM.base_norm = frobenius_norm_sq(GLOBAL_PROBLEM.state_a, d) + frobenius_norm_sq(GLOBAL_PROBLEM.state_b, d);
+    } else {
+        GLOBAL_PROBLEM.transform_type = TRANSFORM_LEFT_MULT;
+        GLOBAL_PROBLEM.loss_mode = LOSS_SYMPLECTIC_IDENTITY;
+        generate_symplectic_isa(GLOBAL_PROBLEM.generators, GLOBAL_PROBLEM.inverse_table, d, TORUS_ALPHA);
+
+        mat_identity_f(GLOBAL_PROBLEM.state_a, d);
+        int n = d / 2;
+        memset(GLOBAL_PROBLEM.state_b, 0, d * d * sizeof(float));
+        for (int i = 0; i < n; i++) {
+            GLOBAL_PROBLEM.state_b[i * d + (i + n)] = 1.0f;
+            GLOBAL_PROBLEM.state_b[(i + n) * d + i] = -1.0f;
+        }
+        mat_identity_f(GLOBAL_PROBLEM.target_mask, d);
+        GLOBAL_PROBLEM.base_norm = (float)d;
+    }
+    GLOBAL_PROBLEM_LOADED = true;
+}
+
 // PufferLib Environment Struct for Noyer
 struct Env {
     Log log;                     // Required field
@@ -77,19 +150,13 @@ struct Env {
     TransformType transform_type;
     LossMode loss_mode;
 
-    // Ground state canonical matrices
-    float canonical_a[MAX_COEFFS];
-    float canonical_b[MAX_COEFFS];
-    float target_mask[MAX_COEFFS];
+    // Shared read-only problem descriptor (resides in L2/L3 cache, shared by all envs)
+    const ProblemDescriptor* problem;
     float base_norm;
 
     // Dynamic runtime state matrices
     float mat_a[MAX_COEFFS];
     float mat_b[MAX_COEFFS];
-
-    // Discrete action generator matrices & inverse table
-    float generators[NUM_OPCODES][MAX_COEFFS];
-    uint8_t inv_table[NUM_OPCODES];
 
     // Self-paced ADR curriculum
     float lambda;
@@ -144,7 +211,7 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
     memcpy(env->observations + block_size, env->mat_b, d * d * sizeof(float));
 
     // 3. Target Mask / Canonical (up to d * d floats)
-    memcpy(env->observations + 2 * block_size, env->target_mask, d * d * sizeof(float));
+    memcpy(env->observations + 2 * block_size, env->problem->target_mask, d * d * sizeof(float));
 
     // 4. Telemetry features at fixed offset 3 * block_size (10 floats)
     float* telem = env->observations + 3 * block_size;
@@ -191,7 +258,7 @@ static inline void c_reset(Noyer* env) {
         env->scramble_tape,
         scramble_lambda,
         MAX_SCRAMBLE_STEPS,
-        env->inv_table,
+        env->problem->inverse_table,
         NUM_OPCODES,
         &env->rng
     );
@@ -217,8 +284,8 @@ static inline void c_reset(Noyer* env) {
     apply_homotopy_scramble(
         env->mat_a,
         env->mat_b,
-        env->canonical_a,
-        env->canonical_b,
+        env->problem->state_a,
+        env->problem->state_b,
         env->scramble_tape,
         env->scramble_len,
         env->benchmark_id,
@@ -232,7 +299,7 @@ static inline void c_reset(Noyer* env) {
         env->loss_mode,
         env->mat_a,
         env->mat_b,
-        env->target_mask,
+        env->problem->target_mask,
         env->dim,
         env->base_norm
     );
@@ -256,8 +323,8 @@ static inline void c_step(Noyer* env) {
     apply_group_action(
         env->mat_a,
         env->mat_b,
-        env->generators[action],
-        env->generators[env->inv_table[action]],
+        env->problem->generators[action],
+        env->problem->generators[env->problem->inverse_table[action]],
         env->dim,
         env->transform_type
     );
@@ -268,7 +335,7 @@ static inline void c_step(Noyer* env) {
         &env->agent_tape_len,
         sizeof(env->agent_tape),
         (uint8_t)action,
-        env->inv_table
+        env->problem->inverse_table
     );
 
     // 1. Evaluate loss and terminal conditions
@@ -276,7 +343,7 @@ static inline void c_step(Noyer* env) {
         env->loss_mode,
         env->mat_a,
         env->mat_b,
-        env->target_mask,
+        env->problem->target_mask,
         env->dim,
         env->base_norm
     );
@@ -510,52 +577,25 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->client = NULL;
     memset(&env->log, 0, sizeof(Log));
 
-    int d = env->dim;
-    mat_identity_f(env->canonical_a, d);
-    mat_identity_f(env->canonical_b, d);
-    mat_identity_f(env->target_mask, d);
-
-    if (env->benchmark_id == 0) {
-        // Benchmark 1: Lie Solvability in SL(d)
-        env->transform_type = TRANSFORM_CONJUGACY_PAIR;
-        env->loss_mode = LOSS_LIE_SOLVABILITY;
-        generate_solvable_isa(env->generators, env->inv_table, d, TORUS_ALPHA);
-
-        // Ground state (A0, B0) in real upper-triangular solvable form with [B0, A0] = A0
-        // Standard nilpotent shift block for A0:
-        memset(env->canonical_a, 0, d * d * sizeof(float));
-        for (int i = 0; i < d - 1; i++) {
-            env->canonical_a[i * d + (i + 1)] = 1.0f;
-        }
-        // Diagonal matrix for B0: diag(d-1, d-2, ..., 1, 0)
-        memset(env->canonical_b, 0, d * d * sizeof(float));
-        for (int i = 0; i < d; i++) {
-            env->canonical_b[i * d + i] = (float)(d - 1 - i);
-        }
-
-        env->base_norm = frobenius_norm_sq(env->canonical_a, d) + frobenius_norm_sq(env->canonical_b, d);
-    } else {
-        // Benchmark 2: Symplectic Invariant Recovery Sp(2n, R)
-        env->transform_type = TRANSFORM_LEFT_MULT;
-        env->loss_mode = LOSS_SYMPLECTIC_IDENTITY;
-        generate_symplectic_isa(env->generators, env->inv_table, d, TORUS_ALPHA);
-
-        // Ground state: Identity matrix S0 = I_d
-        mat_identity_f(env->canonical_a, d);
-        // Canonical B holds the standard symplectic matrix J for defect checking
-        int n = d / 2;
-        memset(env->canonical_b, 0, d * d * sizeof(float));
-        for (int i = 0; i < n; i++) {
-            env->canonical_b[i * d + (i + n)] = 1.0f;
-            env->canonical_b[(i + n) * d + i] = -1.0f;
-        }
-        mat_identity_f(env->target_mask, d);
-        env->base_norm = (float)d;
+    if (!GLOBAL_PROBLEM_LOADED) {
+        init_global_problem_default(benchmark, dim, max_steps);
     }
+    env->problem = &GLOBAL_PROBLEM;
+    env->benchmark_id = env->problem->benchmark_id;
+    env->dim = env->problem->active_dim;
+    env->transform_type = (TransformType)env->problem->transform_type;
+    env->loss_mode = (LossMode)env->problem->loss_mode;
+    env->max_steps = (env->problem->max_steps > 0) ? env->problem->max_steps : ((max_steps > 0) ? max_steps : 64);
+    env->base_norm = env->problem->base_norm;
 }
 
 // Canonical PufferLib 5.0 C Environment Interface
 void puf_init(Env* env, Dict* kwargs) {
+    DictItem* prob_item = dict_get_unsafe(kwargs, "problem_file");
+    if (prob_item && prob_item->ptr) {
+        load_problem_descriptor((const char*)prob_item->ptr);
+    }
+
     int benchmark = (int)dict_get_default(kwargs, "benchmark", 0.0);
     int dim = (int)dict_get_default(kwargs, "dim", 8.0);
     int max_steps = (int)dict_get_default(kwargs, "max_steps", 64.0);

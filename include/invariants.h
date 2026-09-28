@@ -116,6 +116,24 @@ static inline float loss_invariant_subspace(const float* s, const float* pi, int
     return leak_sum / (float)dim;
 }
 
+// Simultaneous Spectral Diagonalization Loss: (||off_diag(A)||_F^2 + ||off_diag(B)||_F^2) / base_norm
+static inline float loss_spectral_diagonal(const float* a, const float* b, int dim, float base_norm) {
+    float off_sum = 0.0f;
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            if (i != j) {
+                float va = a[i * dim + j];
+                off_sum += va * va;
+                if (b) {
+                    float vb = b[i * dim + j];
+                    off_sum += vb * vb;
+                }
+            }
+        }
+    }
+    return off_sum / (base_norm > 1e-6f ? base_norm : 1.0f);
+}
+
 // Unified loss dispatcher
 static inline float compute_loss(int loss_mode, const float* mat_a, const float* mat_b, const float* target_mask, int dim, float base_norm) {
     switch (loss_mode) {
@@ -125,6 +143,8 @@ static inline float compute_loss(int loss_mode, const float* mat_a, const float*
             return loss_symplectic_identity(mat_a, dim);
         case LOSS_INVARIANT_SUBSPACE:
             return loss_invariant_subspace(mat_a, target_mask, dim);
+        case LOSS_SPECTRAL_DIAGONAL:
+            return loss_spectral_diagonal(mat_a, mat_b, dim, base_norm);
         default:
             return 0.0f;
     }

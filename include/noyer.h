@@ -48,7 +48,8 @@ typedef enum {
 typedef enum {
     LOSS_LIE_SOLVABILITY     = 0, // ||lower_tri(A)||^2 + ||lower_tri(B)||^2
     LOSS_SYMPLECTIC_IDENTITY = 1, // ||S - I||^2 / d
-    LOSS_INVARIANT_SUBSPACE  = 2  // ||(I - Pi) * S * Pi||^2
+    LOSS_INVARIANT_SUBSPACE  = 2, // ||(I - Pi) * S * Pi||^2
+    LOSS_SPECTRAL_DIAGONAL   = 3  // (||off_diag(A)||^2 + ||off_diag(B)||^2) / base_norm
 } LossMode;
 
 // Telemetry offsets in observation vector (10 float features matching Log capacity)
@@ -63,7 +64,7 @@ typedef enum {
 #define TELEM_LAST_ACTION     8
 #define TELEM_CRITICAL_PHASE  9
 
-// 64-byte aligned ABI struct for zero-copy problem definition
+// 64-byte aligned ABI struct for zero-copy problem definition (18,496 bytes total)
 typedef struct __attribute__((aligned(64))) {
     // Header (16 bytes)
     uint32_t problem_id;
@@ -79,15 +80,25 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t inverse_table[NUM_OPCODES];
     uint8_t pad0;
 
-    // Initial canonical state matrices (2 * MAX_COEFFS * 4 bytes)
+    // Initial canonical state matrices (2 * MAX_COEFFS * 4 bytes = 2048 bytes)
     float state_a[MAX_COEFFS];
     float state_b[MAX_COEFFS];
 
-    // Projection mask / invariant target
+    // Projection mask / invariant target (1024 bytes)
     float target_mask[MAX_COEFFS];
 
-    // Discrete action generator matrices: 15 * MAX_COEFFS * 4 bytes
+    // Discrete action generator matrices: 15 * MAX_COEFFS * 4 bytes = 15,360 bytes
     float generators[NUM_OPCODES][MAX_COEFFS];
+
+    // Normalization & cacheline pad (32 bytes)
+    float base_norm;
+    uint8_t pad1[28];
 } ProblemDescriptor;
+
+#if defined(__cplusplus)
+static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must be 18496 bytes");
+#else
+_Static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must be 18496 bytes");
+#endif
 
 #endif // NOYER_H

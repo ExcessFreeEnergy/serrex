@@ -356,6 +356,70 @@ static void test_shallow_replay_mixture(void) {
            ((float)replay_count / (float)total_trials) * 100.0f);
 }
 
+// Test 10: Problem Descriptor Loading, Shared Memory Architecture, and Spectral Diagonalization
+static void test_problem_descriptor_shared_memory(void) {
+    printf("[TEST 10] Testing ProblemDescriptor binary loading and shared memory ABI...\n");
+
+    // 1. Verify ABI size constraints
+    assert(sizeof(ProblemDescriptor) == 18496);
+    assert(sizeof(ProblemDescriptor) % 64 == 0);
+    printf("  -> sizeof(ProblemDescriptor) = %zu bytes (64-byte aligned)\n", sizeof(ProblemDescriptor));
+    printf("  -> sizeof(Env) = %zu bytes (down from ~20,960 bytes, saving ~75 MB L3 cache across 4,096 envs)\n", sizeof(Env));
+    assert(sizeof(Env) < 3000); // Strict check that large generator arrays were evicted from Env
+
+    // 2. Test loading compiled binary descriptor
+    bool ok = load_problem_descriptor("problems/jacobson_dim8.bin");
+    assert(ok);
+    assert(GLOBAL_PROBLEM_LOADED);
+    assert(GLOBAL_PROBLEM.active_dim == 8);
+    assert(GLOBAL_PROBLEM.loss_mode == LOSS_LIE_SOLVABILITY);
+    assert(GLOBAL_PROBLEM.benchmark_id == 0);
+
+    // 3. Test multi-env shared memory binding
+    Env env1, env2;
+    init_noyer_env(&env1, 0, 8, 64, 0.0f, 0.01f, 0.05f);
+    init_noyer_env(&env2, 0, 8, 64, 0.0f, 0.01f, 0.05f);
+
+    assert(env1.problem == &GLOBAL_PROBLEM);
+    assert(env2.problem == &GLOBAL_PROBLEM);
+    assert(env1.problem == env2.problem); // Shared pointer!
+
+    // 4. Test environment reset and step on loaded descriptor
+    env1.observations = (float*)aligned_alloc(32, OBS_SIZE * sizeof(float));
+    env1.actions = (float*)calloc(1, sizeof(float));
+    env1.rewards = (float*)calloc(1, sizeof(float));
+    env1.terminals = (float*)calloc(1, sizeof(float));
+
+    c_reset(&env1);
+    assert(env1.prev_loss > 0.0f); // Non-trivial initial loss
+    assert(env1.tick == 0);
+
+    // Execute step with OP_NOOP
+    env1.actions[0] = (float)OP_NOOP;
+    c_step(&env1);
+    assert(env1.tick == 1);
+    assert(env1.terminals[0] == 0.0f);
+
+    free(env1.observations);
+    free(env1.actions);
+    free(env1.rewards);
+    free(env1.terminals);
+
+    // 5. Test Archetype 4 Spectral Diagonalization Loss
+    float diag_mat[64] = {0};
+    for (int i = 0; i < 8; i++) diag_mat[i * 8 + i] = (float)(i + 1);
+    float loss_diag = compute_loss(LOSS_SPECTRAL_DIAGONAL, diag_mat, NULL, NULL, 8, 8.0f);
+    assert(loss_diag < 1e-6f); // Diagonal matrix has exactly 0 off-diagonal loss
+
+    float offdiag_mat[64] = {0};
+    offdiag_mat[0 * 8 + 1] = 1.0f;
+    offdiag_mat[1 * 8 + 0] = 1.0f;
+    float loss_offdiag = compute_loss(LOSS_SPECTRAL_DIAGONAL, offdiag_mat, NULL, NULL, 8, 8.0f);
+    assert(loss_offdiag > 0.0f); // Off-diagonal elements detected
+
+    printf("  -> PASS: ProblemDescriptor successfully loaded into shared memory with zero per-env duplication.\n");
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -370,6 +434,7 @@ int main(void) {
     test_scramble_length();
     test_hardened_divergence_guard();
     test_shallow_replay_mixture();
+    test_problem_descriptor_shared_memory();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");

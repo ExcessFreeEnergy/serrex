@@ -105,6 +105,20 @@ static inline void dict_set(Dict* dict, const char* key, double value) {
     dict->size++;
 }
 
+static inline void dict_set_str(Dict* dict, const char* key, const char* str_val) {
+    assert(dict != NULL);
+    DictItem* item = dict_get_unsafe(dict, key);
+    if (item != NULL) {
+        item->ptr = (void*)str_val;
+        return;
+    }
+    assert(dict->size < dict->capacity);
+    dict->items[dict->size].key = key;
+    dict->items[dict->size].value = 0.0;
+    dict->items[dict->size].ptr = (void*)str_val;
+    dict->size++;
+}
+
 // Canonical PufferLib 5.0 C Environment Interface Declarations
 void puf_init(Env* env, Dict* kwargs);
 void puf_reset(Env* env);

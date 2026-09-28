@@ -53,9 +53,14 @@ static inline int parse_ini_file(const char* filepath, Dict* dict) {
                 val_str = ini_trim(val_str);
             }
 
+            // Strip quotes if present
+            if ((val_str[0] == '"' || val_str[0] == '\'') && strlen(val_str) >= 2 && val_str[strlen(val_str) - 1] == val_str[0]) {
+                val_str[strlen(val_str) - 1] = '\0';
+                val_str++;
+            }
+
             char* endptr;
             double val = strtod(val_str, &endptr);
-            // If string was not a pure number, store strdup in ptr
             char full_key[128];
             if (strlen(current_section) > 0) {
                 snprintf(full_key, sizeof(full_key), "%s.%s", current_section, key);
@@ -64,10 +69,16 @@ static inline int parse_ini_file(const char* filepath, Dict* dict) {
             }
 
             char* key_copy = strdup(full_key);
-            dict_set(dict, key_copy, val);
-            // Also store unqualified key if in env or base
-            if (strcmp(current_section, "env") == 0 || strcmp(current_section, "base") == 0) {
-                dict_set(dict, strdup(key), val);
+            if (endptr == val_str || *endptr != '\0') {
+                dict_set_str(dict, key_copy, val_str);
+                if (strcmp(current_section, "env") == 0 || strcmp(current_section, "base") == 0) {
+                    dict_set_str(dict, strdup(key), val_str);
+                }
+            } else {
+                dict_set(dict, key_copy, val);
+                if (strcmp(current_section, "env") == 0 || strcmp(current_section, "base") == 0) {
+                    dict_set(dict, strdup(key), val);
+                }
             }
         }
     }
