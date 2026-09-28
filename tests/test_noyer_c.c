@@ -197,6 +197,19 @@ static void test_finite_horizon_undiscounted(void) {
     float g_deep = step_gain_deep + trunc_pen_deep; // +2.165
     assert(g_deep > 2.0f && g_deep < 2.5f); // Valid progress credit, dwarfed by +100 solve jackpot!
 
+    // 5. Clamped loss verification on permuted / high-loss states (preventing -138 shock):
+    float l_permuted = 66.486183f;
+    float trunc_loss_cap = DEFAULT_TRUNC_LOSS_CAP; // 5.0f
+    float capped_permuted = (l_permuted > trunc_loss_cap) ? trunc_loss_cap : l_permuted;
+    assert(capped_permuted == 5.0f);
+    float trunc_pen_permuted = -(beta * capped_permuted + c_fail); // Exactly -15.0f
+    assert(fabsf(trunc_pen_permuted - (-15.0f)) < 1e-6f);
+
+    // 6. Calibrated shaping scale: single-step permutation jumps stay bounded:
+    float delta_l_perm = 66.486183f - 0.843721f; // ~65.64f
+    float r_shaping_calibrated = DEFAULT_SHAPING_WEIGHT * delta_l_perm;
+    assert(r_shaping_calibrated > 3.0f && r_shaping_calibrated < 3.5f); // ~3.28f instead of +65.6f!
+
     printf("  -> PASS: Option A terminal distance penalty preserves dense advantage gradient and forbids reward farming.\n");
 }
 

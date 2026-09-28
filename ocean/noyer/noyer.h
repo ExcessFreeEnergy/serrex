@@ -114,6 +114,7 @@ struct Env {
     float solve_threshold;
     float trunc_distance_penalty;
     float trunc_failure_cost;
+    float trunc_loss_cap;
 
     Client* client;
 };
@@ -276,8 +277,10 @@ static inline void c_step(Noyer* env) {
             env->terminals[0] = 1.0f;
         } else if (truncated) {
             // Option A: Terminal distance penalty
-            // Preserves dense advantage ranking between near-solves and idling/drifting
-            step_rew -= (env->trunc_distance_penalty * current_loss + env->trunc_failure_cost);
+            // Preserves dense advantage ranking between near-solves and idling/drifting,
+            // while capping loss to prevent catastrophic penalty shocks on permuted states.
+            float capped_loss = (current_loss > env->trunc_loss_cap) ? env->trunc_loss_cap : current_loss;
+            step_rew -= (env->trunc_distance_penalty * capped_loss + env->trunc_failure_cost);
             env->terminals[0] = 1.0f;
         } else {
             env->terminals[0] = 0.0f;
@@ -468,10 +471,11 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->curriculum_count = 0;
     env->curriculum_successes = 0;
     env->step_penalty = (step_penalty > 0.0f) ? step_penalty : 0.01f;
-    env->shaping_weight = (shaping_weight > 0.0f) ? shaping_weight : 1.0f;
+    env->shaping_weight = (shaping_weight > 0.0f) ? shaping_weight : DEFAULT_SHAPING_WEIGHT;
     env->solve_threshold = DEFAULT_SOLVE_THRESHOLD;
     env->trunc_distance_penalty = DEFAULT_TRUNC_DISTANCE_PENALTY;
     env->trunc_failure_cost = DEFAULT_TRUNC_FAILURE_COST;
+    env->trunc_loss_cap = DEFAULT_TRUNC_LOSS_CAP;
     env->client = NULL;
     memset(&env->log, 0, sizeof(Log));
 
@@ -526,9 +530,11 @@ void puf_init(Env* env, Dict* kwargs) {
     int max_steps = (int)dict_get_default(kwargs, "max_steps", 32.0);
     float lambda_init = (float)dict_get_default(kwargs, "lambda", 0.0);
     float step_penalty = (float)dict_get_default(kwargs, "step_penalty", 0.01);
-    float shaping_weight = (float)dict_get_default(kwargs, "shaping_weight", 1.0);
+    float shaping_weight = (float)dict_get_default(kwargs, "shaping_weight", DEFAULT_SHAPING_WEIGHT);
+    float trunc_loss_cap = (float)dict_get_default(kwargs, "trunc_loss_cap", DEFAULT_TRUNC_LOSS_CAP);
 
     init_noyer_env(env, benchmark, dim, max_steps, lambda_init, step_penalty, shaping_weight);
+    env->trunc_loss_cap = trunc_loss_cap;
 }
 
 void puf_reset(Env* env) {
