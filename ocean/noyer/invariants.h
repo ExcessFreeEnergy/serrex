@@ -1,0 +1,131 @@
+#ifndef NOYER_INVARIANTS_H
+#define NOYER_INVARIANTS_H
+
+#include "noyer.h"
+#include <math.h>
+#include <string.h>
+
+// Frobenius norm squared: sum of squares of all entries
+static inline float frobenius_norm_sq(const float* m, int dim) {
+    float sum = 0.0f;
+    int total = dim * dim;
+    for (int i = 0; i < total; i++) {
+        sum += m[i] * m[i];
+    }
+    return sum;
+}
+
+// Strictly lower-triangular Frobenius norm squared: sum_{i > j} M_{i, j}^2
+static inline float lower_triangular_norm_sq(const float* m, int dim) {
+    float sum = 0.0f;
+    for (int i = 1; i < dim; i++) {
+        int row_offset = i * dim;
+        for (int j = 0; j < i; j++) {
+            float val = m[row_offset + j];
+            sum += val * val;
+        }
+    }
+    return sum;
+}
+
+// Normalized Solvability Loss for Lie pair (A, B):
+// L = (||lower_tri(A)||^2 + ||lower_tri(B)||^2) / (1 + ||A_0||^2 + ||B_0||^2)
+static inline float loss_lie_solvability(const float* a, const float* b, int dim, float base_norm) {
+    float l_a = lower_triangular_norm_sq(a, dim);
+    float l_b = lower_triangular_norm_sq(b, dim);
+    float denom = 1.0f + base_norm;
+    return (l_a + l_b) / denom;
+}
+
+// Symplectic Defect norm squared: ||S^T * J * S - J||_F^2
+// For S in R^{d x d} with d = 2n, J = [ 0  I_n ]
+//                                    [ -I_n  0 ]
+static inline float symplectic_defect_sq(const float* s, int dim) {
+    int n = dim / 2;
+    float defect_sum = 0.0f;
+
+    // (S^T * J * S)_{i, k} = sum_{a=0}^{n-1} (S_{a, i} * S_{a+n, k} - S_{a+n, i} * S_{a, k})
+    for (int i = 0; i < dim; i++) {
+        for (int k = 0; k < dim; k++) {
+            float st_j_s = 0.0f;
+            for (int a = 0; a < n; a++) {
+                st_j_s += s[a * dim + i] * s[(a + n) * dim + k] - s[(a + n) * dim + i] * s[a * dim + k];
+            }
+
+            // Expected J_{i, k}
+            float expected_j = 0.0f;
+            if (i < n && k == i + n) {
+                expected_j = 1.0f;
+            } else if (i >= n && k == i - n) {
+                expected_j = -1.0f;
+            }
+
+            float diff = st_j_s - expected_j;
+            defect_sum += diff * diff;
+        }
+    }
+    return defect_sum;
+}
+
+// Normalized Symplectic Identity Match Loss:
+// L = ||S - I_d||_F^2 / d
+static inline float loss_symplectic_identity(const float* s, int dim) {
+    float sum = 0.0f;
+    for (int i = 0; i < dim; i++) {
+        int row_offset = i * dim;
+        for (int j = 0; j < dim; j++) {
+            float val = s[row_offset + j];
+            if (i == j) {
+                val -= 1.0f;
+            }
+            sum += val * val;
+        }
+    }
+    return sum / (float)dim;
+}
+
+// Invariant Subspace Loss: ||(I - Pi) * S * Pi||_F^2
+// target_mask stores projection Pi
+static inline float loss_invariant_subspace(const float* s, const float* pi, int dim) {
+    // Temp buffer for S * Pi
+    float s_pi[MAX_COEFFS];
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            float sum = 0.0f;
+            for (int k = 0; k < dim; k++) {
+                sum += s[i * dim + k] * pi[k * dim + j];
+            }
+            s_pi[i * dim + j] = sum;
+        }
+    }
+
+    // Now compute (I - Pi) * (S * Pi) and sum its squared Frobenius norm
+    float leak_sum = 0.0f;
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            float sum = 0.0f;
+            for (int k = 0; k < dim; k++) {
+                float i_minus_pi = (i == k ? 1.0f : 0.0f) - pi[i * dim + k];
+                sum += i_minus_pi * s_pi[k * dim + j];
+            }
+            leak_sum += sum * sum;
+        }
+    }
+    return leak_sum / (float)dim;
+}
+
+// Unified loss dispatcher
+static inline float compute_loss(int loss_mode, const float* mat_a, const float* mat_b, const float* target_mask, int dim, float base_norm) {
+    switch (loss_mode) {
+        case LOSS_LIE_SOLVABILITY:
+            return loss_lie_solvability(mat_a, mat_b, dim, base_norm);
+        case LOSS_SYMPLECTIC_IDENTITY:
+            return loss_symplectic_identity(mat_a, dim);
+        case LOSS_INVARIANT_SUBSPACE:
+            return loss_invariant_subspace(mat_a, target_mask, dim);
+        default:
+            return 0.0f;
+    }
+}
+
+#endif // NOYER_INVARIANTS_H

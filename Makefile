@@ -1,0 +1,61 @@
+CC ?= clang
+CFLAGS ?= -O3 -Wall -Wextra -Iinclude -mavx2 -mfma -fopenmp -fPIC
+LDFLAGS ?= -lm -fopenmp
+
+SRC_DIR = src
+INC_DIR = include
+BIN_DIR = bin
+TEST_DIR = tests
+OCEAN_DIR = ocean/noyer
+
+OBJS = $(BIN_DIR)/engine.o $(BIN_DIR)/rewriter.o
+LIB_SHARED = $(BIN_DIR)/libnoyer.so
+
+TEST_BINS = $(BIN_DIR)/test_noyer_c \
+            $(BIN_DIR)/test_lie_solvability \
+            $(BIN_DIR)/test_symplectic_16
+
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps
+
+.PHONY: all clean test
+
+all: $(BIN_DIR) $(ALL_TARGETS)
+
+$(BIN_DIR):
+	mkdir -p $(BIN_DIR)
+
+$(BIN_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $(SRC_DIR)/engine.c -o $@
+
+$(BIN_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $(SRC_DIR)/rewriter.c -o $@
+
+$(LIB_SHARED): $(OBJS) | $(BIN_DIR)
+	$(CC) -shared $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/test_noyer_c: $(TEST_DIR)/test_noyer_c.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/test_noyer_c.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/test_lie_solvability: $(TEST_DIR)/test_lie_solvability.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/test_lie_solvability.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/test_symplectic_16: $(TEST_DIR)/test_symplectic_16.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/test_symplectic_16.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/noyer_demo: $(OCEAN_DIR)/noyer.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(OCEAN_DIR)/noyer.c $(LDFLAGS) -o $@
+
+$(BIN_DIR)/bench_sps: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+
+test: $(TEST_BINS)
+	@echo "Running test_noyer_c..."
+	./$(BIN_DIR)/test_noyer_c
+	@echo "Running test_lie_solvability..."
+	./$(BIN_DIR)/test_lie_solvability
+	@echo "Running test_symplectic_16..."
+	./$(BIN_DIR)/test_symplectic_16
+	@echo "All tests passed successfully!"
+
+clean:
+	rm -rf $(BIN_DIR)
