@@ -60,11 +60,14 @@ typedef struct Client Client;
 // Shared global problem descriptor loaded once by the main thread (18,496 bytes)
 static ProblemDescriptor GLOBAL_PROBLEM;
 static volatile bool GLOBAL_PROBLEM_LOADED = false;
+static char ACTIVE_PROBLEM_PATH[256] = "";
 
 // Thread-safe main-thread problem loader
 static inline bool load_problem_descriptor(const char* filename) {
-    if (GLOBAL_PROBLEM_LOADED) return true;
     if (!filename || strlen(filename) == 0) return false;
+    if (GLOBAL_PROBLEM_LOADED && strncmp(ACTIVE_PROBLEM_PATH, filename, 255) == 0) {
+        return true;
+    }
     FILE* f = fopen(filename, "rb");
     if (!f) {
         fprintf(stderr, "[Noyer] Failed to open problem file: %s\n", filename);
@@ -77,12 +80,15 @@ static inline bool load_problem_descriptor(const char* filename) {
                 filename, sizeof(ProblemDescriptor));
         return false;
     }
+    strncpy(ACTIVE_PROBLEM_PATH, filename, 255);
+    ACTIVE_PROBLEM_PATH[255] = '\0';
     GLOBAL_PROBLEM_LOADED = true;
-    printf("[Noyer] Loaded problem descriptor '%s' (Dim %d, Mode %d, Bench %d, %zu bytes)\n",
+    printf("[Noyer] Loaded problem descriptor '%s' (Dim %d, Mode %d, Bench %d, Inst %d, %zu bytes)\n",
            filename, (int)GLOBAL_PROBLEM.active_dim, (int)GLOBAL_PROBLEM.loss_mode,
-           (int)GLOBAL_PROBLEM.benchmark_id, sizeof(ProblemDescriptor));
+           (int)GLOBAL_PROBLEM.benchmark_id, (int)GLOBAL_PROBLEM.is_instance, sizeof(ProblemDescriptor));
     return true;
 }
+
 
 static inline void init_global_problem_default(int benchmark_id, int dim, int max_steps) {
     if (GLOBAL_PROBLEM_LOADED) return;
@@ -179,6 +185,9 @@ struct Env {
     int scramble_len;
     uint8_t agent_tape[64];
     int agent_tape_len;
+    uint8_t last_winning_tape[64];
+    int last_winning_tape_len;
+    bool was_solved;
     int last_action;
 
     // Reward hyperparameters
@@ -229,8 +238,39 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
     telem[TELEM_CRITICAL_PHASE]  = (env->episode_lambda >= 0.5f) ? 1.0f : 0.0f;
 }
 
+// Fast instance reset (restores exact coupled problem state with zero scramble)
+static inline void reset_instance_env(Noyer* env) {
+    env->tick = 0;
+    env->episode_return = 0.0f;
+    env->agent_tape_len = 0;
+    env->last_action = OP_NOOP;
+    env->is_replay = false;
+    env->episode_lambda = 0.0f;
+    env->scramble_len = 0;
+
+    int d = env->dim;
+    memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
+    memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+
+    env->prev_loss = compute_loss(
+        env->loss_mode,
+        env->mat_a,
+        env->mat_b,
+        env->problem->target_mask,
+        env->dim,
+        env->base_norm
+    );
+
+    write_observation(env, env->prev_loss, 0.0f);
+}
+
 // Reset environment to begin a new episode
 static inline void c_reset(Noyer* env) {
+    if (env->problem && env->problem->is_instance) {
+        reset_instance_env(env);
+        return;
+    }
+
     env->tick = 0;
     env->episode_return = 0.0f;
     env->agent_tape_len = 0;
@@ -411,11 +451,24 @@ static inline void c_step(Noyer* env) {
             );
         }
 
+        // Save winning tape before c_reset clears agent_tape_len (Trap 1 Fix)
+        if (solved) {
+            env->was_solved = true;
+            env->last_winning_tape_len = env->agent_tape_len;
+            if (env->agent_tape_len > 0) {
+                memcpy(env->last_winning_tape, env->agent_tape, env->agent_tape_len * sizeof(uint8_t));
+            }
+        } else {
+            env->was_solved = false;
+        }
+
         // Auto-reset on termination (internally re-anchors prev_loss and resets state)
         c_reset(env);
     } else {
+        env->was_solved = false;
         env->prev_loss = current_loss;
     }
+
 
     // 4. Always write observation for the vector client
     write_observation(env, env->prev_loss, loss_delta);
@@ -590,7 +643,7 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
 }
 
 // Canonical PufferLib 5.0 C Environment Interface
-void puf_init(Env* env, Dict* kwargs) {
+static inline void puf_init(Env* env, Dict* kwargs) {
     DictItem* prob_item = dict_get_unsafe(kwargs, "problem_file");
     if (prob_item && prob_item->ptr) {
         load_problem_descriptor((const char*)prob_item->ptr);
@@ -620,23 +673,23 @@ void puf_init(Env* env, Dict* kwargs) {
     env->replay_max_lambda = replay_max_lambda;
 }
 
-void puf_reset(Env* env) {
+static inline void puf_reset(Env* env) {
     c_reset(env);
 }
 
-void puf_step(Env* env) {
+static inline void puf_step(Env* env) {
     c_step(env);
 }
 
-void puf_render(Env* env) {
+static inline void puf_render(Env* env) {
     c_render(env);
 }
 
-void puf_close(Env* env) {
+static inline void puf_close(Env* env) {
     c_close(env);
 }
 
-void puf_log(Log* log, Dict* out) {
+static inline void puf_log(Log* log, Dict* out) {
     dict_set(out, "perf", log->perf);
     dict_set(out, "score", log->score);
     dict_set(out, "episode_return", log->episode_return);
@@ -648,5 +701,6 @@ void puf_log(Log* log, Dict* out) {
     dict_set(out, "steps_saved", log->steps_saved);
     dict_set(out, "n", log->n);
 }
+
 
 #endif // PUFFER_OCEAN_NOYER_H

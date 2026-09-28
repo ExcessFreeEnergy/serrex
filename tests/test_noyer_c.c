@@ -368,7 +368,7 @@ static void test_problem_descriptor_shared_memory(void) {
     assert(sizeof(Env) < 3000); // Strict check that large generator arrays were evicted from Env
 
     // 2. Test loading compiled binary descriptor
-    bool ok = load_problem_descriptor("problems/jacobson_dim8.bin");
+    bool ok = load_problem_descriptor("build/problems/jacobson_dim8.bin");
     assert(ok);
     assert(GLOBAL_PROBLEM_LOADED);
     assert(GLOBAL_PROBLEM.active_dim == 8);

@@ -8,6 +8,6 @@ __pycache__/
 bin/
 build/
 *.bin
-!problems/*.bin
 logs/
 .DS_Store
+

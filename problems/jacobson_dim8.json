@@ -6,6 +6,7 @@
   "loss_mode": "LOSS_LIE_SOLVABILITY",
   "max_steps": 64,
   "benchmark_id": 0,
+  "is_instance": 0,
   "inverse_table": [
     0,
     3,

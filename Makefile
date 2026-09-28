@@ -8,7 +8,7 @@ BIN_DIR = bin
 TEST_DIR = tests
 OCEAN_DIR = ocean/noyer
 
-OBJS = $(BIN_DIR)/engine.o $(BIN_DIR)/rewriter.o
+OBJS = $(BIN_DIR)/engine.o $(BIN_DIR)/rewriter.o $(BIN_DIR)/noyer_vec.o
 LIB_SHARED = $(BIN_DIR)/libnoyer.so
 
 TEST_BINS = $(BIN_DIR)/test_noyer_c \
@@ -18,7 +18,7 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
 
 ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16 $(BIN_DIR)/seethestars
 
-.PHONY: all clean test
+.PHONY: all clean test build_test_fixtures
 
 all: $(BIN_DIR) $(ALL_TARGETS)
 
@@ -31,8 +31,12 @@ $(BIN_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h 
 $(BIN_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/rewriter.c -o $@
 
+$(BIN_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h $(OCEAN_DIR)/noyer.h | $(BIN_DIR)
+	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer_vec.c -o $@
+
 $(LIB_SHARED): $(OBJS) | $(BIN_DIR)
 	$(CC) -shared $(OBJS) $(LDFLAGS) -o $@
+
 
 $(BIN_DIR)/test_noyer_c: $(TEST_DIR)/test_noyer_c.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_noyer_c.c $(OBJS) $(LDFLAGS) -o $@
@@ -60,7 +64,12 @@ $(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellatio
 		-Ivendor/constellation -I/usr/local/include -L/usr/local/lib \
 		-lraylib -lGL -lX11 -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
 
-test: $(TEST_BINS)
+build_test_fixtures:
+	@mkdir -p build/problems
+	@uv run python scripts/problem_compiler.py --spec problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/problems/putnam_1986_b6.c
+	@uv run python scripts/problem_compiler.py --spec problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/problems/jacobson_dim8.c
+
+test: build_test_fixtures $(TEST_BINS)
 	@echo "Running test_noyer_c..."
 	./$(BIN_DIR)/test_noyer_c
 	@echo "Running test_lie_solvability..."
@@ -70,6 +79,7 @@ test: $(TEST_BINS)
 	@echo "Running test_putnam_1986_b6..."
 	./$(BIN_DIR)/test_putnam_1986_b6
 	@echo "All tests passed successfully!"
+
 
 clean:
 	rm -rf $(BIN_DIR)

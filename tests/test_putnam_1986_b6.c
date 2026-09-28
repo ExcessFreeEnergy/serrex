@@ -20,10 +20,10 @@ int main(void) {
     printf("============================================================\n");
 
     // 1. Load compiled problem descriptor
-    bool loaded = load_problem_descriptor("problems/putnam_1986_b6.bin");
+    bool loaded = load_problem_descriptor("build/problems/putnam_1986_b6.bin");
     assert(loaded);
     assert(GLOBAL_PROBLEM_LOADED);
-    printf("[1/5] Loaded problems/putnam_1986_b6.bin into shared memory.\n");
+    printf("[1/5] Loaded build/problems/putnam_1986_b6.bin into shared memory.\n");
 
     int dim = GLOBAL_PROBLEM.active_dim;
     int n = dim / 2;
@@ -92,6 +92,8 @@ int main(void) {
             float val = sum_ad - sum_bc;
             float expected = (i == j) ? 1.0f : 0.0f;
             assert(fabsf(val - expected) < EPS_TOL);
+
+
         }
     }
     printf("[3/5] Verified Putnam 1986 B6 hypotheses: AB^T=BA^T, CD^T=DC^T, AD^T-BC^T=I_4.\n");

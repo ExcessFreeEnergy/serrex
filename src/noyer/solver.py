@@ -1,0 +1,302 @@
+"""
+Noyer High-Speed PPO Instance Solver:
+Trains a lightweight Actor-Critic neural network across thousands of vectorized C environments
+to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI dashboard,
+and immediately captures winning discrete generator words upon proof discovery.
+"""
+
+import os
+import sys
+import time
+from typing import Optional, List, Dict, Any
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from noyer.env_bridge import NoyerVecEnv
+from noyer.tui import PufferDashboard
+from noyer.verifier import verify_certificate, print_certificate_report, save_certificate_report
+
+
+class NoyerPolicy(nn.Module):
+    """Lightweight Actor-Critic MLP policy for discrete Lie generator selection."""
+
+    def __init__(self, obs_dim: int, num_actions: int = 15, hidden_dim: int = 128):
+        super().__init__()
+        self.actor = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, num_actions),
+        )
+        self.critic = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.Tanh(),
+            nn.Linear(hidden_dim, 1),
+        )
+
+    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+        logits = self.actor(obs)
+        dist = torch.distributions.Categorical(logits=logits)
+        if action is None:
+            action = dist.sample()
+        return action, dist.log_prob(action), dist.entropy(), self.critic(obs).squeeze(-1)
+
+    def get_value(self, obs: torch.Tensor) -> torch.Tensor:
+        return self.critic(obs).squeeze(-1)
+
+
+def solve_instance(
+    bin_path: str,
+    spec_data: Dict[str, Any],
+    total_timesteps: int = 10_000_000,
+    num_envs: int = 1024,
+    horizon: int = 32,
+    num_threads: int = 16,
+    lr: float = 3e-4,
+    device_str: Optional[str] = None,
+    quiet: bool = False,
+    certificate_out: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Executes the PPO instance solver against a compiled ProblemDescriptor binary.
+
+    Args:
+        bin_path: Path to compiled problem descriptor .bin file.
+        spec_data: Problem specification dict.
+        total_timesteps: Maximum steps budget.
+        num_envs: Number of parallel C environments.
+        horizon: Rollout length per environment.
+        num_threads: OpenMP CPU threads.
+        lr: Learning rate.
+        device_str: "cuda", "cpu", or None (auto-detect).
+        quiet: If True, disables TUI.
+        certificate_out: Path to save certificate JSON.
+
+    Returns:
+        Verification report dictionary.
+    """
+    if device_str is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device_str)
+
+    # Initialize high-speed C vector environment
+    vec = NoyerVecEnv(num_envs=num_envs, bin_path=bin_path, num_threads=num_threads)
+    obs_dim = vec.obs_size
+    num_actions = 15
+
+    policy = NoyerPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=128).to(device)
+    optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
+
+    param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
+    problem_name = spec_data.get("name", "noyer_problem")
+
+    dashboard = None if quiet else PufferDashboard(
+        env_name=problem_name,
+        total_timesteps=total_timesteps,
+        model_params=param_count
+    )
+
+    # Rollout storage
+    obs_buf = torch.zeros((horizon, num_envs, obs_dim), dtype=torch.float32, device=device)
+    act_buf = torch.zeros((horizon, num_envs), dtype=torch.long, device=device)
+    logprob_buf = torch.zeros((horizon, num_envs), dtype=torch.float32, device=device)
+    rew_buf = torch.zeros((horizon, num_envs), dtype=torch.float32, device=device)
+    term_buf = torch.zeros((horizon, num_envs), dtype=torch.float32, device=device)
+    val_buf = torch.zeros((horizon, num_envs), dtype=torch.float32, device=device)
+
+    # Reset environment
+    cur_obs = vec.reset().to(device)
+
+    global_step = 0
+    epoch = 0
+    start_time = time.time()
+    best_loss = vec.min_loss
+    winning_tape = None
+    solved = False
+
+    tui_stats: Dict[str, Any] = {
+        "steps": 0,
+        "sps": 0.0,
+        "epoch": 0,
+        "env/current_loss": vec.avg_loss,
+        "env/min_loss": vec.min_loss,
+        "env/wins": 0,
+        "env/episode_return": 0.0,
+        "loss/policy": 0.0,
+        "loss/value": 0.0,
+        "loss/entropy": 0.0,
+        "perf/rollout": 0.0,
+        "perf/train": 0.0,
+    }
+
+    try:
+        while global_step < total_timesteps and not solved:
+            epoch += 1
+            rollout_start = time.time()
+
+            # Rollout phase
+            for t in range(horizon):
+                obs_buf[t] = cur_obs
+
+                with torch.no_grad():
+                    action, logprob, _, value = policy.get_action_and_value(cur_obs)
+
+                act_buf[t] = action
+                logprob_buf[t] = logprob
+                val_buf[t] = value
+
+                # Vectorized C step (OpenMP + AVX2)
+                next_obs, rew, term, any_win = vec.step(action.cpu())
+                cur_obs = next_obs.to(device)
+
+                rew_buf[t] = rew.to(device)
+                term_buf[t] = term.to(device)
+                global_step += num_envs
+
+                cur_min = vec.min_loss
+                if cur_min < best_loss:
+                    best_loss = cur_min
+
+                # Check for win condition
+                if any_win:
+                    tape = vec.get_first_winning_tape()
+                    if tape is not None and len(tape) > 0:
+                        winning_tape = tape
+                        solved = True
+                        break
+
+            rollout_time = time.time() - rollout_start
+            if solved:
+                break
+
+            # GAE Advantage Estimation
+            with torch.no_grad():
+                next_val = policy.get_value(cur_obs)
+                advantages = torch.zeros_like(rew_buf, device=device)
+                lastgaelam = 0.0
+                gamma = 0.99
+                gae_lambda = 0.95
+
+                for t in reversed(range(horizon)):
+                    if t == horizon - 1:
+                        nextnonterminal = 1.0 - term_buf[t]
+                        nextvalues = next_val
+                    else:
+                        nextnonterminal = 1.0 - term_buf[t + 1]
+                        nextvalues = val_buf[t + 1]
+                    delta = rew_buf[t] + gamma * nextvalues * nextnonterminal - val_buf[t]
+                    advantages[t] = lastgaelam = delta + gamma * gae_lambda * nextnonterminal * lastgaelam
+                returns = advantages + val_buf
+
+            # Flatten batch for PPO update
+            b_obs = obs_buf.reshape(-1, obs_dim)
+            b_act = act_buf.reshape(-1)
+            b_logprobs = logprob_buf.reshape(-1)
+            b_advantages = advantages.reshape(-1)
+            b_returns = returns.reshape(-1)
+
+            # Normalize advantages
+            b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
+
+            # Training phase
+            train_start = time.time()
+            batch_size = horizon * num_envs
+            minibatch_size = batch_size // 4
+            indices = np.arange(batch_size)
+
+            p_loss_epoch = 0.0
+            v_loss_epoch = 0.0
+            ent_epoch = 0.0
+            ppo_epochs = 2
+
+            for _ in range(ppo_epochs):
+                np.random.shuffle(indices)
+                for start_idx in range(0, batch_size, minibatch_size):
+                    end_idx = start_idx + minibatch_size
+                    mb_idx = indices[start_idx:end_idx]
+
+                    _, newlogprob, entropy, newvalue = policy.get_action_and_value(
+                        b_obs[mb_idx], b_act[mb_idx]
+                    )
+
+                    logratio = newlogprob - b_logprobs[mb_idx]
+                    ratio = logratio.exp()
+
+                    # Policy loss (clipped)
+                    mb_adv = b_advantages[mb_idx]
+                    surr1 = -mb_adv * ratio
+                    surr2 = -mb_adv * torch.clamp(ratio, 0.8, 1.2)
+                    policy_loss = torch.max(surr1, surr2).mean()
+
+                    # Value loss (clipped)
+                    v_loss = 0.5 * ((newvalue - b_returns[mb_idx]) ** 2).mean()
+                    ent_loss = entropy.mean()
+
+                    loss = policy_loss + 0.5 * v_loss - 0.02 * ent_loss
+
+                    optimizer.zero_grad()
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                    optimizer.step()
+
+                    p_loss_epoch += policy_loss.item()
+                    v_loss_epoch += v_loss.item()
+                    ent_epoch += ent_loss.item()
+
+            train_time = time.time() - train_start
+
+            # Update metrics
+            elapsed = time.time() - start_time
+            sps = float(global_step / max(elapsed, 1e-6))
+            num_updates = ppo_epochs * 4
+
+            tui_stats.update({
+                "steps": global_step,
+                "sps": sps,
+                "epoch": epoch,
+                "env/current_loss": vec.avg_loss,
+                "env/min_loss": best_loss,
+                "env/wins": 1 if solved else 0,
+                "env/episode_return": rew_buf.sum(dim=0).mean().item(),
+                "loss/policy": p_loss_epoch / num_updates,
+                "loss/value": v_loss_epoch / num_updates,
+                "loss/entropy": ent_epoch / num_updates,
+                "perf/rollout": rollout_time,
+                "perf/train": train_time,
+            })
+
+            # Check for GPU memory
+            if device.type == "cuda":
+                tui_stats["gpu_pct"] = 100.0 * (train_time / max(rollout_time + train_time, 1e-6))
+                tui_stats["vram_used_gb"] = torch.cuda.memory_allocated() / (1024 ** 3)
+                tui_stats["vram_total_gb"] = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+
+            # Live TUI update
+            if dashboard is not None:
+                dashboard.render(tui_stats)
+
+    finally:
+        vec.close()
+
+    if dashboard is not None:
+        dashboard.render(tui_stats, force=True)
+
+    # Replay verification in double precision (np.float64)
+    if winning_tape is None:
+        winning_tape = []
+
+    report = verify_certificate(spec_data, winning_tape)
+
+    if not quiet:
+        print_certificate_report(report)
+
+    if certificate_out:
+        save_certificate_report(report, certificate_out)
+
+    return report

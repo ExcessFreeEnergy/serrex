@@ -1,0 +1,177 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <omp.h>
+
+#include "noyer_vec.h"
+#include "noyer.h"
+#include "opcodes.h"
+#include "invariants.h"
+#include "homotopy.h"
+#include "engine.h"
+#include "rewriter.h"
+#include "../ocean/noyer/noyer.h"
+
+struct NoyerVec {
+    int num_envs;
+    int num_threads;
+    int dim;
+    int obs_size;
+    Noyer* envs;
+    float* obs_buf;       // [num_envs * obs_size]
+    float* act_buf;       // [num_envs]
+    float* rew_buf;       // [num_envs]
+    float* term_buf;      // [num_envs]
+    uint8_t* win_buf;     // [num_envs]
+    uint8_t* win_tapes;   // [num_envs * 64]
+    int* win_tape_lens;   // [num_envs]
+    float min_loss;
+    float avg_loss;
+};
+
+NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads) {
+    if (num_envs <= 0) num_envs = 1024;
+    if (num_threads > 0) {
+        omp_set_num_threads(num_threads);
+    } else {
+        num_threads = omp_get_max_threads();
+    }
+
+    // Load problem descriptor into shared memory if path provided
+    if (bin_path && strlen(bin_path) > 0) {
+        if (!load_problem_descriptor(bin_path)) {
+            fprintf(stderr, "[NoyerVec] Error loading problem descriptor: %s\n", bin_path);
+            return NULL;
+        }
+    }
+
+    int dim = GLOBAL_PROBLEM_LOADED ? GLOBAL_PROBLEM.active_dim : 8;
+    int obs_size = OBS_SIZE;
+
+    NoyerVec* vec = (NoyerVec*)calloc(1, sizeof(NoyerVec));
+    if (!vec) return NULL;
+
+    vec->num_envs = num_envs;
+    vec->num_threads = num_threads;
+    vec->dim = dim;
+    vec->obs_size = obs_size;
+    vec->min_loss = 1.0f;
+    vec->avg_loss = 1.0f;
+
+    // Allocate 32-byte aligned contiguous flat buffers
+    vec->envs = (Noyer*)calloc(num_envs, sizeof(Noyer));
+    vec->obs_buf = (float*)aligned_alloc(32, (size_t)num_envs * obs_size * sizeof(float));
+    vec->act_buf = (float*)calloc(num_envs, sizeof(float));
+    vec->rew_buf = (float*)calloc(num_envs, sizeof(float));
+    vec->term_buf = (float*)calloc(num_envs, sizeof(float));
+    vec->win_buf = (uint8_t*)calloc(num_envs, sizeof(uint8_t));
+    vec->win_tapes = (uint8_t*)calloc((size_t)num_envs * 64, sizeof(uint8_t));
+    vec->win_tape_lens = (int*)calloc(num_envs, sizeof(int));
+
+    memset(vec->obs_buf, 0, (size_t)num_envs * obs_size * sizeof(float));
+
+    int benchmark_id = GLOBAL_PROBLEM_LOADED ? (int)GLOBAL_PROBLEM.benchmark_id : 0;
+    int max_steps = GLOBAL_PROBLEM_LOADED ? (int)GLOBAL_PROBLEM.max_steps : 64;
+
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < num_envs; i++) {
+        Noyer* env = &vec->envs[i];
+        env->observations = vec->obs_buf + (size_t)i * obs_size;
+        env->actions = vec->act_buf + i;
+        env->rewards = vec->rew_buf + i;
+        env->terminals = vec->term_buf + i;
+        env->rng = (unsigned int)(1337 + i * 31);
+
+        init_noyer_env(env, benchmark_id, dim, max_steps, 0.0f, 0.005f, 2.0f);
+
+        c_reset(env);
+    }
+
+    return vec;
+}
+
+void noyer_vec_reset(NoyerVec* vec) {
+    if (!vec) return;
+    memset(vec->win_buf, 0, vec->num_envs * sizeof(uint8_t));
+    memset(vec->win_tape_lens, 0, vec->num_envs * sizeof(int));
+
+    #pragma omp parallel for schedule(static)
+    for (int i = 0; i < vec->num_envs; i++) {
+        c_reset(&vec->envs[i]);
+    }
+}
+
+int noyer_vec_step(NoyerVec* vec) {
+    if (!vec) return 0;
+
+    int any_win = 0;
+    double sum_loss = 0.0;
+    float min_loss = 1e9f;
+
+    // Reset step-specific win flags
+    memset(vec->win_buf, 0, vec->num_envs * sizeof(uint8_t));
+
+    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss) reduction(|:any_win)
+    for (int i = 0; i < vec->num_envs; i++) {
+        Noyer* env = &vec->envs[i];
+
+        // Ensure action opcode is in valid range
+        int act = (int)vec->act_buf[i];
+        if (act < 0 || act >= NUM_OPCODES) act = OP_NOOP;
+        env->actions[0] = (float)act;
+
+        c_step(env);
+
+        float cur_loss = env->prev_loss;
+        sum_loss += (double)cur_loss;
+        if (cur_loss < min_loss) min_loss = cur_loss;
+
+        // Trap 1: Safely capture winning tape preserved inside env before c_reset
+        if (env->was_solved) {
+            vec->win_buf[i] = 1;
+            vec->win_tape_lens[i] = env->last_winning_tape_len;
+            if (env->last_winning_tape_len > 0) {
+                memcpy(&vec->win_tapes[(size_t)i * 64], env->last_winning_tape,
+                       env->last_winning_tape_len * sizeof(uint8_t));
+            }
+            any_win = 1;
+        }
+    }
+
+    vec->min_loss = min_loss;
+    vec->avg_loss = (float)(sum_loss / (double)vec->num_envs);
+
+    return any_win;
+}
+
+void noyer_vec_destroy(NoyerVec* vec) {
+    if (!vec) return;
+
+    if (vec->envs) {
+        for (int i = 0; i < vec->num_envs; i++) {
+            c_close(&vec->envs[i]);
+        }
+        free(vec->envs);
+    }
+    if (vec->obs_buf) free(vec->obs_buf);
+    if (vec->act_buf) free(vec->act_buf);
+    if (vec->rew_buf) free(vec->rew_buf);
+    if (vec->term_buf) free(vec->term_buf);
+    if (vec->win_buf) free(vec->win_buf);
+    if (vec->win_tapes) free(vec->win_tapes);
+    if (vec->win_tape_lens) free(vec->win_tape_lens);
+    free(vec);
+}
+
+float* noyer_vec_get_obs(NoyerVec* vec) { return vec ? vec->obs_buf : NULL; }
+float* noyer_vec_get_actions(NoyerVec* vec) { return vec ? vec->act_buf : NULL; }
+float* noyer_vec_get_rewards(NoyerVec* vec) { return vec ? vec->rew_buf : NULL; }
+float* noyer_vec_get_terminals(NoyerVec* vec) { return vec ? vec->term_buf : NULL; }
+uint8_t* noyer_vec_get_wins(NoyerVec* vec) { return vec ? vec->win_buf : NULL; }
+uint8_t* noyer_vec_get_win_tapes(NoyerVec* vec) { return vec ? vec->win_tapes : NULL; }
+int* noyer_vec_get_win_tape_lens(NoyerVec* vec) { return vec ? vec->win_tape_lens : NULL; }
+int noyer_vec_get_obs_size(NoyerVec* vec) { return vec ? vec->obs_size : 0; }
+int noyer_vec_get_dim(NoyerVec* vec) { return vec ? vec->dim : 0; }
+int noyer_vec_get_num_envs(NoyerVec* vec) { return vec ? vec->num_envs : 0; }
+float noyer_vec_get_min_loss(NoyerVec* vec) { return vec ? vec->min_loss : 1.0f; }
+float noyer_vec_get_avg_loss(NoyerVec* vec) { return vec ? vec->avg_loss : 1.0f; }

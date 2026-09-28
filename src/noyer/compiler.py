@@ -1,0 +1,543 @@
+"""
+Noyer Problem Ingestion & Universal Compiler:
+Translates mathematical specifications (JSON or built-in certified demos)
+into 64-byte aligned binary ProblemDescriptor files (18,496 bytes) and static C structs.
+"""
+
+import json
+import math
+import os
+import struct
+import sys
+from pathlib import Path
+from typing import Union, Dict, Any, Tuple, List
+import numpy as np
+
+MAX_DIM = 16
+MAX_COEFFS = MAX_DIM * MAX_DIM
+NUM_OPCODES = 15
+TORUS_ALPHA = 0.05
+
+TRANSFORM_CONJUGACY_PAIR = 0
+TRANSFORM_LEFT_MULT = 1
+
+LOSS_LIE_SOLVABILITY = 0
+LOSS_SYMPLECTIC_IDENTITY = 1
+LOSS_INVARIANT_SUBSPACE = 2
+LOSS_SPECTRAL_DIAGONAL = 3
+
+TRANSFORM_MAP = {
+    "TRANSFORM_CONJUGACY_PAIR": TRANSFORM_CONJUGACY_PAIR,
+    "TRANSFORM_LEFT_MULT": TRANSFORM_LEFT_MULT,
+    0: TRANSFORM_CONJUGACY_PAIR,
+    1: TRANSFORM_LEFT_MULT,
+}
+
+LOSS_MAP = {
+    "LOSS_LIE_SOLVABILITY": LOSS_LIE_SOLVABILITY,
+    "LOSS_SYMPLECTIC_IDENTITY": LOSS_SYMPLECTIC_IDENTITY,
+    "LOSS_INVARIANT_SUBSPACE": LOSS_INVARIANT_SUBSPACE,
+    "LOSS_SPECTRAL_DIAGONAL": LOSS_SPECTRAL_DIAGONAL,
+    0: LOSS_LIE_SOLVABILITY,
+    1: LOSS_SYMPLECTIC_IDENTITY,
+    2: LOSS_INVARIANT_SUBSPACE,
+    3: LOSS_SPECTRAL_DIAGONAL,
+}
+
+INVERSE_TABLE_SOLVABLE = [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
+INVERSE_TABLE_SYMPLECTIC = [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 11, 12, 14, 13]
+
+
+def pad_to_avx2(mat: np.ndarray, target_dim: int = 8) -> np.ndarray:
+    """Embed sub-8 matrix into upper-left block with identity padding."""
+    cur_dim = mat.shape[0]
+    if cur_dim >= target_dim:
+        return mat
+    padded = np.eye(target_dim, dtype=np.float32)
+    padded[:cur_dim, :cur_dim] = mat
+    return padded
+
+
+def build_solvable_isa(dim: int, alpha: float = TORUS_ALPHA) -> List[np.ndarray]:
+    """Certified 15-Action SL(d) Solvable / Borel Lie algebra ISA."""
+    gens = [np.eye(dim, dtype=np.float32) for _ in range(NUM_OPCODES)]
+    half_dim = dim // 2
+    ea = float(np.exp(alpha))
+    e_inv = float(np.exp(-alpha))
+
+    # OP_1: Transv_{01}^+
+    gens[1][0, 1] += 1.0
+    # OP_2: Transv_{10}^+
+    gens[2][1, 0] += 1.0
+    # OP_3: Transv_{01}^-
+    gens[3][0, 1] -= 1.0
+    # OP_4: Transv_{10}^-
+    gens[4][1, 0] -= 1.0
+
+    # OP_5: SignedSwap_{01}
+    gens[5][0, 0] = 0.0
+    gens[5][1, 1] = 0.0
+    gens[5][0, 1] = 1.0
+    gens[5][1, 0] = -1.0
+
+    # OP_6: SignedSwap_{01}^-1
+    gens[6][0, 0] = 0.0
+    gens[6][1, 1] = 0.0
+    gens[6][0, 1] = -1.0
+    gens[6][1, 0] = 1.0
+
+    # OP_7: SignedSwap_{0, d/2}
+    gens[7][0, 0] = 0.0
+    gens[7][half_dim, half_dim] = 0.0
+    gens[7][0, half_dim] = 1.0
+    gens[7][half_dim, 0] = -1.0
+
+    # OP_8: SignedSwap_{0, d/2}^-1
+    gens[8][0, 0] = 0.0
+    gens[8][half_dim, half_dim] = 0.0
+    gens[8][0, half_dim] = -1.0
+    gens[8][half_dim, 0] = 1.0
+
+    # OP_9: SignedBraid^+
+    gens[9] = np.zeros((dim, dim), dtype=np.float32)
+    for k in range(dim - 1):
+        gens[9][k + 1, k] = 1.0
+    gens[9][0, dim - 1] = -1.0
+
+    # OP_10: SignedBraid^-
+    gens[10] = gens[9].T.copy()
+
+    # OP_11: Transv_{12}^+
+    gens[11][1, 2] += 1.0
+    # OP_12: Transv_{12}^-
+    gens[12][1, 2] -= 1.0
+
+    # OP_13: Cartan^+
+    gens[13][0, 0] = ea
+    gens[13][1, 1] = e_inv
+
+    # OP_14: Cartan^-
+    gens[14][0, 0] = e_inv
+    gens[14][1, 1] = ea
+
+    return gens
+
+
+def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> List[np.ndarray]:
+    """Certified 15-Action Sp(2n) Symplectic ISA."""
+    gens = [np.eye(dim, dtype=np.float32) for _ in range(NUM_OPCODES)]
+    n = dim // 2
+    half_n = n // 2
+    ea = float(np.exp(alpha))
+    e_inv = float(np.exp(-alpha))
+
+    gens[1][0, 1] += 1.0
+    gens[1][n + 1, n] -= 1.0
+
+    gens[2][1, 0] += 1.0
+    gens[2][n, n + 1] -= 1.0
+
+    gens[3][0, 1] -= 1.0
+    gens[3][n + 1, n] += 1.0
+
+    gens[4][1, 0] -= 1.0
+    gens[4][n, n + 1] += 1.0
+
+    gens[5][n, 0] += 1.0
+    gens[6][n, 0] -= 1.0
+
+    gens[7][0, n] += 1.0
+    gens[8][0, n] -= 1.0
+
+    gens[9][0, 0] = 0.0
+    gens[9][n, n] = 0.0
+    gens[9][n, 0] = 1.0
+    gens[9][0, n] = -1.0
+
+    gens[10][0, 0] = 0.0
+    gens[10][n, n] = 0.0
+    gens[10][n, 0] = -1.0
+    gens[10][0, n] = 1.0
+
+    gens[11][0, 0] = 0.0
+    gens[11][1, 1] = 0.0
+    gens[11][0, 1] = 1.0
+    gens[11][1, 0] = 1.0
+    gens[11][n, n] = 0.0
+    gens[11][n + 1, n + 1] = 0.0
+    gens[11][n, n + 1] = 1.0
+    gens[11][n + 1, n] = 1.0
+
+    gens[12][0, 0] = 0.0
+    gens[12][half_n, half_n] = 0.0
+    gens[12][0, half_n] = 1.0
+    gens[12][half_n, 0] = 1.0
+    gens[12][n, n] = 0.0
+    gens[12][n + half_n, n + half_n] = 0.0
+    gens[12][n, n + half_n] = 1.0
+    gens[12][n + half_n, n] = 1.0
+
+    gens[13][0, 0] = ea
+    gens[13][n, n] = e_inv
+
+    gens[14][0, 0] = e_inv
+    gens[14][n, n] = ea
+
+    return gens
+
+
+def validate_algebra(dim: int, gens: list, inv_table: list):
+    """Strict mathematical validation of dimension, invertibility, and non-singularity."""
+    assert dim in [8, 16], f"AVX2 kernel requires dim in [8, 16], got {dim}"
+    assert len(gens) == NUM_OPCODES, f"Expected {NUM_OPCODES} generators, got {len(gens)}"
+    assert len(inv_table) == NUM_OPCODES, f"Expected {NUM_OPCODES} inverse entries, got {len(inv_table)}"
+
+    for i in range(NUM_OPCODES):
+        inv_idx = inv_table[i]
+        assert 0 <= inv_idx < NUM_OPCODES, f"Invalid inverse index {inv_idx} for op {i}"
+        assert inv_table[inv_idx] == i, f"Inverse table is not involutive: inv[{inv_idx}] != {i}"
+
+        gi = gens[i]
+        ginv = gens[inv_idx]
+        assert gi.shape == (dim, dim), f"Generator {i} shape mismatch: {gi.shape}"
+
+        det = float(np.linalg.det(gi))
+        assert abs(det) > 1e-6, f"Generator {i} is singular (det={det})"
+
+        prod = gi @ ginv
+        diff = np.max(np.abs(prod - np.eye(dim, dtype=np.float32)))
+        assert diff < 1e-4, f"Generator {i} * inv({inv_idx}) != Identity (max diff: {diff})"
+
+
+def serialize_problem(
+    problem_id: int,
+    dim: int,
+    transform_type: int,
+    loss_mode: int,
+    max_steps: int,
+    benchmark_id: int,
+    inv_table: list,
+    state_a: np.ndarray,
+    state_b: np.ndarray,
+    target_mask: np.ndarray,
+    gens: list,
+    base_norm: float,
+    is_instance: int = 1
+) -> bytes:
+    """Serializes problem into 18,496-byte 64-byte aligned ABI buffer."""
+    validate_algebra(dim, gens, inv_table)
+
+    header = struct.pack(
+        "<IBBBBBBB5s",
+        problem_id,
+        dim,
+        transform_type,
+        loss_mode,
+        max_steps,
+        NUM_OPCODES,
+        benchmark_id,
+        is_instance,
+        b"\x00" * 5
+    )
+
+    inv_bytes = bytes(inv_table) + b"\x00"
+
+    sa_padded = np.zeros(MAX_COEFFS, dtype=np.float32)
+    sa_padded[:dim * dim] = state_a.flatten()
+
+    sb_padded = np.zeros(MAX_COEFFS, dtype=np.float32)
+    sb_padded[:dim * dim] = state_b.flatten()
+
+    tm_padded = np.zeros(MAX_COEFFS, dtype=np.float32)
+    tm_padded[:dim * dim] = target_mask.flatten()
+
+    gen_list = []
+    for g in gens:
+        gp = np.zeros(MAX_COEFFS, dtype=np.float32)
+        gp[:dim * dim] = g.flatten()
+        gen_list.append(gp.tobytes())
+    gen_bytes = b"".join(gen_list)
+
+    norm_and_pad = struct.pack("<f28s", base_norm, b"\x00" * 28)
+
+
+    buf = (
+        header +
+        inv_bytes +
+        sa_padded.tobytes() +
+        sb_padded.tobytes() +
+        tm_padded.tobytes() +
+        gen_bytes +
+        norm_and_pad
+    )
+
+    assert len(buf) == 18496, f"Expected 18,496 bytes, got {len(buf)}"
+    return buf
+
+
+def export_to_c(
+    problem_id: int,
+    dim: int,
+    transform_type: int,
+    loss_mode: int,
+    max_steps: int,
+    benchmark_id: int,
+    inv_table: list,
+    state_a: np.ndarray,
+    state_b: np.ndarray,
+    target_mask: np.ndarray,
+    gens: list,
+    base_norm: float,
+    is_instance: int = 1,
+    var_name: str = "GLOBAL_PROBLEM"
+) -> str:
+    """Generates copy-pasteable static C struct definition."""
+    def fmt_array(arr, indent=8):
+        lines = []
+        flat = arr.flatten().tolist()
+        sp = " " * indent
+        for i in range(0, len(flat), 8):
+            chunk = ", ".join(f"{x:12.7f}f" for x in flat[i:i + 8])
+            lines.append(f"{sp}{chunk},")
+        return "\n".join(lines)
+
+    lines = [
+        "// Auto-generated by Noyer Problem Compiler",
+        '#include "noyer.h"',
+        "",
+        f"static const ProblemDescriptor {var_name} = {{",
+        f"    .problem_id = {problem_id},",
+        f"    .active_dim = {dim},",
+        f"    .transform_type = {transform_type},",
+        f"    .loss_mode = {loss_mode},",
+        f"    .max_steps = {max_steps},",
+        f"    .num_opcodes = {NUM_OPCODES},",
+        f"    .benchmark_id = {benchmark_id},",
+        f"    .is_instance = {is_instance},",
+        f"    .reserved = {{0}},",
+        f"    .inverse_table = {{{', '.join(str(x) for x in inv_table)}}},",
+        f"    .pad0 = 0,",
+        "    .state_a = {",
+    ]
+
+    sa_p = np.zeros(MAX_COEFFS, dtype=np.float32)
+    sa_p[:dim * dim] = state_a.flatten()
+    lines.append(fmt_array(sa_p))
+    lines.append("    },")
+
+    lines.append("    .state_b = {")
+    sb_p = np.zeros(MAX_COEFFS, dtype=np.float32)
+    sb_p[:dim * dim] = state_b.flatten()
+    lines.append(fmt_array(sb_p))
+    lines.append("    },")
+
+    lines.append("    .target_mask = {")
+    tm_p = np.zeros(MAX_COEFFS, dtype=np.float32)
+    tm_p[:dim * dim] = target_mask.flatten()
+    lines.append(fmt_array(tm_p))
+    lines.append("    },")
+
+    lines.append("    .generators = {")
+    for op in range(NUM_OPCODES):
+        g_p = np.zeros(MAX_COEFFS, dtype=np.float32)
+        g_p[:dim * dim] = gens[op].flatten()
+        lines.append(f"        // OP_{op}")
+        lines.append(fmt_array(g_p))
+        if op < NUM_OPCODES - 1:
+            lines.append("        ,")
+    lines.append("    },")
+
+    lines.append(f"    .base_norm = {base_norm:.7f}f,")
+    lines.append("    .pad1 = {0}")
+    lines.append("};")
+
+    return "\n".join(lines)
+
+
+def export_to_json(
+    problem_id: int,
+    dim: int,
+    transform_type: int,
+    loss_mode: int,
+    max_steps: int,
+    benchmark_id: int,
+    inv_table: list,
+    state_a: np.ndarray,
+    state_b: np.ndarray,
+    target_mask: np.ndarray,
+    gens: list,
+    is_instance: int = 1,
+    name: str = "custom_problem"
+) -> str:
+    """Exports specification dictionary to formatted JSON."""
+    data = {
+        "problem_id": problem_id,
+        "name": name,
+        "active_dim": dim,
+        "transform_type": "TRANSFORM_CONJUGACY_PAIR" if transform_type == 0 else "TRANSFORM_LEFT_MULT",
+        "loss_mode": [
+            "LOSS_LIE_SOLVABILITY",
+            "LOSS_SYMPLECTIC_IDENTITY",
+            "LOSS_INVARIANT_SUBSPACE",
+            "LOSS_SPECTRAL_DIAGONAL"
+        ][loss_mode],
+        "max_steps": max_steps,
+        "benchmark_id": benchmark_id,
+        "is_instance": is_instance,
+        "inverse_table": inv_table,
+        "canonical_a": state_a.tolist(),
+        "canonical_b": state_b.tolist(),
+        "target_mask": target_mask.tolist(),
+        "generators": [g.tolist() for g in gens]
+    }
+    return json.dumps(data, indent=2)
+
+
+def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int = 64):
+    """Parses JSON specification into validated problem matrices."""
+    raw_dim = int(spec_data.get("active_dim", default_dim))
+    dim = 8 if raw_dim <= 8 else 16
+
+    problem_id = int(spec_data.get("problem_id", 1))
+    benchmark_id = int(spec_data.get("benchmark_id", 0))
+    max_steps = int(spec_data.get("max_steps", default_max_steps))
+    name = spec_data.get("name", "custom_problem")
+
+    tt_str = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
+    transform_type = TRANSFORM_MAP.get(tt_str, TRANSFORM_CONJUGACY_PAIR)
+
+    lm_str = spec_data.get("loss_mode", "LOSS_LIE_SOLVABILITY")
+    loss_mode = LOSS_MAP.get(lm_str, LOSS_LIE_SOLVABILITY)
+
+    inv_table = list(spec_data.get("inverse_table", INVERSE_TABLE_SOLVABLE))
+
+    a_raw = np.array(spec_data.get("canonical_a", np.eye(raw_dim)), dtype=np.float32)
+    b_raw = np.array(spec_data.get("canonical_b", np.eye(raw_dim)), dtype=np.float32)
+    tm_raw = np.array(spec_data.get("target_mask", np.eye(raw_dim)), dtype=np.float32)
+
+    state_a = pad_to_avx2(a_raw, dim)
+    state_b = pad_to_avx2(b_raw, dim)
+    target_mask = pad_to_avx2(tm_raw, dim)
+
+    gens_raw = spec_data.get("generators", None)
+    if gens_raw:
+        gens = [pad_to_avx2(np.array(g, dtype=np.float32), dim) for g in gens_raw]
+    else:
+        gens = build_solvable_isa(dim) if transform_type == TRANSFORM_CONJUGACY_PAIR else build_symplectic_isa(dim)
+
+    base_norm = float(np.sum(state_a * state_a) + np.sum(state_b * state_b))
+    if base_norm < 1e-4:
+        base_norm = float(dim)
+
+    is_instance = int(spec_data.get("is_instance", 0))
+
+    return problem_id, dim, transform_type, loss_mode, max_steps, benchmark_id, inv_table, state_a, state_b, target_mask, gens, base_norm, is_instance, name
+
+
+def compile_problem_spec(
+    spec_input: Union[str, Path, Dict[str, Any]],
+    build_dir: Union[str, Path] = "build/problems"
+) -> Dict[str, Any]:
+    """
+    Compiles a problem specification into .bin and .c artifacts in build_dir.
+
+    Args:
+        spec_input: Path to JSON specification file, or dict containing the specification.
+        build_dir: Directory where compiled .bin and .c files will be written.
+
+    Returns:
+        dict containing compiled problem metadata.
+    """
+    if isinstance(spec_input, (str, Path)):
+        spec_path = Path(spec_input)
+        if not spec_path.exists():
+            raise FileNotFoundError(f"Problem specification not found: {spec_path}")
+        with open(spec_path, "r") as f:
+            spec_data = json.load(f)
+    elif isinstance(spec_input, dict):
+        spec_data = spec_input
+    else:
+        raise TypeError(f"Expected file path or dict, got {type(spec_input)}")
+
+    build_path = Path(build_dir)
+    build_path.mkdir(parents=True, exist_ok=True)
+
+    prob = compile_spec(spec_data)
+    (
+        problem_id,
+        dim,
+        transform_type,
+        loss_mode,
+        max_steps,
+        benchmark_id,
+        inv_table,
+        state_a,
+        state_b,
+        target_mask,
+        gens,
+        base_norm,
+        is_instance,
+        name
+    ) = prob
+
+    bin_path = build_path / f"{name}.bin"
+    c_path = build_path / f"{name}.c"
+
+    bin_bytes = serialize_problem(
+        problem_id,
+        dim,
+        transform_type,
+        loss_mode,
+        max_steps,
+        benchmark_id,
+        inv_table,
+        state_a,
+        state_b,
+        target_mask,
+        gens,
+        base_norm,
+        is_instance=is_instance
+    )
+
+    with open(bin_path, "wb") as f:
+        f.write(bin_bytes)
+
+    c_code = export_to_c(
+        problem_id,
+        dim,
+        transform_type,
+        loss_mode,
+        max_steps,
+        benchmark_id,
+        inv_table,
+        state_a,
+        state_b,
+        target_mask,
+        gens,
+        base_norm,
+        is_instance=is_instance
+    )
+
+    with open(c_path, "w") as f:
+        f.write(c_code)
+
+    return {
+        "problem_id": problem_id,
+        "name": name,
+        "active_dim": dim,
+        "bin_path": str(bin_path),
+        "c_path": str(c_path),
+        "transform_type": transform_type,
+        "loss_mode": loss_mode,
+        "max_steps": max_steps,
+        "benchmark_id": benchmark_id,
+        "base_norm": base_norm,
+        "is_instance": is_instance,
+        "inverse_table": inv_table,
+        "canonical_a": state_a.tolist(),
+        "canonical_b": state_b.tolist(),
+        "target_mask": target_mask.tolist(),
+        "generators": [g.tolist() for g in gens],
+        "num_opcodes": NUM_OPCODES,
+        "size_bytes": len(bin_bytes),
+    }

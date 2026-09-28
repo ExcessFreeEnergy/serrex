@@ -74,7 +74,8 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t max_steps;         // Horizon limit (default 64)
     uint8_t num_opcodes;       // NUM_OPCODES (15)
     uint8_t benchmark_id;      // 0: Lie Solvability, 1: Symplectic Recovery
-    uint8_t reserved[6];
+    uint8_t is_instance;       // 0: ADR curriculum benchmark, 1: exact instance solving mode
+    uint8_t reserved[5];
 
     // O(1) Peephole cancellation table (15 bytes + 1 pad = 16 bytes)
     uint8_t inverse_table[NUM_OPCODES];

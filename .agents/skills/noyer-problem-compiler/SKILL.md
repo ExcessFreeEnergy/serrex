@@ -69,7 +69,8 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t max_steps;         // Episode horizon (default 64)
     uint8_t num_opcodes;       // 15
     uint8_t benchmark_id;      // Benchmark class
-    uint8_t reserved[6];       // Zero-padded
+    uint8_t is_instance;       // 1: Fixed instance search (exact S_0), 0: ADR benchmark curriculum
+    uint8_t reserved[5];       // Zero-padded
 
     // Invertible ISA inverse table (16 bytes: 15 opcodes + 1 pad)
     uint8_t inverse_table[15];
@@ -103,6 +104,7 @@ LLMs should emit problem specifications adhering to this JSON schema:
   "transform_type": "TRANSFORM_CONJUGACY_PAIR",
   "loss_mode": "LOSS_LIE_SOLVABILITY",
   "max_steps": 64,
+  "is_instance": 1,
   "inverse_table": [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13],
   "canonical_a": [
     [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -124,6 +126,9 @@ LLMs should emit problem specifications adhering to this JSON schema:
   ]
 }
 ```
+
+> [!NOTE]
+> Set `"is_instance": 1` when formulating a concrete mathematical instance to be untangled directly from its initial state ($S_0$). When `"is_instance": 0`, Noyer applies random ADR curriculum scrambles for benchmark training.
 
 ---
 
@@ -152,22 +157,24 @@ LLMs should emit problem specifications adhering to this JSON schema:
 
 ---
 
-## 7. Compilation Workflow
+## 7. Unified Solving Pipeline & CLI Workflow
 
-Compile JSON specifications or built-in demos using `problem_compiler.py`:
+Noyer provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with the authentic PufferLib Rich TUI dashboard, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the certificate report:
 
 ```bash
-# Compile from JSON specification:
-uv run python scripts/problem_compiler.py --spec problem.json --out problems/my_problem.bin
+# 1. One-shot solve any problem specification:
+uv run noyer solve problems/putnam_1986_b6.json
 
-# Compile via stdin pipe:
-cat problem.json | uv run python scripts/problem_compiler.py --spec - --out problems/my_problem.bin
+# 2. Custom configuration options:
+uv run noyer solve problems/putnam_1986_b6.json \
+    --envs 1024 \
+    --threads 16 \
+    --timesteps 5000000 \
+    --out build/problems/putnam_1986_b6_certificate.json
 
-# Compile built-in certified demos:
-uv run python scripts/problem_compiler.py --demo-jacobson --dim 8 --out problems/jacobson_dim8.bin
-uv run python scripts/problem_compiler.py --demo-c4-spectral --dim 8 --out problems/c4_spectral_dim8.bin
-uv run python scripts/problem_compiler.py --demo-symplectic --dim 8 --out problems/symplectic_dim8.bin
-
-# Export copy-pasteable static C struct:
-uv run python scripts/problem_compiler.py --demo-jacobson --dim 8 --export-c problems/jacobson_dim8.c
+# 3. Standalone compilation to build/problems/ (no RL):
+uv run noyer compile problems/putnam_1986_b6.json
 ```
+
+> [!IMPORTANT]
+> **Build Hygiene Rule**: Binary descriptor files (`*.bin`) must **never** be committed to git. All generated artifacts (`.bin`, `.c`, and `_certificate.json`) are dumped exclusively into `build/problems/`.

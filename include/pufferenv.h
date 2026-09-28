@@ -120,12 +120,8 @@ static inline void dict_set_str(Dict* dict, const char* key, const char* str_val
 }
 
 // Canonical PufferLib 5.0 C Environment Interface Declarations
-void puf_init(Env* env, Dict* kwargs);
-void puf_reset(Env* env);
-void puf_step(Env* env);
-void puf_render(Env* env);
-void puf_close(Env* env);
-void puf_log(Log* log, Dict* out);
+// (Implemented in environment header as static inline)
+
 
 #ifndef PUF_HAS_BOT_POLICY
 static inline void puf_set_bot_policy(Env* env, int bot_policy) {
