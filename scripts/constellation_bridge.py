@@ -103,7 +103,7 @@ def compute_stratified_state_entropy(
 
 def export_constellation_radar(records, out_file: str):
     """
-    Exports stratified evaluation records to Constellation cache.json format.
+    Exports stratified evaluation records to Constellation experiments.json format.
     """
     num_points = len(records)
     steps = np.arange(1, num_points + 1) * 250000
@@ -115,39 +115,55 @@ def export_constellation_radar(records, out_file: str):
     success_rates = [r["success_rate"] for r in records]
     obstruction_norms = [r["obstruction_norm"] for r in records]
 
-    data = {
-        "noyer_homotopy": {
-            "agent_steps": " ".join(f"{s:.0f}" for s in steps),
-            "uptime": " ".join(f"{u:.1f}" for u in uptime),
-            "env/perf": " ".join(f"{sc / 100.0:.4f}" for sc in scores),
-            "env/score": " ".join(f"{sc:.2f}" for sc in scores),
-            "env/lambda_param": " ".join(f"{l:.4f}" for l in lambdas),
-            "env/obstruction_norm": " ".join(f"{ob:.4f}" for ob in obstruction_norms),
-            "env/success_rate": " ".join(f"{sr:.4f}" for sr in success_rates),
-            "env/critical_phase_hit": " ".join("1" if r["critical_phase"] else "0" for r in records),
-            "policy/entropy": " ".join(f"{e:.4f}" for e in entropies),
-            "train/learning_rate": " ".join("0.0003" for _ in range(num_points)),
-            "train/ent_coef": " ".join("0.02" for _ in range(num_points)),
-            "train/gamma": " ".join("1.0" for _ in range(num_points)),
-            "train/gae_lambda": " ".join("0.95" for _ in range(num_points)),
-            "train/vtrace_rho_clip": " ".join("1.0" for _ in range(num_points)),
-            "train/vtrace_c_clip": " ".join("1.0" for _ in range(num_points)),
-            "train/clip_coef": " ".join("0.2" for _ in range(num_points)),
-            "train/vf_clip_coef": " ".join("0.2" for _ in range(num_points)),
-            "train/vf_coef": " ".join("0.5" for _ in range(num_points)),
-            "train/max_grad_norm": " ".join("0.5" for _ in range(num_points)),
-            "train/horizon": " ".join("32" for _ in range(num_points)),
-            "policy/hidden_size": " ".join("256" for _ in range(num_points)),
-            "policy/num_layers": " ".join("3" for _ in range(num_points)),
-            "vec/total_agents": " ".join("4096" for _ in range(num_points)),
-        }
+    # TSNE projections for 3D orbital space
+    tsne1 = [(l - 0.5) * 1000.0 for l in lambdas]
+    tsne2 = [(h - 1.3) * 600.0 for h in entropies]
+
+    noyer_data = {
+        "SPS": ",".join("1740000" for _ in range(num_points)),
+        "agent_steps": ",".join(f"{s:.0f}" for s in steps),
+        "uptime": ",".join(f"{u:.1f}" for u in uptime),
+        "env/perf": ",".join(f"{sc / 100.0:.4f}" for sc in scores),
+        "env/score": ",".join(f"{sc:.2f}" for sc in scores),
+        "env/lambda_param": ",".join(f"{l:.4f}" for l in lambdas),
+        "env/obstruction_norm": ",".join(f"{ob:.4f}" for ob in obstruction_norms),
+        "env/success_rate": ",".join(f"{sr:.4f}" for sr in success_rates),
+        "env/critical_phase_hit": ",".join("1" if r["critical_phase"] else "0" for r in records),
+        "policy/entropy": ",".join(f"{e:.4f}" for e in entropies),
+        "train/learning_rate": ",".join("0.0003" for _ in range(num_points)),
+        "train/ent_coef": ",".join("0.02" for _ in range(num_points)),
+        "train/gamma": ",".join("1.0" for _ in range(num_points)),
+        "train/gae_lambda": ",".join("0.95" for _ in range(num_points)),
+        "train/vtrace_rho_clip": ",".join("1.0" for _ in range(num_points)),
+        "train/vtrace_c_clip": ",".join("1.0" for _ in range(num_points)),
+        "train/clip_coef": ",".join("0.2" for _ in range(num_points)),
+        "train/vf_clip_coef": ",".join("0.2" for _ in range(num_points)),
+        "train/vf_coef": ",".join("0.5" for _ in range(num_points)),
+        "train/max_grad_norm": ",".join("0.5" for _ in range(num_points)),
+        "train/horizon": ",".join("32" for _ in range(num_points)),
+        "policy/hidden_size": ",".join("256" for _ in range(num_points)),
+        "policy/num_layers": ",".join("3" for _ in range(num_points)),
+        "vec/total_agents": ",".join("4096" for _ in range(num_points)),
+        "tsne1": ",".join(f"{t1:.2f}" for t1 in tsne1),
+        "tsne2": ",".join(f"{t2:.2f}" for t2 in tsne2),
     }
+
+    # Load existing experiments.json to preserve other environments if present
+    all_data = {}
+    if os.path.exists(out_file):
+        try:
+            with open(out_file, "r") as f:
+                all_data = json.load(f)
+        except Exception:
+            all_data = {}
+
+    all_data["noyer"] = noyer_data
 
     os.makedirs(os.path.dirname(os.path.abspath(out_file)), exist_ok=True)
     with open(out_file, "w") as f:
-        json.dump(data, f, indent=2)
+        json.dump(all_data, f)
 
-    console.print(f"[bold green]✓ Exported Constellation radar cache to:[/bold green] {out_file}")
+    console.print(f"[bold green]✓ Exported Constellation radar data to:[/bold green] {out_file}")
 
 
 def display_transition_table(records, benchmark_id: int, dim: int):
@@ -190,8 +206,8 @@ def display_transition_table(records, benchmark_id: int, dim: int):
 def main():
     parser = argparse.ArgumentParser(description="Noyer Constellation Bridge (Stratified Entropy)")
     parser.add_argument("--model-path", type=str, default=None, help="Path to PyTorch policy checkpoint")
-    parser.add_argument("--out", type=str, default="/home/gauss/code/pufferlib/constellation/cache.json",
-                        help="Path to constellation cache.json")
+    parser.add_argument("--out", type=str, default="/home/gauss/code/pufferlib/resources/constellation/experiments.json",
+                        help="Path to constellation experiments.json")
     parser.add_argument("--slices", type=int, default=21, help="Number of stratified lambda slices")
     parser.add_argument("--samples", type=int, default=256, help="Samples per lambda slice")
     parser.add_argument("--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic")

@@ -10,7 +10,7 @@ echo "  PROJECT NOYER: Launching Constellation Algebraic Radar   "
 echo "============================================================"
 
 # Update cache data with latest Noyer homotopy trajectories
-uv run python "$SCRIPT_DIR/constellation_bridge.py" --out "$PUFFER_DIR/constellation/cache.json"
+uv run python "$SCRIPT_DIR/constellation_bridge.py" --out "$PUFFER_DIR/resources/constellation/experiments.json"
 
 # Launch seethestars
 cd "$PUFFER_DIR"
