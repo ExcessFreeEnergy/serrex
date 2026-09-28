@@ -10,6 +10,7 @@
 #include "homotopy.h"
 #include "engine.h"
 #include "rewriter.h"
+#include "../ocean/noyer/noyer.h"
 
 #define EPS_TOL 1e-4f
 
@@ -283,6 +284,78 @@ static void test_hardened_divergence_guard(void) {
     printf("  -> PASS: All IEEE-754 NaNs, infinities, and overflows strictly caught by inverted range test.\n");
 }
 
+// Test 9: Shallow Replay Mixture & ADR Isolation
+static void test_shallow_replay_mixture(void) {
+    printf("[TEST 9] Testing Shallow Replay Mixture (Anti-Catastrophic Forgetting)...\n");
+
+    Noyer env;
+    init_noyer_env(&env, 0, 8, 64, 0.80f, 0.01f, 0.05f);
+    env.rng = 42;
+    env.observations = (float*)calloc(OBS_SIZE, sizeof(float));
+    env.actions = (float*)calloc(1, sizeof(float));
+    env.rewards = (float*)calloc(1, sizeof(float));
+    env.terminals = (float*)calloc(1, sizeof(float));
+
+    // 1. Verify default horizon and ADR configurations
+    assert(env.max_steps == 64);
+    assert(fabsf(env.curriculum_thresh - 0.85f) < 1e-6f);
+    assert(env.curriculum_window == 128);
+    assert(fabsf(env.replay_prob - 0.20f) < 1e-6f);
+    assert(fabsf(env.replay_min_lambda - 0.10f) < 1e-6f);
+    assert(fabsf(env.replay_max_lambda - 0.40f) < 1e-6f);
+
+    // 2. Run 10,000 resets and verify replay sampling statistics
+    int replay_count = 0;
+    int total_trials = 10000;
+    int block_size = NOYER_DIM * NOYER_DIM;
+
+    for (int i = 0; i < total_trials; i++) {
+        c_reset(&env);
+        assert(fabsf(env.lambda - 0.80f) < 1e-6f); // Curriculum level MUST NOT be corrupted
+
+        float obs_lambda = env.observations[3 * block_size + TELEM_LAMBDA];
+        assert(fabsf(obs_lambda - env.episode_lambda) < 1e-6f);
+
+        if (env.is_replay) {
+            replay_count++;
+            assert(env.episode_lambda >= 0.10f - 1e-5f);
+            assert(env.episode_lambda <= 0.40f + 1e-5f);
+        } else {
+            assert(fabsf(env.episode_lambda - 0.80f) < 1e-6f);
+        }
+    }
+
+    // Replay probability should be ~20% (1,800 to 2,200 out of 10,000)
+    assert(replay_count >= 1800 && replay_count <= 2200);
+
+    // 3. Verify ADR Isolation: replay episodes do NOT increment curriculum_count
+    env.curriculum_count = 0;
+    env.curriculum_successes = 0;
+    env.is_replay = true;
+    env.tick = 1;
+    env.terminals[0] = 0.0f;
+    env.actions[0] = (float)OP_NOOP;
+
+    // Simulate step with termination on replay
+    env.tick = env.max_steps; // force truncation
+    c_step(&env); // terminated
+    assert(env.curriculum_count == 0); // Excluded from ADR promotion window!
+
+    // Simulate step with termination on non-replay
+    env.is_replay = false;
+    env.tick = env.max_steps;
+    c_step(&env);
+    assert(env.curriculum_count == 1); // Tracked for ADR promotion!
+
+    free(env.observations);
+    free(env.actions);
+    free(env.rewards);
+    free(env.terminals);
+
+    printf("  -> PASS: Shallow replay sampled at %.2f%% (in [0.10, 0.40]) with complete ADR isolation.\n",
+           ((float)replay_count / (float)total_trials) * 100.0f);
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -296,6 +369,7 @@ int main(void) {
     test_peephole_rewriter();
     test_scramble_length();
     test_hardened_divergence_guard();
+    test_shallow_replay_mixture();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");

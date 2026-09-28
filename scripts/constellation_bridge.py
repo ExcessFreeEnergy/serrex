@@ -140,7 +140,7 @@ def export_constellation_radar(records, out_file: str):
         "train/vf_clip_coef": ",".join("0.2" for _ in range(num_points)),
         "train/vf_coef": ",".join("0.5" for _ in range(num_points)),
         "train/max_grad_norm": ",".join("0.5" for _ in range(num_points)),
-        "train/horizon": ",".join("32" for _ in range(num_points)),
+        "train/horizon": ",".join("64" for _ in range(num_points)),
         "policy/hidden_size": ",".join("256" for _ in range(num_points)),
         "policy/num_layers": ",".join("3" for _ in range(num_points)),
         "vec/total_agents": ",".join("4096" for _ in range(num_points)),

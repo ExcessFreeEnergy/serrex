@@ -70,7 +70,7 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t active_dim;        // Active dimension d <= NOYER_DIM
     uint8_t transform_type;    // TransformType enum
     uint8_t loss_mode;         // LossMode enum
-    uint8_t max_steps;         // Horizon limit (default 32)
+    uint8_t max_steps;         // Horizon limit (default 64)
     uint8_t num_opcodes;       // NUM_OPCODES (15)
     uint8_t benchmark_id;      // 0: Lie Solvability, 1: Symplectic Recovery
     uint8_t reserved[6];

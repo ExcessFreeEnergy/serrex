@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     g_env = &env;
     atexit(demo_cleanup);
 
-    init_noyer_env(&env, benchmark, dim, 32, lambda, 0.01f, 0.05f);
+    init_noyer_env(&env, benchmark, dim, 64, lambda, 0.01f, 0.05f);
     env.rng = (unsigned int)time(NULL);
 
     env.observations = (float*)calloc(OBS_SIZE, sizeof(float));

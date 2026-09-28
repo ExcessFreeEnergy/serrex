@@ -166,7 +166,7 @@ def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA):
     return gens
 
 
-def compile_problem(problem_type: str, dim: int, out_path: str):
+def compile_problem(problem_type: str, dim: int, out_path: str, max_steps: int = 64):
     assert dim % 2 == 0, "Dimension must be even"
     assert dim <= MAX_DIM, f"Dimension must be <= {MAX_DIM}"
 
@@ -227,7 +227,7 @@ def compile_problem(problem_type: str, dim: int, out_path: str):
         dim,
         transform_type,
         loss_mode,
-        32,              # max_steps
+        max_steps,
         NUM_OPCODES,
         benchmark_id,
         b"\x00" * 6      # reserved
@@ -265,10 +265,11 @@ def main():
     parser = argparse.ArgumentParser(description="Noyer Lie Group Problem Compiler")
     parser.add_argument("--problem", choices=["solvable", "symplectic"], default="solvable", help="Problem type")
     parser.add_argument("--dim", type=int, default=8, help="Matrix dimension (even integer <= 16)")
+    parser.add_argument("--max-steps", type=int, default=64, help="Horizon limit (default 64)")
     parser.add_argument("--out", type=str, default="problems/problem.bin", help="Output path")
     args = parser.parse_args()
 
-    compile_problem(args.problem, args.dim, args.out)
+    compile_problem(args.problem, args.dim, args.out, args.max_steps)
 
 
 if __name__ == "__main__":

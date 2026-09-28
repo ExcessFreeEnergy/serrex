@@ -100,6 +100,13 @@ struct Env {
     int curriculum_count;
     int curriculum_successes;
 
+    // Shallow replay mixture (anti-catastrophic forgetting)
+    float replay_prob;
+    float replay_min_lambda;
+    float replay_max_lambda;
+    float episode_lambda;
+    bool is_replay;
+
     // Scramble and agent tapes
     uint8_t scramble_tape[64];
     int scramble_len;
@@ -141,7 +148,7 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
 
     // 4. Telemetry features at fixed offset 3 * block_size (10 floats)
     float* telem = env->observations + 3 * block_size;
-    telem[TELEM_LAMBDA]          = env->lambda;
+    telem[TELEM_LAMBDA]          = env->episode_lambda;
     telem[TELEM_DIM_RATIO]       = (float)env->dim / (float)NOYER_DIM;
     telem[TELEM_STEP_RATIO]      = (float)env->tick / (float)env->max_steps;
     telem[TELEM_REMAINING_RATIO] = (float)(env->max_steps - env->tick) / (float)env->max_steps;
@@ -152,7 +159,7 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
         ? ((float)env->curriculum_successes / (float)env->curriculum_count)
         : 0.0f;
     telem[TELEM_LAST_ACTION]     = (float)env->last_action / (float)NUM_OPCODES;
-    telem[TELEM_CRITICAL_PHASE]  = (env->lambda >= 0.5f) ? 1.0f : 0.0f;
+    telem[TELEM_CRITICAL_PHASE]  = (env->episode_lambda >= 0.5f) ? 1.0f : 0.0f;
 }
 
 // Reset environment to begin a new episode
@@ -162,10 +169,27 @@ static inline void c_reset(Noyer* env) {
     env->agent_tape_len = 0;
     env->last_action = OP_NOOP;
 
-    // Generate scramble tape using per-env lambda
+    // Shallow replay mixture (anti-catastrophic forgetting):
+    // Even when an environment is at high lambda (e.g. lambda = 0.8),
+    // 20% of its resets randomly sample lambda in [0.1, 0.4].
+    float scramble_lambda = env->lambda;
+    env->is_replay = false;
+    if (env->replay_prob > 0.0f) {
+        env->rng = (env->rng * 1664525u) + 1013904223u;
+        float r = (float)(env->rng >> 8) / 16777216.0f;
+        if (r < env->replay_prob) {
+            env->rng = (env->rng * 1664525u) + 1013904223u;
+            float r_sub = (float)(env->rng >> 8) / 16777216.0f;
+            scramble_lambda = env->replay_min_lambda + r_sub * (env->replay_max_lambda - env->replay_min_lambda);
+            env->is_replay = true;
+        }
+    }
+    env->episode_lambda = scramble_lambda;
+
+    // Generate scramble tape using episode scramble lambda
     env->scramble_len = generate_scramble_tape(
         env->scramble_tape,
-        env->lambda,
+        scramble_lambda,
         MAX_SCRAMBLE_STEPS,
         env->inv_table,
         NUM_OPCODES,
@@ -297,26 +321,28 @@ static inline void c_step(Noyer* env) {
         env->log.episode_return += env->episode_return;
         env->log.episode_length += env->tick;
         env->log.perf += (solved ? 1.0f : 0.0f) * (1.0f - (float)env->tick / (float)env->max_steps);
-        env->log.lambda_param += env->lambda;
+        env->log.lambda_param += env->episode_lambda;
         env->log.obstruction_norm += diverged ? 100.0f : current_loss;
         env->log.success_rate += (solved ? 1.0f : 0.0f);
-        if (env->lambda >= 0.5f && !solved) {
+        if (env->episode_lambda >= 0.5f && !solved) {
             env->log.critical_phase_hit += 1.0f;
         }
         env->log.steps_saved += (float)(env->max_steps - env->tick);
         env->log.n += 1.0f;
 
-        // Update self-paced ADR curriculum
-        update_adr_curriculum(
-            &env->lambda,
-            &env->curriculum_count,
-            &env->curriculum_successes,
-            solved,
-            env->curriculum_window,
-            env->curriculum_thresh,
-            env->curriculum_fail,
-            env->homotopy_step
-        );
+        // Update self-paced ADR curriculum (isolated to non-replay episodes to prevent artificial promotion)
+        if (!env->is_replay) {
+            update_adr_curriculum(
+                &env->lambda,
+                &env->curriculum_count,
+                &env->curriculum_successes,
+                solved,
+                env->curriculum_window,
+                env->curriculum_thresh,
+                env->curriculum_fail,
+                env->homotopy_step
+            );
+        }
 
         // Auto-reset on termination (internally re-anchors prev_loss and resets state)
         c_reset(env);
@@ -461,15 +487,20 @@ static inline void c_close(Noyer* env) {
 static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_steps, float lambda_init, float step_penalty, float shaping_weight) {
     env->benchmark_id = benchmark;
     env->dim = (dim > 0 && dim <= NOYER_DIM && dim % 2 == 0) ? dim : NOYER_DIM;
-    env->max_steps = (max_steps > 0) ? max_steps : 32;
+    env->max_steps = (max_steps > 0) ? max_steps : 64;
     env->num_agents = 1;
     env->lambda = lambda_init;
     env->homotopy_step = 0.05f;
-    env->curriculum_thresh = 0.80f;
+    env->curriculum_thresh = 0.85f;
     env->curriculum_fail = 0.30f;
-    env->curriculum_window = 64;
+    env->curriculum_window = 128;
     env->curriculum_count = 0;
     env->curriculum_successes = 0;
+    env->replay_prob = 0.20f;
+    env->replay_min_lambda = 0.10f;
+    env->replay_max_lambda = 0.40f;
+    env->episode_lambda = lambda_init;
+    env->is_replay = false;
     env->step_penalty = (step_penalty > 0.0f) ? step_penalty : 0.01f;
     env->shaping_weight = (shaping_weight > 0.0f) ? shaping_weight : DEFAULT_SHAPING_WEIGHT;
     env->solve_threshold = DEFAULT_SOLVE_THRESHOLD;
@@ -527,14 +558,26 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
 void puf_init(Env* env, Dict* kwargs) {
     int benchmark = (int)dict_get_default(kwargs, "benchmark", 0.0);
     int dim = (int)dict_get_default(kwargs, "dim", 8.0);
-    int max_steps = (int)dict_get_default(kwargs, "max_steps", 32.0);
+    int max_steps = (int)dict_get_default(kwargs, "max_steps", 64.0);
     float lambda_init = (float)dict_get_default(kwargs, "lambda", 0.0);
     float step_penalty = (float)dict_get_default(kwargs, "step_penalty", 0.01);
     float shaping_weight = (float)dict_get_default(kwargs, "shaping_weight", DEFAULT_SHAPING_WEIGHT);
     float trunc_loss_cap = (float)dict_get_default(kwargs, "trunc_loss_cap", DEFAULT_TRUNC_LOSS_CAP);
+    float curriculum_thresh = (float)dict_get_default(kwargs, "curriculum_thresh", 0.85);
+    float curriculum_fail = (float)dict_get_default(kwargs, "curriculum_fail", 0.30);
+    int curriculum_window = (int)dict_get_default(kwargs, "curriculum_window", 128.0);
+    float replay_prob = (float)dict_get_default(kwargs, "replay_prob", 0.20);
+    float replay_min_lambda = (float)dict_get_default(kwargs, "replay_min_lambda", 0.10);
+    float replay_max_lambda = (float)dict_get_default(kwargs, "replay_max_lambda", 0.40);
 
     init_noyer_env(env, benchmark, dim, max_steps, lambda_init, step_penalty, shaping_weight);
     env->trunc_loss_cap = trunc_loss_cap;
+    env->curriculum_thresh = curriculum_thresh;
+    env->curriculum_fail = curriculum_fail;
+    env->curriculum_window = curriculum_window;
+    env->replay_prob = replay_prob;
+    env->replay_min_lambda = replay_min_lambda;
+    env->replay_max_lambda = replay_max_lambda;
 }
 
 void puf_reset(Env* env) {

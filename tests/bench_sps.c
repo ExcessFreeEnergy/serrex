@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         envs[i].terminals = term_buffer + i;
         envs[i].rng = (unsigned int)(1337 + i);
 
-        init_noyer_env(&envs[i], benchmark, dim, 32, 0.2f, 0.01f, 0.05f);
+        init_noyer_env(&envs[i], benchmark, dim, 64, 0.2f, 0.01f, 0.05f);
         c_reset(&envs[i]);
     }
 
