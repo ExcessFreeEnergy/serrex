@@ -35,13 +35,14 @@ static inline int generate_scramble_tape(
     int num_opcodes,
     unsigned int* rng
 ) {
-    if (lambda <= 0.0f || max_k <= 0) {
-        return 0;
-    }
+    if (max_k <= 0) return 0;
+    if (lambda < 0.0f) lambda = 0.0f;
+    if (lambda > 1.0f) lambda = 1.0f;
 
-    int k = (int)floorf(lambda * (float)max_k);
+    // k(lambda) = 1 + floor(lambda * (max_k - 1)), guaranteeing k >= 1 for all lambda in [0, 1]
+    int k = 1 + (int)floorf(lambda * (float)(max_k - 1));
     if (k > max_k) k = max_k;
-    if (k <= 0) return 0;
+    if (k < 1) k = 1;
 
     uint8_t prev_op = OP_NOOP;
     for (int i = 0; i < k; i++) {

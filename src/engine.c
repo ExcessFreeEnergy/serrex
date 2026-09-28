@@ -31,6 +31,29 @@ void matmul8x8_avx2(float* restrict out, const float* restrict a, const float* r
 
     memcpy(out, res, 64 * sizeof(float));
 }
+
+void matmul16x16_avx2(float* restrict out, const float* restrict a, const float* restrict b) {
+    float res[256] __attribute__((aligned(32)));
+
+    for (int i = 0; i < 16; i++) {
+        const float* a_row = a + i * 16;
+        __m256 acc_lo = _mm256_setzero_ps();
+        __m256 acc_hi = _mm256_setzero_ps();
+
+        for (int k = 0; k < 16; k++) {
+            __m256 a_val = _mm256_set1_ps(a_row[k]);
+            __m256 b_lo = _mm256_loadu_ps(b + k * 16 + 0);
+            __m256 b_hi = _mm256_loadu_ps(b + k * 16 + 8);
+            acc_lo = _mm256_fmadd_ps(a_val, b_lo, acc_lo);
+            acc_hi = _mm256_fmadd_ps(a_val, b_hi, acc_hi);
+        }
+
+        _mm256_storeu_ps(res + i * 16 + 0, acc_lo);
+        _mm256_storeu_ps(res + i * 16 + 8, acc_hi);
+    }
+
+    memcpy(out, res, 256 * sizeof(float));
+}
 #endif
 
 void matmul_generic(float* restrict out, const float* restrict a, const float* restrict b, int dim) {

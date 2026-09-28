@@ -6,12 +6,17 @@ readme = "README.md"
 authors = [
     { name = "gauss", email = "gauss@local" }
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 dependencies = [
-    "numpy>=2.5.3",
-    "rich>=15.0.0",
-    "scipy>=1.18.1",
+    "numpy>=2.0.0",
+    "rich>=14.0.0",
+    "scipy>=1.14.0",
+    "torch>=2.0.0",
+    "pufferlib",
 ]
+
+[tool.uv.sources]
+pufferlib = { path = "/home/gauss/code/pufferlib", editable = true }
 
 [project.scripts]
 noyer = "noyer:main"

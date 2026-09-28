@@ -5,6 +5,8 @@
 #include <math.h>
 #include <string.h>
 
+#define DEFAULT_SOLVE_THRESHOLD 1e-3f
+
 // Frobenius norm squared: sum of squares of all entries
 static inline float frobenius_norm_sq(const float* m, int dim) {
     float sum = 0.0f;

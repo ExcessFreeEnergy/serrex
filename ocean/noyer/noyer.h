@@ -101,6 +101,7 @@ typedef struct {
 
     // Reward hyperparameters
     float prev_loss;
+    float initial_loss; // Initial loss L_0 for truncation shaping neutralization
     float shaping_weight;
     float step_penalty;
     float solve_threshold;
@@ -127,18 +128,20 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
     // 3. Target Mask / Canonical (up to d * d floats)
     memcpy(env->observations + 2 * block_size, env->target_mask, d * d * sizeof(float));
 
-    // 4. Telemetry features at fixed offset 3 * block_size
+    // 4. Telemetry features at fixed offset 3 * block_size (10 floats)
     float* telem = env->observations + 3 * block_size;
-    telem[TELEM_LAMBDA]       = env->lambda;
-    telem[TELEM_DIM_RATIO]    = (float)env->dim / (float)NOYER_DIM;
-    telem[TELEM_STEP_RATIO]   = (float)env->tick / (float)env->max_steps;
-    telem[TELEM_TAPE_RATIO]   = (float)env->agent_tape_len / (float)MAX_SCRAMBLE_STEPS;
-    telem[TELEM_CURRENT_LOSS] = current_loss;
-    telem[TELEM_LOSS_DELTA]   = loss_delta;
-    telem[TELEM_SUCCESS_RATE] = (env->curriculum_count > 0)
+    telem[TELEM_LAMBDA]          = env->lambda;
+    telem[TELEM_DIM_RATIO]       = (float)env->dim / (float)NOYER_DIM;
+    telem[TELEM_STEP_RATIO]      = (float)env->tick / (float)env->max_steps;
+    telem[TELEM_REMAINING_RATIO] = (float)(env->max_steps - env->tick) / (float)env->max_steps;
+    telem[TELEM_TAPE_RATIO]      = (float)env->agent_tape_len / (float)MAX_SCRAMBLE_STEPS;
+    telem[TELEM_CURRENT_LOSS]    = current_loss;
+    telem[TELEM_LOSS_DELTA]      = loss_delta;
+    telem[TELEM_SUCCESS_RATE]    = (env->curriculum_count > 0)
         ? ((float)env->curriculum_successes / (float)env->curriculum_count)
         : 0.0f;
-    telem[TELEM_LAST_ACTION]  = (float)env->last_action / (float)NUM_OPCODES;
+    telem[TELEM_LAST_ACTION]     = (float)env->last_action / (float)NUM_OPCODES;
+    telem[TELEM_CRITICAL_PHASE]  = (env->lambda >= 0.5f) ? 1.0f : 0.0f;
 }
 
 // Reset environment to begin a new episode
@@ -157,6 +160,23 @@ static inline void c_reset(Noyer* env) {
         NUM_OPCODES,
         &env->rng
     );
+
+    // For Benchmark 0 (Lie Solvability), ensure at least one non-Borel generator is present
+    // so that initial loss L_0 >= 0.1f is strictly guaranteed (no free OP_NOOP jackpots)
+    if (env->benchmark_id == 0) {
+        bool has_non_borel = false;
+        for (int i = 0; i < env->scramble_len; i++) {
+            uint8_t op = env->scramble_tape[i];
+            // Non-Borel: OP_2, OP_4, OP_5..OP_10
+            if (op == 2 || op == 4 || (op >= 5 && op <= 10)) {
+                has_non_borel = true;
+                break;
+            }
+        }
+        if (!has_non_borel && env->scramble_len > 0) {
+            env->scramble_tape[0] = 2; // Force Transv_{10}^+ (lower unipotent transvection)
+        }
+    }
 
     // Apply continuous homotopy deformation / discrete word scrambling
     apply_homotopy_scramble(
@@ -181,6 +201,9 @@ static inline void c_reset(Noyer* env) {
         env->dim,
         env->base_norm
     );
+
+    // Save initial loss L_0 for potential shaping truncation neutralization
+    env->initial_loss = env->prev_loss;
 
     // Write initial observation
     write_observation(env, env->prev_loss, 0.0f);
@@ -226,6 +249,20 @@ static inline void c_step(Noyer* env) {
         env->base_norm
     );
 
+    // Divergence guard (Fibonacci growth / Arnold cat map overflow protection)
+    if (current_loss > 100.0f || isnan(current_loss) || isinf(current_loss)) {
+        float step_rew = -10.0f;
+        env->rewards[0] = step_rew;
+        env->episode_return += step_rew;
+        env->terminals[0] = 1.0f;
+        env->log.episode_length += env->tick;
+        env->log.episode_return += env->episode_return;
+        env->log.n += 1.0f;
+        c_reset(env);
+        env->prev_loss = compute_loss(env->loss_mode, env->mat_a, env->mat_b, env->target_mask, env->dim, env->base_norm);
+        return;
+    }
+
     float loss_delta = env->prev_loss - current_loss;
 
     // Undiscounted step reward: R = alpha * (L_t - L_{t+1}) - c_step
@@ -239,6 +276,11 @@ static inline void c_step(Noyer* env) {
         step_rew += 100.0f; // Terminal solve jackpot
         env->terminals[0] = 1.0f;
     } else if (truncated) {
+        // Neutralize unearned potential shaping on truncation:
+        // Strip out alpha * (L_0 - L_T) so the net trajectory sum telescopes to:
+        // sum_{t=0}^{T-1} R_t = -T * c_{step} = -32 * 0.01 = -0.32 < 0.
+        // Prevents policy from harvesting positive returns on stalled partial reductions!
+        step_rew -= env->shaping_weight * (env->initial_loss - current_loss);
         env->terminals[0] = 1.0f;
     } else {
         env->terminals[0] = 0.0f;
@@ -276,6 +318,15 @@ static inline void c_step(Noyer* env) {
 
         // Auto-reset on termination (PufferLib standard)
         c_reset(env);
+        // Explicitly re-anchor prev_loss to eliminate phantom negative rewards on step 0
+        env->prev_loss = compute_loss(
+            env->loss_mode,
+            env->mat_a,
+            env->mat_b,
+            env->target_mask,
+            env->dim,
+            env->base_norm
+        );
     } else {
         env->prev_loss = current_loss;
         write_observation(env, current_loss, loss_delta);
@@ -426,7 +477,7 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->curriculum_successes = 0;
     env->step_penalty = (step_penalty > 0.0f) ? step_penalty : 0.01f;
     env->shaping_weight = (shaping_weight > 0.0f) ? shaping_weight : 1.0f;
-    env->solve_threshold = 1e-4f;
+    env->solve_threshold = DEFAULT_SOLVE_THRESHOLD;
     env->client = NULL;
     memset(&env->log, 0, sizeof(Log));
 

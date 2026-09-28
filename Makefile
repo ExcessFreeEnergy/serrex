@@ -15,7 +15,7 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_lie_solvability \
             $(BIN_DIR)/test_symplectic_16
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16
 
 .PHONY: all clean test
 
@@ -46,7 +46,10 @@ $(BIN_DIR)/noyer_demo: $(OCEAN_DIR)/noyer.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(OCEAN_DIR)/noyer.c $(LDFLAGS) -o $@
 
 $(BIN_DIR)/bench_sps: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/bench_sps_16: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
 
 test: $(TEST_BINS)
 	@echo "Running test_noyer_c..."

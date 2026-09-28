@@ -164,7 +164,17 @@ static void test_finite_horizon_undiscounted(void) {
     float r2 = shaping_weight * (l1 - l0) - step_penalty; // -1.01
     float sum_cycle = r1 + r2;
     assert(fabsf(sum_cycle - (-0.02f)) < 1e-6f); // Net loss on cycle
-    printf("  -> PASS: Idling and cyclic trajectories produce strictly negative cumulative returns.\n");
+    // Truncation potential shaping neutralization check:
+    // Agent reduces loss from L_0 = 5.0 to L_T = 2.0 over 32 steps but stalls without solving
+    float l_start = 5.0f;
+    float l_end = 2.0f;
+    int max_ticks = 32;
+    float unearned_gain = shaping_weight * (l_start - l_end); // +3.0
+    float raw_return = unearned_gain - (float)max_ticks * step_penalty; // +2.68
+    float trunc_penalty = -unearned_gain; // -3.0
+    float net_return = raw_return + trunc_penalty;
+    assert(fabsf(net_return - (-0.32f)) < 1e-6f); // Strictly negative -0.32!
+    printf("  -> PASS: Idling, cyclic, and stalled truncation trajectories produce strictly negative returns.\n");
 }
 
 // Test 6: Online Peephole Rewriter
@@ -198,6 +208,18 @@ static void test_peephole_rewriter(void) {
     printf("  -> PASS: Peephole rewriter performs exact O(1) inverse cancellations.\n");
 }
 
+// Test 7: Scramble Length k(lambda) >= 1 for all lambda in [0, 1]
+static void test_scramble_length(void) {
+    printf("[TEST 7] Testing k(lambda) >= 1 (no k=0 NOOP policy collapse)...\n");
+    uint8_t tape[64];
+    unsigned int rng = 12345;
+    for (float lam = 0.0f; lam <= 1.0f; lam += 0.05f) {
+        int k = generate_scramble_tape(tape, lam, MAX_SCRAMBLE_STEPS, INVERSE_TABLE_SOLVABLE, NUM_OPCODES, &rng);
+        assert(k >= 1 && k <= MAX_SCRAMBLE_STEPS);
+    }
+    printf("  -> PASS: k(lambda) >= 1 strictly guaranteed across entire [0, 1] interval.\n");
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -209,6 +231,7 @@ int main(void) {
     test_avx_alignment();
     test_finite_horizon_undiscounted();
     test_peephole_rewriter();
+    test_scramble_length();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");

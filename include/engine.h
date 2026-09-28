@@ -11,14 +11,21 @@ extern "C" {
 // Fast AVX2/FMA unrolled 8x8 matrix multiplication: out = a * b
 void matmul8x8_avx2(float* restrict out, const float* restrict a, const float* restrict b);
 
+// Fast AVX2/FMA unrolled 16x16 matrix multiplication: out = a * b
+void matmul16x16_avx2(float* restrict out, const float* restrict a, const float* restrict b);
+
 // Generic matrix multiplication for arbitrary dim: out = a * b
 void matmul_generic(float* restrict out, const float* restrict a, const float* restrict b, int dim);
 
-// Universal dispatcher: chooses AVX2 if dim == 8, else generic
+// Universal dispatcher: chooses AVX2 if dim == 8 or dim == 16, else generic
 static inline void matmul_fast(float* restrict out, const float* restrict a, const float* restrict b, int dim) {
 #if defined(__AVX2__) && defined(__FMA__)
     if (dim == 8) {
         matmul8x8_avx2(out, a, b);
+        return;
+    }
+    if (dim == 16) {
+        matmul16x16_avx2(out, a, b);
         return;
     }
 #endif

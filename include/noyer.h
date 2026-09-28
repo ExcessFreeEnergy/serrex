@@ -19,7 +19,7 @@ _Static_assert(NOYER_DIM % 2 == 0, "NOYER_DIM must be an even integer");
 #define MAX_DIM 16
 #define NUM_OPCODES 15  // OP_0 is NOOP + 14 active generators
 #define MAX_COEFFS (MAX_DIM * MAX_DIM)
-#define NUM_TELEMETRY 8
+#define NUM_TELEMETRY 10
 
 // 32-byte AVX alignment macro
 #define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY)
@@ -45,15 +45,17 @@ typedef enum {
     LOSS_INVARIANT_SUBSPACE  = 2  // ||(I - Pi) * S * Pi||^2
 } LossMode;
 
-// Telemetry offsets in observation vector
-#define TELEM_LAMBDA       0
-#define TELEM_DIM_RATIO    1
-#define TELEM_STEP_RATIO   2
-#define TELEM_TAPE_RATIO   3
-#define TELEM_CURRENT_LOSS 4
-#define TELEM_LOSS_DELTA   5
-#define TELEM_SUCCESS_RATE 6
-#define TELEM_LAST_ACTION  7
+// Telemetry offsets in observation vector (10 float features matching Log capacity)
+#define TELEM_LAMBDA          0
+#define TELEM_DIM_RATIO       1
+#define TELEM_STEP_RATIO      2
+#define TELEM_REMAINING_RATIO 3 // (T - t) / T horizon awareness (POMDP fix)
+#define TELEM_TAPE_RATIO      4
+#define TELEM_CURRENT_LOSS    5
+#define TELEM_LOSS_DELTA      6
+#define TELEM_SUCCESS_RATE    7
+#define TELEM_LAST_ACTION     8
+#define TELEM_CRITICAL_PHASE  9
 
 // 64-byte aligned ABI struct for zero-copy problem definition
 typedef struct __attribute__((aligned(64))) {

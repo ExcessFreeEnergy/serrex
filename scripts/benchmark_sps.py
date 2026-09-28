@@ -15,13 +15,20 @@ from rich.panel import Panel
 console = Console()
 
 
-def run_benchmark(benchmark_id: int = 0, dim: int = 8, num_threads: int = 16):
-    bin_path = os.path.join(os.path.dirname(__file__), "..", "bin", "bench_sps")
+def run_benchmark(benchmark_id: int = 1, dim: int = 16, num_threads: int = 16):
+    bin_name = "bench_sps_16" if dim > 8 else "bench_sps"
+    bin_path = os.path.join(os.path.dirname(__file__), "..", "bin", bin_name)
     if not os.path.exists(bin_path):
-        console.print("[yellow]Building bench_sps binary...[/yellow]")
-        subprocess.run(["make", "bin/bench_sps"], check=True)
+        console.print(f"[yellow]Building {bin_name} binary...[/yellow]")
+        subprocess.run(["make", f"bin/{bin_name}"], check=True)
 
-    bench_name = "Lie Solvability SL(d)" if benchmark_id == 0 else "Symplectic Sp(2n)"
+    if benchmark_id == 0:
+        bench_name = f"Lie Solvability SL({dim}, R)"
+    elif dim == 16:
+        bench_name = "Symplectic Sp(16, R) [Flagship]"
+    else:
+        bench_name = f"Symplectic Sp({dim}, R)"
+
     console.print(Panel.fit(
         f"[bold cyan]PROJECT NOYER: 4,096-Parallel Vector Environment SPS Benchmark[/bold cyan]\n"
         f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Dim: [bold green]{dim}[/bold green] | Threads: [bold magenta]{num_threads}[/bold magenta]",
@@ -60,7 +67,7 @@ def main():
     import argparse
     parser = argparse.ArgumentParser(description="Noyer High-Throughput SPS Benchmark")
     parser.add_argument("--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic")
-    parser.add_argument("--dim", type=int, default=8, help="Matrix dimension")
+    parser.add_argument("--dim", type=int, default=16, choices=[8, 16], help="Matrix dimension (8 or 16)")
     parser.add_argument("--threads", type=int, default=16, help="OpenMP threads")
     args = parser.parse_args()
 
