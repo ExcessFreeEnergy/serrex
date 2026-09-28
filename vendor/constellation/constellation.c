@@ -295,14 +295,18 @@ void draw_ticks(char x_ticks[][32], int x_n, char y_ticks[][32], int y_n, PlotAr
     float plot_width = width - args.left_margin - args.right_margin;
     float plot_height = height - args.top_margin - args.bottom_margin;
 
+    Font font = (args.font.texture.id != 0) ? args.font : GetFontDefault();
+    Font font_small = (args.font_small.texture.id != 0) ? args.font_small : GetFontDefault();
+
     for (int i=0; i<x_n; i++) {
         char* label = x_ticks[i];
-        float x_pos = args.left_margin + i*plot_width/(x_n - 1.0f);
+        float denom_x = (x_n > 1) ? (float)(x_n - 1) : 1.0f;
+        float x_pos = args.left_margin + i*plot_width/denom_x;
         float y_pos = args.height - args.bottom_margin;
         DrawLine(x_pos, y_pos - args.tick_length,
             x_pos, y_pos + args.tick_length, args.axis_color);
-        Vector2 this_tick_size = MeasureTextEx(args.font, label, args.axis_tick_font_size, 0);
-        DrawTextEx(args.font_small, label,
+        Vector2 this_tick_size = MeasureTextEx(font, label, args.axis_tick_font_size, 0);
+        DrawTextEx(font_small, label,
             (Vector2){
                 x_pos - this_tick_size.x/2,
                 y_pos + args.tick_length + args.tick_margin,
@@ -311,12 +315,13 @@ void draw_ticks(char x_ticks[][32], int x_n, char y_ticks[][32], int y_n, PlotAr
         );
     }
     for (int i=0; i<y_n; i++) {
-        float y_pos = height - args.bottom_margin - i*plot_height/(y_n - 1.0f);
+        float denom_y = (y_n > 1) ? (float)(y_n - 1) : 1.0f;
+        float y_pos = height - args.bottom_margin - i*plot_height/denom_y;
         char* label = y_ticks[i];
         DrawLine(args.left_margin - args.tick_length, y_pos,
             args.left_margin + args.tick_length, y_pos, args.axis_color);
-        Vector2 this_tick_size = MeasureTextEx(args.font, label, args.axis_tick_font_size, 0);
-        DrawTextEx(args.font_small, label,
+        Vector2 this_tick_size = MeasureTextEx(font, label, args.axis_tick_font_size, 0);
+        DrawTextEx(font_small, label,
             (Vector2){
                 args.left_margin - this_tick_size.x - args.tick_length - args.tick_margin,
                 y_pos - this_tick_size.y/2,
@@ -333,31 +338,50 @@ Vector2 compute_ticks(PlotArgs args) {
     float plot_width = width - args.left_margin - args.right_margin;
     float plot_height = height - args.top_margin - args.bottom_margin;
 
-    Vector2 tick_label_size = MeasureTextEx(args.font, "estimate", args.axis_font_size, 0);
-    int num_x_ticks = 1 + plot_width/tick_label_size.x;
-    int num_y_ticks = 1 + plot_height/tick_label_size.y;
+    Font font = (args.font.texture.id != 0) ? args.font : GetFontDefault();
+    Vector2 tick_label_size = MeasureTextEx(font, "estimate", args.axis_font_size, 0);
+    if (tick_label_size.x <= 0.0f) tick_label_size.x = 60.0f;
+    if (tick_label_size.y <= 0.0f) tick_label_size.y = 20.0f;
 
-    return (Vector2){num_x_ticks, num_y_ticks};
+    int num_x_ticks = 1 + (int)(plot_width / tick_label_size.x);
+    int num_y_ticks = 1 + (int)(plot_height / tick_label_size.y);
+    if (num_x_ticks < 2) num_x_ticks = 2;
+    if (num_x_ticks > 32) num_x_ticks = 32;
+    if (num_y_ticks < 2) num_y_ticks = 2;
+    if (num_y_ticks > 32) num_y_ticks = 32;
+
+    return (Vector2){(float)num_x_ticks, (float)num_y_ticks};
 }
 
 void draw_all_ticks(PlotArgs args) {
     Vector2 tick_n = compute_ticks(args);
-    char x_ticks[(int)tick_n.x][32];
-    char y_ticks[(int)tick_n.y][32];
-    label_ticks(x_ticks, args, 0, tick_n.x);
-    label_ticks(y_ticks, args, 1, tick_n.y);
-    draw_ticks(x_ticks, tick_n.x, y_ticks, tick_n.y, args);
+    int nx = (int)tick_n.x;
+    int ny = (int)tick_n.y;
+    if (nx < 2) nx = 2;
+    if (nx > 32) nx = 32;
+    if (ny < 2) ny = 2;
+    if (ny > 32) ny = 32;
+    char x_ticks[32][32];
+    char y_ticks[32][32];
+    label_ticks(x_ticks, args, 0, nx);
+    label_ticks(y_ticks, args, 1, ny);
+    draw_ticks(x_ticks, nx, y_ticks, ny, args);
 }
 
 void draw_box_ticks(char* hypers[], int hyper_count, PlotArgs args) {
     Vector2 tick_n = compute_ticks(args);
-    char x_ticks[(int)tick_n.x][32];
-    label_ticks(x_ticks, args, 0, tick_n.x);
-    char fixed_hypers[hyper_count][32];
-    for (int i=0; i<hyper_count; i++) {
-        strncpy(fixed_hypers[hyper_count - i - 1], hypers[i], 32);
+    int nx = (int)tick_n.x;
+    if (nx < 2) nx = 2;
+    if (nx > 32) nx = 32;
+    char x_ticks[32][32];
+    label_ticks(x_ticks, args, 0, nx);
+    int count = (hyper_count > 64) ? 64 : hyper_count;
+    char fixed_hypers[64][32];
+    for (int i=0; i<count; i++) {
+        strncpy(fixed_hypers[count - i - 1], hypers[i], 31);
+        fixed_hypers[count - i - 1][31] = '\0';
     }
-    draw_ticks(x_ticks, tick_n.x, fixed_hypers, hyper_count, args);
+    draw_ticks(x_ticks, nx, fixed_hypers, count, args);
 }
 
 void draw_axes3() {
@@ -724,7 +748,7 @@ int main(void) {
     }
 
     // Create options as a semicolon-separated string
-    size_t options_len = 0;
+    size_t options_len = 1;
     for (int i = 0; i < hyper_count; i++) {
         options_len += strlen(hyper_key[i]) + 1;
     }
@@ -736,19 +760,18 @@ int main(void) {
     }
 
     // Options with extra "env_name;"
-    char* extra = "env_name;";
-    char *env_hyper_options = malloc(options_len + strlen(extra));
+    const char* extra = "env_name;";
+    char *env_hyper_options = malloc(options_len + strlen(extra) + 1);
     strcpy(env_hyper_options, extra);
     strcat(env_hyper_options, options);
 
     // Env names as semi-colon-separated string
-    size_t env_options_len = 4;
+    size_t env_options_len = strlen("all;") + 1;
     for (int i = 0; i < data.n; i++) {
         env_options_len += strlen(data.envs[i].key) + 1;
     }
     char *env_options = malloc(env_options_len);
     strcpy(env_options, "all;");
-    env_options[4] = '\0';
     for (int i = 0; i < data.n; i++) {
         if (i > 0) strcat(env_options, ";");
         strcat(env_options, data.envs[i].key);
@@ -757,7 +780,7 @@ int main(void) {
     char* clipboard = malloc(16384);
 
     // Points
-    printf("total points: %d", total_points);
+    printf("total points: %d\n", total_points);
     Point* points = calloc(total_points, sizeof(Point));
     Glyph* glyphs = calloc(total_points, sizeof(Glyph));
     Vector2* env_indices = calloc(total_points, sizeof(Vector2));
@@ -765,14 +788,24 @@ int main(void) {
     // Initialize Raylib
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(2*DEFAULT_PLOT_ARGS.width, 2*DEFAULT_PLOT_ARGS.height + 2*SETTINGS_HEIGHT, "Puffer Constellation");
-    Texture2D puffer = LoadTexture("resources/shared/puffers.png");
+    Texture2D puffer = { 0 };
+    if (FileExists("resources/shared/puffers.png")) {
+        puffer = LoadTexture("resources/shared/puffers.png");
+    }
 
-    DEFAULT_PLOT_ARGS.font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 32, NULL, 255);
-    DEFAULT_PLOT_ARGS.font_small = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 16, NULL, 255);
-    Font gui_font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 14, NULL, 255);
+    if (FileExists("resources/shared/JetBrainsMono-SemiBold.ttf")) {
+        DEFAULT_PLOT_ARGS.font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 32, NULL, 255);
+        DEFAULT_PLOT_ARGS.font_small = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 16, NULL, 255);
+        Font gui_font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 14, NULL, 255);
+        GuiSetFont(gui_font);
+    } else {
+        DEFAULT_PLOT_ARGS.font = GetFontDefault();
+        DEFAULT_PLOT_ARGS.font_small = GetFontDefault();
+    }
 
-    GuiLoadStyle("resources/constellation/puffer.rgs");
-    GuiSetFont(gui_font);
+    if (FileExists("resources/constellation/puffer.rgs")) {
+        GuiLoadStyle("resources/constellation/puffer.rgs");
+    }
     ClearBackground(PUFF_BACKGROUND);
     SetTargetFPS(60);
 
