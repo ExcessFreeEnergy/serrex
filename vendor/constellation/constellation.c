@@ -793,18 +793,20 @@ int main(void) {
         puffer = LoadTexture("resources/shared/puffers.png");
     }
 
+    if (FileExists("resources/constellation/puffer.rgs")) {
+        GuiLoadStyle("resources/constellation/puffer.rgs");
+    }
+
     if (FileExists("resources/shared/JetBrainsMono-SemiBold.ttf")) {
         DEFAULT_PLOT_ARGS.font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 32, NULL, 255);
         DEFAULT_PLOT_ARGS.font_small = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 16, NULL, 255);
         Font gui_font = LoadFontEx("resources/shared/JetBrainsMono-SemiBold.ttf", 14, NULL, 255);
         GuiSetFont(gui_font);
+        GuiSetStyle(DEFAULT, TEXT_SIZE, 14);
     } else {
         DEFAULT_PLOT_ARGS.font = GetFontDefault();
         DEFAULT_PLOT_ARGS.font_small = GetFontDefault();
-    }
-
-    if (FileExists("resources/constellation/puffer.rgs")) {
-        GuiLoadStyle("resources/constellation/puffer.rgs");
+        GuiSetFont(GetFontDefault());
     }
     ClearBackground(PUFF_BACKGROUND);
     SetTargetFPS(60);
