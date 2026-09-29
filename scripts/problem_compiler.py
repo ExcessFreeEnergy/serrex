@@ -40,6 +40,7 @@ from noyer.compiler import (
     export_to_json,
     compile_spec,
     compile_problem_spec,
+    strip_json_comments,
 )
 
 
@@ -146,7 +147,7 @@ def main():
         else:
             with open(args.spec, "r") as f:
                 content = f.read()
-        spec_data = json.loads(content)
+        spec_data = json.loads(strip_json_comments(content))
         prob = compile_spec(spec_data, default_dim=args.dim, default_max_steps=args.max_steps)
     else:
         prob = make_demo_jacobson(args.dim, args.max_steps)

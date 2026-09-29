@@ -13,6 +13,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from noyer.compiler import load_json_spec
+
 
 def simplify_word(tape: List[int], inv_table: List[int]) -> List[int]:
     """
@@ -53,11 +55,7 @@ def verify_certificate(
     Returns:
         Verification report dictionary.
     """
-    if isinstance(spec_data, (str, Path)):
-        with open(spec_data, "r") as f:
-            spec = json.load(f)
-    else:
-        spec = spec_data
+    spec = load_json_spec(spec_data)
 
     dim = int(spec.get("active_dim", 8))
     inv_table = spec.get("inverse_table", list(range(15)))
@@ -193,11 +191,7 @@ def verify_counterexample_obstruction(
     only certifies if an analytical invariant formula (Real Schur, commutator
     nilpotency, or symplectic conservation) proves the target cannot be reached.
     """
-    if isinstance(spec_data, (str, Path)):
-        with open(spec_data, "r") as f:
-            spec = json.load(f)
-    else:
-        spec = spec_data
+    spec = load_json_spec(spec_data)
 
     dim = int(spec.get("active_dim", 8))
     loss_mode = spec.get("loss_mode", "LOSS_SPECTRAL_DIAGONAL")

@@ -1,3 +1,8 @@
+// Problem Statement:
+// Prove that the regular representation of the cyclic group C_4 (the 4x4 cyclic shift permutation matrix)
+// can be simultaneously diagonalized by a real similarity transformation in SL(8, R).
+// Note: This proposition is mathematically FALSE over R due to complex conjugate eigenvalues +-i.
+// Noyer's two-sided decision procedure certifies an analytical Real Schur refutation / counterexample.
 {
   "problem_id": 102,
   "name": "c4_spectral_diagonalization",

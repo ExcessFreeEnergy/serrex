@@ -44,6 +44,10 @@ Every problem submitted to Noyer must strictly adhere to these fundamental const
 4. **Reversible Semantic Grounding**:
    - Every problem MUST include a `semantic_dictionary` mapping state coordinates, actions, and target invariants back into natural mathematical definitions so that discovered trajectories decompile into rigorous human-readable proofs.
 
+5. **Plain-Text Problem Statement Header**:
+   - Every JSON problem specification MUST begin with a top-of-file comment (`// Problem Statement: ...`) stating the original mathematical proposition, theorem, or invariant in clear natural language.
+   - Noyer's problem compiler and verifier automatically strip and support C-style comments (`//` and `/* */`) in problem JSON files, preserving the comment for human readability, auditability, and verification.
+
 ---
 
 ## 3. The 4 Certified Problem Archetypes & Jet Space Embedding
@@ -126,6 +130,8 @@ To bridge high-speed RL search with human mathematical reasoning, every problem 
 LLMs and mathematical compilers must emit JSON files matching the complete specification:
 
 ```json
+// Problem Statement: Let A and B be square matrices such that [A, [A, B]] = 0.
+// Prove that the commutator [A, B] is nilpotent (Jacobson's Lemma / Borel Triangulation).
 {
   "problem_id": 101,
   "name": "jacobson_solvability_dim8",

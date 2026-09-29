@@ -1,3 +1,7 @@
+// Problem Statement (Putnam 1986 B6):
+// Let A, B, C, D be n x n matrices with real entries such that AB^T and CD^T are symmetric,
+// and AD^T - BC^T = I. Prove that A^T D - C^T B = I.
+// In Noyer: Formulated as Sp(8, R) symplectic invariant recovery on coupled block matrix M.
 {
   "problem_id": 198602,
   "name": "putnam_1986_b6_symplectic_identity_dim8",

@@ -7,11 +7,37 @@ into 64-byte aligned binary ProblemDescriptor files (18,496 bytes) and static C 
 import json
 import math
 import os
+import re
 import struct
 import sys
 from pathlib import Path
 from typing import Union, Dict, Any, Tuple, List
 import numpy as np
+
+
+def strip_json_comments(text: str) -> str:
+    """Strips C-style (// and /* */) and hash (#) comments from JSON text, preserving strings."""
+    pattern = r'(/\*.*?\*/)|(//[^\r\n]*)|(#[^\r\n]*)|("(?:\\.|[^"\\])*")'
+    def replace(match):
+        if match.group(4) is not None:
+            return match.group(4)
+        return ""
+    return re.sub(pattern, replace, text, flags=re.DOTALL)
+
+
+def load_json_spec(source: Union[str, Path, Dict[str, Any]]) -> Dict[str, Any]:
+    """Loads problem specification from file or dict, transparently stripping comments."""
+    if isinstance(source, (str, Path)):
+        path = Path(source)
+        if not path.exists():
+            raise FileNotFoundError(f"Problem specification not found: {path}")
+        with open(path, "r", encoding="utf-8") as f:
+            content = f.read()
+        return json.loads(strip_json_comments(content))
+    elif isinstance(source, dict):
+        return source
+    else:
+        raise TypeError(f"Expected file path or dict, got {type(source)}")
 
 MAX_DIM = 16
 MAX_COEFFS = MAX_DIM * MAX_DIM
@@ -448,16 +474,7 @@ def compile_problem_spec(
     Returns:
         dict containing compiled problem metadata.
     """
-    if isinstance(spec_input, (str, Path)):
-        spec_path = Path(spec_input)
-        if not spec_path.exists():
-            raise FileNotFoundError(f"Problem specification not found: {spec_path}")
-        with open(spec_path, "r") as f:
-            spec_data = json.load(f)
-    elif isinstance(spec_input, dict):
-        spec_data = spec_input
-    else:
-        raise TypeError(f"Expected file path or dict, got {type(spec_input)}")
+    spec_data = load_json_spec(spec_input)
 
     build_path = Path(build_dir)
     build_path.mkdir(parents=True, exist_ok=True)

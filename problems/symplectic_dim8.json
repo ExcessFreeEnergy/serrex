@@ -1,3 +1,7 @@
+// Problem Statement (Symplectic Invariant Recovery):
+// Given a coupled symplectic frame S in Sp(8, R) scrambled by non-abelian canonical transformations,
+// recover the uncoupled ground state S_0 = I_8 via discrete symplectic transvections and shears.
+// Proves exact symplectomorphism preservation ||S^T Omega S - Omega|| = 0 and identity frame restoration.
 {
   "problem_id": 103,
   "name": "symplectic_recovery",
