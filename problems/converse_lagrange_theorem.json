@@ -1,0 +1,325 @@
+// Problem Statement: Converse of Lagrange's Theorem.
+// Conjecture: If d divides |G|, does G necessarily contain a subgroup of order d?
+// False: The alternating group A_4 has order 12, but has no subgroup of order 6.
+// Noyer certifies this counterexample via permutation representation order-6 invariant obstruction.
+{
+  "problem_id": 1021,
+  "name": "converse_lagrange_counterexample",
+  "active_dim": 8,
+  "transform_type": "TRANSFORM_CONJUGACY_PAIR",
+  "loss_mode": "LOSS_SPECTRAL_DIAGONAL",
+  "max_steps": 64,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    3,
+    4,
+    1,
+    2,
+    6,
+    5,
+    8,
+    7,
+    10,
+    9,
+    12,
+    11,
+    14,
+    13
+  ],
+  "canonical_a": [
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "canonical_b": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "target_mask": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Abstract Algebra / Finite Group Theory",
+    "theorem_statement": "For every divisor d of the group order |G|, G contains a subgroup of order d.",
+    "statement": "For every divisor d of the group order |G|, G contains a subgroup of order d.",
+    "basis": [
+      {
+        "index": 0,
+        "symbol": "e_0",
+        "meaning": "Coordinate basis 0"
+      },
+      {
+        "index": 1,
+        "symbol": "e_1",
+        "meaning": "Coordinate basis 1"
+      },
+      {
+        "index": 2,
+        "symbol": "e_2",
+        "meaning": "Coordinate basis 2"
+      },
+      {
+        "index": 3,
+        "symbol": "e_3",
+        "meaning": "Coordinate basis 3"
+      },
+      {
+        "index": 4,
+        "symbol": "e_4",
+        "meaning": "Coordinate basis 4"
+      },
+      {
+        "index": 5,
+        "symbol": "e_5",
+        "meaning": "Coordinate basis 5"
+      },
+      {
+        "index": 6,
+        "symbol": "e_6",
+        "meaning": "Coordinate basis 6"
+      },
+      {
+        "index": 7,
+        "symbol": "e_7",
+        "meaning": "Coordinate basis 7"
+      }
+    ],
+    "loss_semantics": "Off-diagonal norm measures existence of an index-2 invariant subgroup.",
+    "target_invariant_meaning": "Absence of index-2 normal subgroup in A_4 forms a spectral obstruction."
+  }
+}

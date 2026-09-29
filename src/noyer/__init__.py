@@ -2,18 +2,18 @@
 Project Noyer: High-Performance Lie Group Untangling & Mathematical Discovery Engine
 """
 
+from noyer.cli import main
 from noyer.compiler import compile_problem_spec
 from noyer.env_bridge import NoyerVecEnv
-from noyer.solver import solve_instance, NoyerPolicy
-from noyer.verifier import verify_certificate, simplify_word
-from noyer.cli import main
+from noyer.solver import NoyerPolicy, solve_instance
+from noyer.verifier import simplify_word, verify_certificate
 
 __all__ = [
-    "compile_problem_spec",
-    "NoyerVecEnv",
-    "solve_instance",
     "NoyerPolicy",
-    "verify_certificate",
-    "simplify_word",
+    "NoyerVecEnv",
+    "compile_problem_spec",
     "main",
+    "simplify_word",
+    "solve_instance",
+    "verify_certificate",
 ]

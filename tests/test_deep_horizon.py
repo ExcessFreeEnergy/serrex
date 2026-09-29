@@ -5,17 +5,15 @@ preserves tape lineage across resets, and successfully reconstructs a certified 
 to machine precision for a 40-step non-abelian Lie group word.
 """
 
-import os
-import sys
 import json
-import numpy as np
-import torch
 from pathlib import Path
 
-from noyer.compiler import compile_problem_spec, build_solvable_isa, INVERSE_TABLE_SOLVABLE
+import numpy as np
+import torch
+
+from noyer.compiler import INVERSE_TABLE_SOLVABLE, build_solvable_isa, compile_problem_spec
 from noyer.env_bridge import NoyerVecEnv
-from noyer.solver import solve_instance, NoyerResNetPolicy
-from noyer.verifier import verify_certificate, simplify_word
+from noyer.verifier import verify_certificate
 
 
 def test_deep_horizon_40():
@@ -73,12 +71,13 @@ def test_deep_horizon_40():
         "canonical_a": cur_mat.tolist(),
         "canonical_b": np.zeros((dim, dim)).tolist(),
         "target_mask": np.eye(dim).tolist(),
-        "generators": [g.tolist() for g in gens]
+        "generators": [g.tolist() for g in gens],
     }
 
-    build_dir = Path("build/problems")
-    build_dir.mkdir(parents=True, exist_ok=True)
-    json_path = build_dir / "deep_k40.json"
+    build_dir = Path("build")
+    prob_dir = build_dir / "problems"
+    prob_dir.mkdir(parents=True, exist_ok=True)
+    json_path = prob_dir / "deep_k40.json"
     with open(json_path, "w") as f:
         json.dump(spec_data, f, indent=2)
 
@@ -88,11 +87,7 @@ def test_deep_horizon_40():
     # 3. Test Go-Explore Stepping-Stone C Archive directly on this deep problem
     print("[3/4] Testing Go-Explore C Vector Environment with stepping stones...")
     vec = NoyerVecEnv(
-        num_envs=64,
-        bin_path=bin_path,
-        num_threads=4,
-        enable_archive=True,
-        archive_reset_prob=0.85
+        num_envs=64, bin_path=bin_path, num_threads=4, enable_archive=True, archive_reset_prob=0.85
     )
 
     assert vec.max_tape_len == 256, f"Expected MAX_TAPE_LEN == 256, got {vec.max_tape_len}"
@@ -101,7 +96,7 @@ def test_deep_horizon_40():
     vec.reset()
     for step_idx in range(20):
         action = torch.full((64,), unscramble_word[step_idx], dtype=torch.long)
-        obs, rew, term, any_win = vec.step(action)
+        _, _, _, any_win = vec.step(action)
 
     # Verify that intermediate milestones were accumulated in the archive
     num_cells = vec.archive_cells
@@ -113,7 +108,7 @@ def test_deep_horizon_40():
     win_triggered = False
     for step_idx in range(20, 40):
         action = torch.full((64,), unscramble_word[step_idx], dtype=torch.long)
-        obs, rew, term, any_win = vec.step(action)
+        _, _, _, any_win = vec.step(action)
         if any_win:
             win_triggered = True
             break

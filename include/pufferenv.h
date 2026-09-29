@@ -25,6 +25,8 @@ typedef float obs_t;
 typedef struct Env Env;
 typedef struct Log Log;
 
+#ifndef PUF_AGENT_DEFINED
+#define PUF_AGENT_DEFINED
 typedef struct Agent {
     obs_t* observations;
     float* actions;
@@ -33,6 +35,7 @@ typedef struct Agent {
     unsigned char* action_mask;
     int policy;
 } Agent;
+#endif
 
 #define PUF_CPU 0
 #define PUF_GPU 1

@@ -37,37 +37,43 @@ Noyer bridges the sparse reward problem in chaotic algebraic spaces without viol
 ```
 noyer/
 ├── include/                 # Core modular C headers
-│   ├── noyer.h             # 64-byte aligned ABI and problem descriptor
+│   ├── noyer_core.h        # 64-byte aligned ABI and problem descriptor
+│   ├── noyer.h             # PufferLib C environment engine (c_*, puf_*)
+│   ├── noyer_archive.h     # Go-Explore stepping-stone archive & attractor sweep
+│   ├── noyer_vec.h         # OpenMP vectorized C simulation interface
 │   ├── opcodes.h           # Certified 15-action ISAs and inverse tables
-│   ├── invariants.h        # Frobenius, lower-triangular, and symplectic defect metrics
+│   ├── invariants.h        # Lie defect, Frobenius, and invariant metrics
 │   ├── homotopy.h          # Double-precision scramble accumulation and ADR
 │   ├── engine.h            # AVX2 matmul and group action dispatch
 │   ├── rewriter.h          # Online peephole rewrite tape manager
-│   ├── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
-│   └── ini.h               # High-performance INI configuration parser
-├── src/                    # High-performance C kernels
+│   └── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
+├── bin/                    # Standalone executables only (noyer_demo, bench_sps, test_*)
+├── lib/                    # Shared libraries (libnoyer.so)
+├── build/                  # Disposable compiler/pipeline workspace (.gitignore)
+│   ├── obj/                # Intermediate compilation units (engine.o, rewriter.o, noyer_vec.o)
+│   ├── gen/                # Generated C problem structs (*.c)
+│   ├── certs/              # Mathematical proof certificates (*_certificate.json)
+│   └── problems/           # Binary problem descriptors (*.bin)
+├── bench/                  # Vector throughput benchmarks (bench_sps.c)
+├── tests/                  # Functional unit and integration tests
+├── include/                # Public C headers (noyer.h, noyer_core.h, engine.h...)
+├── src/                    # High-performance C kernels & Python solver package
 │   ├── engine.c            # AVX2/FMA 8x8 unrolled matmul and generic kernels
-│   └── rewriter.c          # Stack-based peephole rewriter
-├── ocean/noyer/            # PufferLib 5.0 Ocean environment
-│   ├── noyer.h             # PufferLib 5.0 C environment (puf_*, c_*)
-│   └── noyer.c             # Standalone desktop executable & interactive Raylib visualizer
-├── vendor/                 # Self-contained third-party dependencies
-│   └── constellation/      # Local Constellation radar visualizer (seethestars)
-├── resources/              # Project runtime data
-│   └── constellation/      # Local Constellation radar telemetry exports
-├── config/                 # Configuration
-│   └── noyer.ini           # Training configuration (4096 agents, gamma=1.0)
-├── tests/                  # C verification test suite
-│   ├── test_noyer_c.c      # Core mathematical and algorithmic unit tests
-│   ├── test_lie_solvability.c # Benchmark 1 verification
-│   ├── test_symplectic_16.c   # Benchmark 2 verification
-│   └── bench_sps.c         # Multi-threaded OpenMP throughput benchmark
-├── scripts/                # Python tooling (managed with uv)
-│   ├── problem_compiler.py # Compiles targets into 64-byte aligned binary descriptors
-│   ├── benchmark_sps.py    # Python SPS benchmark with rich terminal tables
-│   ├── constellation_bridge.py # Bridges logs to Constellation radar format
-│   └── launch_constellation.sh # Launches local Constellation algebraic radar
-└── Makefile                # Standalone compilation system (C binaries + seethestars)
+│   ├── rewriter.c          # Stack-based peephole rewriter
+│   ├── noyer_vec.c         # Vectorized C environment with Go-Explore archive
+│   ├── demo.c              # Standalone demo & interactive Raylib visualizer
+│   └── noyer/              # Python solver & verification package
+│       ├── cli.py          # Unified CLI (noyer solve / compile / bench / constellation)
+│       ├── solver.py       # High-speed PPO instance solver & stagnation detector
+│       ├── compiler.py     # JSON problem compiler & C struct generator
+│       ├── verifier.py     # Double-precision certifier & refutation analyzer
+│       ├── env_bridge.py   # Zero-copy ctypes bridge to lib/libnoyer.so
+│       ├── constellation.py# Native Constellation cache compiler & launcher
+│       └── tui.py          # Dynamic PufferLib 5.0 telemetry dashboard
+├── problems/               # Canonical mathematical problem definitions (JSON)
+├── vendor/                 # Self-contained third-party dependencies (Constellation)
+├── resources/              # Desktop visualizer shaders, themes, and experiment cache
+└── Makefile                # Standalone compilation, test, and linting system
 ```
 
 ---
@@ -78,11 +84,11 @@ noyer/
 ```bash
 make test
 ```
-*Outputs verification across all 6 mathematical unit test suites, Lie Solvability upper-triangularization, and 16x16 Symplectic recovery.*
+*Outputs verification across all 14 mathematical unit test suites, Lie Solvability upper-triangularization, and 16x16 Symplectic recovery.*
 
 ### 2. Run High-Throughput SPS Benchmark (OpenMP)
 ```bash
-uv run python scripts/benchmark_sps.py --benchmark 1 --dim 8 --threads 16
+uv run noyer bench --benchmark 1 --dim 8 --threads 16
 ```
 *Executes 40,960,000 steps across 4,096 parallel environments, reporting multi-million SPS.*
 
@@ -97,11 +103,11 @@ uv run noyer compile problems/putnam_1986_b6.json
 ```
 *Displays live matrix heatmaps, the $\lambda$ curriculum meter, and interactive controls (Hold Left Shift + keys 0–9 / A–E).*
 
-### 5. Launch Constellation Algebraic Radar
+### 5. Launch Constellation 3D Experiment Visualizer
 ```bash
-./scripts/launch_constellation.sh
+uv run noyer constellation
 ```
-*Launches `seethestars` to observe the critical phase transition $\lambda^*$ across algebraic space.*
+*Compiles the Pareto-frontier experiment cache and launches `bin/seethestars` to navigate high-dimensional training runs in 3D.*
 
 ---
 

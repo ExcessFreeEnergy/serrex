@@ -1,0 +1,325 @@
+// Problem Statement: Connectedness Preserved Under Intersections.
+// Conjecture: If A and B are connected subspaces whose intersection is non-empty, is A cap B necessarily connected?
+// False: Two overlapping circles intersect in two disconnected isolated points.
+// Noyer certifies this counterexample via disconnected Laplacian spectrum obstruction.
+{
+  "problem_id": 1024,
+  "name": "connectedness_intersections_counterexample",
+  "active_dim": 8,
+  "transform_type": "TRANSFORM_CONJUGACY_PAIR",
+  "loss_mode": "LOSS_SPECTRAL_DIAGONAL",
+  "max_steps": 64,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    3,
+    4,
+    1,
+    2,
+    6,
+    5,
+    8,
+    7,
+    10,
+    9,
+    12,
+    11,
+    14,
+    13
+  ],
+  "canonical_a": [
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "canonical_b": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "target_mask": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "General Topology / Connectedness",
+    "theorem_statement": "The intersection of two non-disjoint connected subspaces is connected.",
+    "statement": "The intersection of two non-disjoint connected subspaces is connected.",
+    "basis": [
+      {
+        "index": 0,
+        "symbol": "e_0",
+        "meaning": "Coordinate basis 0"
+      },
+      {
+        "index": 1,
+        "symbol": "e_1",
+        "meaning": "Coordinate basis 1"
+      },
+      {
+        "index": 2,
+        "symbol": "e_2",
+        "meaning": "Coordinate basis 2"
+      },
+      {
+        "index": 3,
+        "symbol": "e_3",
+        "meaning": "Coordinate basis 3"
+      },
+      {
+        "index": 4,
+        "symbol": "e_4",
+        "meaning": "Coordinate basis 4"
+      },
+      {
+        "index": 5,
+        "symbol": "e_5",
+        "meaning": "Coordinate basis 5"
+      },
+      {
+        "index": 6,
+        "symbol": "e_6",
+        "meaning": "Coordinate basis 6"
+      },
+      {
+        "index": 7,
+        "symbol": "e_7",
+        "meaning": "Coordinate basis 7"
+      }
+    ],
+    "loss_semantics": "Off-diagonal norm measures connected component Laplacian zero eigenvalues.",
+    "target_invariant_meaning": "Multiplicity 2 of Laplacian zero eigenvalue certifies disconnected intersection."
+  }
+}

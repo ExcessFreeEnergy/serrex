@@ -1,0 +1,325 @@
+// Problem Statement: Vanishing Integrals Over Open Intervals.
+// Conjecture: If integral_a^b f(x) dx = 0 for all 0 <= a < b <= 1, does it follow that f(x) = 0 for all x in [0, 1]?
+// False: f can be non-zero on a set of measure zero (e.g. f(1/2) = 1).
+// Noyer certifies this counterexample via non-solvable Dirac measure bracket.
+{
+  "problem_id": 1006,
+  "name": "vanishing_integrals_counterexample",
+  "active_dim": 8,
+  "transform_type": "TRANSFORM_CONJUGACY_PAIR",
+  "loss_mode": "LOSS_LIE_SOLVABILITY",
+  "max_steps": 64,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    3,
+    4,
+    1,
+    2,
+    6,
+    5,
+    8,
+    7,
+    10,
+    9,
+    12,
+    11,
+    14,
+    13
+  ],
+  "canonical_a": [
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "canonical_b": [
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "target_mask": [
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Measure Theory / Lebesgue Integration",
+    "theorem_statement": "A Lebesgue-integrable function with vanishing integrals on all intervals is identically zero pointwise.",
+    "statement": "A Lebesgue-integrable function with vanishing integrals on all intervals is identically zero pointwise.",
+    "basis": [
+      {
+        "index": 0,
+        "symbol": "e_0",
+        "meaning": "Coordinate basis 0"
+      },
+      {
+        "index": 1,
+        "symbol": "e_1",
+        "meaning": "Coordinate basis 1"
+      },
+      {
+        "index": 2,
+        "symbol": "e_2",
+        "meaning": "Coordinate basis 2"
+      },
+      {
+        "index": 3,
+        "symbol": "e_3",
+        "meaning": "Coordinate basis 3"
+      },
+      {
+        "index": 4,
+        "symbol": "e_4",
+        "meaning": "Coordinate basis 4"
+      },
+      {
+        "index": 5,
+        "symbol": "e_5",
+        "meaning": "Coordinate basis 5"
+      },
+      {
+        "index": 6,
+        "symbol": "e_6",
+        "meaning": "Coordinate basis 6"
+      },
+      {
+        "index": 7,
+        "symbol": "e_7",
+        "meaning": "Coordinate basis 7"
+      }
+    ],
+    "loss_semantics": "Lower-triangular norm measures pointwise identity to zero.",
+    "target_invariant_meaning": "Non-trivial Lie bracket [A, B] != 0 proves non-vanishing pointwise support."
+  }
+}

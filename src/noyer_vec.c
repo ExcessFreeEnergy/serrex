@@ -11,7 +11,6 @@
 #include "homotopy.h"
 #include "engine.h"
 #include "rewriter.h"
-#include "../ocean/noyer/noyer.h"
 
 struct NoyerVec {
     int num_envs;
@@ -54,6 +53,10 @@ NoyerVec* noyer_vec_create_ex(
     }
 
     int dim = GLOBAL_PROBLEM_LOADED ? GLOBAL_PROBLEM.active_dim : 8;
+    if (dim > 16) {
+        fprintf(stderr, "[NoyerVec] C backend canceled: dimension %d > 16. Anything with d > 16 must run on GPU using CUDA backend.\n", dim);
+        return NULL;
+    }
     int obs_size = OBS_SIZE;
 
     NoyerVec* vec = (NoyerVec*)calloc(1, sizeof(NoyerVec));
@@ -98,10 +101,17 @@ NoyerVec* noyer_vec_create_ex(
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < num_envs; i++) {
         Noyer* env = &vec->envs[i];
-        env->observations = vec->obs_buf + (size_t)i * obs_size;
-        env->actions = vec->act_buf + i;
-        env->rewards = vec->rew_buf + i;
-        env->terminals = vec->term_buf + i;
+        env->agents[0].observations = vec->obs_buf + (size_t)i * obs_size;
+        env->agents[0].actions = vec->act_buf + i;
+        env->agents[0].rewards = vec->rew_buf + i;
+        env->agents[0].terminals = vec->term_buf + i;
+        env->agents[0].action_mask = NULL;
+        env->agents[0].policy = 0;
+
+        env->observations = env->agents[0].observations;
+        env->actions = env->agents[0].actions;
+        env->rewards = env->agents[0].rewards;
+        env->terminals = env->agents[0].terminals;
         env->rng = (unsigned int)(1337 + i * 31);
 
         init_noyer_env(env, benchmark_id, dim, max_steps, 0.0f, 0.005f, 2.0f);
@@ -122,10 +132,19 @@ void noyer_vec_reset(NoyerVec* vec) {
     memset(vec->win_buf, 0, vec->num_envs * sizeof(uint8_t));
     memset(vec->win_tape_lens, 0, vec->num_envs * sizeof(int));
 
-    #pragma omp parallel for schedule(static)
+    double sum_loss = 0.0;
+    float min_loss = 1e9f;
+
+    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss)
     for (int i = 0; i < vec->num_envs; i++) {
         c_reset(&vec->envs[i]);
+        float l = vec->envs[i].prev_loss;
+        sum_loss += (double)l;
+        if (l < min_loss) min_loss = l;
     }
+
+    vec->min_loss = min_loss;
+    vec->avg_loss = (float)(sum_loss / (double)vec->num_envs);
 }
 
 int noyer_vec_step(NoyerVec* vec) {

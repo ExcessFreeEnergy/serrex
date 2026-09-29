@@ -6,10 +6,9 @@ stepping-stone archive integration.
 """
 
 import ctypes
-import os
-import sys
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Any
+
 import numpy as np
 import torch
 
@@ -22,9 +21,9 @@ class NoyerVecEnv:
         num_envs: int = 1024,
         bin_path: str = "",
         num_threads: int = 16,
-        so_path: Optional[str] = None,
+        so_path: str | None = None,
         enable_archive: bool = True,
-        archive_reset_prob: float = 0.80
+        archive_reset_prob: float = 0.80,
     ):
         self.num_envs = num_envs
         self.bin_path = str(bin_path)
@@ -35,10 +34,15 @@ class NoyerVecEnv:
         # Locate libnoyer.so
         if so_path is None:
             pkg_root = Path(__file__).resolve().parent.parent.parent
-            so_candidate = pkg_root / "bin" / "libnoyer.so"
-            if not so_candidate.exists():
+            candidates = [
+                pkg_root / "lib" / "libnoyer.so",
+                pkg_root / "build" / "lib" / "libnoyer.so",
+                pkg_root / "bin" / "libnoyer.so",
+            ]
+            so_candidate = next((c for c in candidates if c.exists()), None)
+            if so_candidate is None:
                 raise FileNotFoundError(
-                    f"Could not find libnoyer.so at {so_candidate}. Run 'make' first."
+                    f"Could not find libnoyer.so at {candidates[0]}. Run 'make' first."
                 )
             so_path = str(so_candidate)
 
@@ -52,13 +56,19 @@ class NoyerVecEnv:
             ctypes.c_char_p(c_bin_path),
             ctypes.c_int(num_threads),
             ctypes.c_bool(enable_archive),
-            ctypes.c_float(archive_reset_prob)
+            ctypes.c_float(archive_reset_prob),
         )
         if not self._vec:
             raise RuntimeError(f"Failed to create NoyerVec environment with {bin_path}")
 
         self.obs_size = self._lib.noyer_vec_get_obs_size(self._vec)
         self.dim = self._lib.noyer_vec_get_dim(self._vec)
+        if self.dim > 16:
+            self.close()
+            raise ValueError(
+                f"C backend canceled: problem dimension d={self.dim} exceeds maximum C dimension (16). "
+                f"Anything with d > 16 must run on GPU using the CUDA backend."
+            )
         self.max_tape_len = self._lib.noyer_vec_get_max_tape_len(self._vec)
 
         # Bind zero-copy numpy and PyTorch buffers
@@ -134,8 +144,14 @@ class NoyerVecEnv:
         self._lib.noyer_vec_get_max_tape_len.restype = c_int
 
         self._lib.noyer_vec_check_local_attractor.argtypes = [
-            c_void_p, c_float_p, c_float_p, ctypes.POINTER(c_float), ctypes.POINTER(c_float),
-            c_uint8_p, c_int_p, c_int_p
+            c_void_p,
+            c_float_p,
+            c_float_p,
+            ctypes.POINTER(c_float),
+            ctypes.POINTER(c_float),
+            c_uint8_p,
+            c_int_p,
+            c_int_p,
         ]
         self._lib.noyer_vec_check_local_attractor.restype = c_int
 
@@ -157,7 +173,9 @@ class NoyerVecEnv:
         self.np_rew = np.ctypeslib.as_array(rew_ptr, shape=(self.num_envs,))
         self.np_term = np.ctypeslib.as_array(term_ptr, shape=(self.num_envs,))
         self.np_win = np.ctypeslib.as_array(win_ptr, shape=(self.num_envs,))
-        self.np_win_tapes = np.ctypeslib.as_array(tape_ptr, shape=(self.num_envs, self.max_tape_len))
+        self.np_win_tapes = np.ctypeslib.as_array(
+            tape_ptr, shape=(self.num_envs, self.max_tape_len)
+        )
         self.np_win_tape_lens = np.ctypeslib.as_array(tape_len_ptr, shape=(self.num_envs,))
 
         # Zero-copy PyTorch tensor views
@@ -166,12 +184,33 @@ class NoyerVecEnv:
         self.rew_tensor = torch.from_numpy(self.np_rew)
         self.term_tensor = torch.from_numpy(self.np_term)
 
+        # Register buffers as CUDA pinned memory for asynchronous DMA transfers
+        self._pinned_ptrs = []
+        if torch.cuda.is_available():
+            try:
+                cudart = torch.cuda.cudart()
+                for ptr_val, size_bytes in [
+                    (
+                        ctypes.cast(obs_ptr, ctypes.c_void_p).value,
+                        self.num_envs * self.obs_size * 4,
+                    ),
+                    (ctypes.cast(act_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                    (ctypes.cast(rew_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                    (ctypes.cast(term_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                ]:
+                    if ptr_val and size_bytes > 0:
+                        res = cudart.cudaHostRegister(ptr_val, size_bytes, 0)
+                        if res == 0:  # cudaSuccess
+                            self._pinned_ptrs.append(ptr_val)
+            except Exception:
+                pass
+
     def reset(self):
         """Resets all environments in the vector."""
         self._lib.noyer_vec_reset(self._vec)
         return self.obs_tensor
 
-    def step(self, actions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """
         Steps the vector environment with given action tensor.
 
@@ -205,7 +244,7 @@ class NoyerVecEnv:
     def archive_min_loss(self) -> float:
         return float(self._lib.noyer_vec_get_archive_min_loss(self._vec))
 
-    def get_first_winning_tape(self) -> Optional[List[int]]:
+    def get_first_winning_tape(self) -> list[int] | None:
         """Returns the action tape of the first winning environment, or None."""
         win_indices = np.where(self.np_win > 0)[0]
         if len(win_indices) == 0:
@@ -217,7 +256,7 @@ class NoyerVecEnv:
         tape = self.np_win_tapes[idx, :length].tolist()
         return [int(a) for a in tape]
 
-    def check_local_attractor(self) -> Optional[Dict[str, Any]]:
+    def check_local_attractor(self) -> dict[str, Any] | None:
         """
         Sweeps 1-hop (15) and 2-hop (225) discrete neighbors around the best Go-Explore milestone
         to verify if it is an unshakeable discrete local attractor.
@@ -239,7 +278,7 @@ class NoyerVecEnv:
             ctypes.byref(min_neighbor_loss),
             tape_buf,
             ctypes.byref(tape_len),
-            ctypes.byref(bin_idx)
+            ctypes.byref(bin_idx),
         )
 
         if ret == 0:
@@ -260,15 +299,26 @@ class NoyerVecEnv:
             "tape_len": t_len,
             "bin_idx": int(bin_idx.value),
             "num_1hop_checked": 15,
-            "num_2hop_checked": 225
+            "num_2hop_checked": 225,
         }
 
     def penalize_attractor(self, bin_idx: int, penalty: int = 500):
         """Penalizes a stagnant attractor cell to force Go-Explore backtracking in roulette selection."""
-        self._lib.noyer_vec_penalize_attractor(self._vec, ctypes.c_int(bin_idx), ctypes.c_int(penalty))
+        self._lib.noyer_vec_penalize_attractor(
+            self._vec, ctypes.c_int(bin_idx), ctypes.c_int(penalty)
+        )
 
     def close(self):
         """Frees all C buffers."""
+        if hasattr(self, "_pinned_ptrs") and self._pinned_ptrs and torch.cuda.is_available():
+            try:
+                cudart = torch.cuda.cudart()
+                for ptr_val in self._pinned_ptrs:
+                    cudart.cudaHostUnregister(ptr_val)
+                self._pinned_ptrs = []
+            except Exception:
+                pass
+
         if hasattr(self, "_vec") and self._vec:
             self._lib.noyer_vec_destroy(self._vec)
             self._vec = None

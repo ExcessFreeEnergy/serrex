@@ -1,7 +1,7 @@
 #ifndef NOYER_HOMOTOPY_H
 #define NOYER_HOMOTOPY_H
 
-#include "noyer.h"
+#include "noyer_core.h"
 #include "opcodes.h"
 #include <stdint.h>
 #include <stdbool.h>

@@ -8,7 +8,7 @@
 #include <math.h>
 #include <omp.h>
 
-#include "noyer.h"
+#include "noyer_core.h"
 #include "opcodes.h"
 #include "engine.h"
 #include "invariants.h"

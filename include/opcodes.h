@@ -1,7 +1,7 @@
 #ifndef NOYER_OPCODES_H
 #define NOYER_OPCODES_H
 
-#include "noyer.h"
+#include "noyer_core.h"
 #include <math.h>
 #include <string.h>
 

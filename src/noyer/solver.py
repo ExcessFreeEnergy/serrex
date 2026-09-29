@@ -5,22 +5,23 @@ to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI
 accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
-import os
-import sys
 import time
-from typing import Optional, List, Dict, Any
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
 
+from noyer.cuda_env import NoyerCudaVecEnv
 from noyer.env_bridge import NoyerVecEnv
 from noyer.tui import PufferDashboard
 from noyer.verifier import (
+    print_certificate_report,
+    save_certificate_report,
     verify_certificate,
     verify_counterexample_obstruction,
-    print_certificate_report,
-    save_certificate_report
 )
 
 
@@ -62,7 +63,7 @@ class NoyerResNetPolicy(nn.Module):
             h = block(h)
         return self.final_norm(h)
 
-    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+    def get_action_and_value(self, obs: torch.Tensor, action: torch.Tensor | None = None):
         features = self._forward_trunk(obs)
         logits = self.actor(features)
         dist = torch.distributions.Categorical(logits=logits)
@@ -95,7 +96,7 @@ class NoyerMLPPolicy(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+    def get_action_and_value(self, obs: torch.Tensor, action: torch.Tensor | None = None):
         logits = self.actor(obs)
         dist = torch.distributions.Categorical(logits=logits)
         if action is None:
@@ -112,7 +113,7 @@ NoyerPolicy = NoyerResNetPolicy
 
 def solve_instance(
     bin_path: str,
-    spec_data: Dict[str, Any],
+    spec_data: dict[str, Any],
     total_timesteps: int = 10_000_000,
     num_envs: int = 1024,
     horizon: int = 32,
@@ -125,10 +126,14 @@ def solve_instance(
     archive_reset_prob: float = 0.80,
     stagnation_patience: int = 8,
     enable_counterexample: bool = True,
-    device_str: Optional[str] = None,
+    device_str: str | None = None,
     quiet: bool = False,
-    certificate_out: Optional[str] = None
-) -> Dict[str, Any]:
+    certificate_out: str | None = None,
+    track: bool = False,
+    experiment_name: str | None = None,
+    logdir: str = "experiments",
+    backend: str = "auto",
+) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
 
@@ -148,6 +153,10 @@ def solve_instance(
         device_str: "cuda", "cpu", or None (auto-detect).
         quiet: If True, disables TUI.
         certificate_out: Path to save certificate JSON.
+        track: Log to Constellation radar.
+        experiment_name: Experiment name for Constellation logging.
+        logdir: Directory for experiment run logs.
+        backend: "auto" (default: cuda if available, else c), "cuda", or "c".
 
     Returns:
         Verification report dictionary.
@@ -157,25 +166,55 @@ def solve_instance(
     else:
         device = torch.device(device_str)
 
-    # Initialize high-speed C vector environment with Go-Explore archive
-    vec = NoyerVecEnv(
-        num_envs=num_envs,
-        bin_path=bin_path,
-        num_threads=num_threads,
-        enable_archive=enable_archive,
-        archive_reset_prob=archive_reset_prob
-    )
+    spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
+
+    if backend == "auto":
+        # Default to CUDA backend if available, otherwise CPU C
+        use_cuda_env = torch.cuda.is_available()
+    elif backend == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA backend requested but CUDA is not available on this system.")
+        use_cuda_env = True
+    elif backend == "c":
+        use_cuda_env = False
+    else:
+        use_cuda_env = torch.cuda.is_available()
+
+    if not use_cuda_env and spec_dim > 16:
+        raise ValueError(
+            f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
+            f"Anything with d > 16 must run on GPU using the CUDA backend."
+        )
+
+    if use_cuda_env:
+        max_steps = spec_data.get("max_steps", 64) if spec_data else 64
+        vec = NoyerCudaVecEnv(
+            num_envs=num_envs,
+            bin_path=bin_path,
+            spec_data=spec_data,
+            device=device,
+            dim=spec_dim,
+            max_steps=max_steps,
+        )
+    else:
+        # Initialize high-speed C vector environment with Go-Explore archive
+        vec = NoyerVecEnv(
+            num_envs=num_envs,
+            bin_path=bin_path,
+            num_threads=num_threads,
+            enable_archive=enable_archive,
+            archive_reset_prob=archive_reset_prob,
+        )
     obs_dim = vec.obs_size
     num_actions = 15
 
     if arch.lower() == "mlp":
-        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(device)
+        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
+            device
+        )
     else:
         policy = NoyerResNetPolicy(
-            obs_dim=obs_dim,
-            num_actions=num_actions,
-            hidden_dim=hidden_dim,
-            depth=depth
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=depth
         ).to(device)
 
     optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
@@ -183,10 +222,12 @@ def solve_instance(
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
     problem_name = spec_data.get("name", "noyer_problem")
 
-    dashboard = None if quiet else PufferDashboard(
-        env_name=problem_name,
-        total_timesteps=total_timesteps,
-        model_params=param_count
+    dashboard = (
+        None
+        if quiet
+        else PufferDashboard(
+            env_name=problem_name, total_timesteps=total_timesteps, model_params=param_count
+        )
     )
 
     # Rollout storage
@@ -204,8 +245,8 @@ def solve_instance(
     epoch = 0
     start_time = time.time()
     best_loss = vec.min_loss
-    winning_tape = None
-    solved = False
+    winning_tape = [] if best_loss < 1e-4 else None
+    solved = bool(best_loss < 1e-4)
     refuted = False
     refutation_report = None
     last_min_loss = vec.archive_min_loss
@@ -213,7 +254,7 @@ def solve_instance(
     stagnation_epochs = 0
     min_stagnation_steps = 100_000
 
-    tui_stats: Dict[str, Any] = {
+    tui_stats: dict[str, Any] = {
         "steps": 0,
         "sps": 0.0,
         "epoch": 0,
@@ -229,6 +270,23 @@ def solve_instance(
         "perf/rollout": 0.0,
         "perf/train": 0.0,
     }
+
+    should_track = bool(track or experiment_name)
+    exp_series: dict[str, list[Any]] = (
+        {
+            "agent_steps": [],
+            "uptime": [],
+            "env/score": [],
+            "env/current_loss": [],
+            "env/min_loss": [],
+            "loss/policy": [],
+            "loss/value": [],
+            "loss/entropy": [],
+            "SPS": [],
+        }
+        if should_track
+        else {}
+    )
 
     try:
         while global_step < total_timesteps and not solved:
@@ -246,12 +304,17 @@ def solve_instance(
                 logprob_buf[t] = logprob
                 val_buf[t] = value
 
-                # Vectorized C step (OpenMP + AVX2)
-                next_obs, rew, term, any_win = vec.step(action.cpu())
-                cur_obs = next_obs.to(device)
-
-                rew_buf[t] = rew.to(device)
-                term_buf[t] = term.to(device)
+                # Vectorized environment step
+                if isinstance(vec, NoyerCudaVecEnv):
+                    next_obs, rew, term, any_win = vec.step(action)
+                    cur_obs = next_obs
+                    rew_buf[t] = rew
+                    term_buf[t] = term
+                else:
+                    next_obs, rew, term, any_win = vec.step(action.cpu())
+                    cur_obs = next_obs.to(device, non_blocking=True)
+                    rew_buf[t] = rew.to(device, non_blocking=True)
+                    term_buf[t] = term.to(device, non_blocking=True)
                 global_step += num_envs
 
                 cur_min = vec.min_loss
@@ -261,7 +324,7 @@ def solve_instance(
                 # Check for win condition
                 if any_win:
                     tape = vec.get_first_winning_tape()
-                    if tape is not None and len(tape) > 0:
+                    if tape is not None:
                         winning_tape = tape
                         solved = True
                         break
@@ -286,7 +349,9 @@ def solve_instance(
                         nextnonterminal = 1.0 - term_buf[t + 1]
                         nextvalues = val_buf[t + 1]
                     delta = rew_buf[t] + gamma * nextvalues * nextnonterminal - val_buf[t]
-                    advantages[t] = lastgaelam = delta + gamma * gae_lambda * nextnonterminal * lastgaelam
+                    advantages[t] = lastgaelam = (
+                        delta + gamma * gae_lambda * nextnonterminal * lastgaelam
+                    )
                 returns = advantages + val_buf
 
             # Flatten batch for PPO update
@@ -351,32 +416,50 @@ def solve_instance(
             sps = float(global_step / max(elapsed, 1e-6))
             num_updates = ppo_epochs * 4
 
-            tui_stats.update({
-                "steps": global_step,
-                "sps": sps,
-                "epoch": epoch,
-                "env/current_loss": vec.avg_loss,
-                "env/min_loss": best_loss,
-                "env/archive_cells": vec.archive_cells,
-                "env/archive_min": vec.archive_min_loss,
-                "env/wins": 1 if solved else 0,
-                "env/episode_return": rew_buf.sum(dim=0).mean().item(),
-                "loss/policy": p_loss_epoch / num_updates,
-                "loss/value": v_loss_epoch / num_updates,
-                "loss/entropy": ent_epoch / num_updates,
-                "perf/rollout": rollout_time,
-                "perf/train": train_time,
-            })
+            tui_stats.update(
+                {
+                    "steps": global_step,
+                    "sps": sps,
+                    "epoch": epoch,
+                    "env/current_loss": vec.avg_loss,
+                    "env/min_loss": best_loss,
+                    "env/archive_cells": vec.archive_cells,
+                    "env/archive_min": vec.archive_min_loss,
+                    "env/wins": 1 if solved else 0,
+                    "env/episode_return": rew_buf.sum(dim=0).mean().item(),
+                    "loss/policy": p_loss_epoch / num_updates,
+                    "loss/value": v_loss_epoch / num_updates,
+                    "loss/entropy": ent_epoch / num_updates,
+                    "perf/rollout": rollout_time,
+                    "perf/train": train_time,
+                }
+            )
 
             # Check for GPU memory
             if device.type == "cuda":
                 tui_stats["gpu_pct"] = 100.0 * (train_time / max(rollout_time + train_time, 1e-6))
-                tui_stats["vram_used_gb"] = torch.cuda.memory_allocated() / (1024 ** 3)
-                tui_stats["vram_total_gb"] = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                tui_stats["vram_used_gb"] = torch.cuda.memory_allocated() / (1024**3)
+                tui_stats["vram_total_gb"] = torch.cuda.get_device_properties(0).total_memory / (
+                    1024**3
+                )
 
             # Live TUI update
             if dashboard is not None:
                 dashboard.render(tui_stats)
+
+            # Record series metrics for Constellation
+            if should_track:
+                exp_series["agent_steps"].append(global_step)
+                exp_series["uptime"].append(f"{elapsed:.2f}")
+                exp_series["env/score"].append(
+                    f"{1.0 if solved else max(0.0, 1.0 - best_loss):.4f}"
+                )
+                exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
+                exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["loss/policy"].append(f"{p_loss_epoch / num_updates:.4f}")
+                exp_series["loss/value"].append(f"{v_loss_epoch / num_updates:.4f}")
+                exp_series["loss/entropy"].append(f"{ent_epoch / num_updates:.4f}")
+                exp_series["SPS"].append(f"{sps:.1f}")
 
             # Dual Stagnation Detection: Loss AND Breadth
             cur_archive_min = vec.archive_min_loss
@@ -424,6 +507,37 @@ def solve_instance(
 
     finally:
         vec.close()
+        if should_track:
+            if not exp_series.get("agent_steps"):
+                elapsed = time.time() - start_time
+                sps = global_step / max(elapsed, 1e-6)
+                exp_series["agent_steps"].append(max(global_step, 1))
+                exp_series["uptime"].append(f"{elapsed:.2f}")
+                exp_series["env/score"].append(
+                    f"{1.0 if solved else max(0.0, 1.0 - best_loss):.4f}"
+                )
+                exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
+                exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["loss/policy"].append("0.0000")
+                exp_series["loss/value"].append("0.0000")
+                exp_series["loss/entropy"].append("0.0000")
+                exp_series["SPS"].append(f"{sps:.1f}")
+
+            exp_label = experiment_name or problem_name
+            exp_dir = Path(logdir) / exp_label
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            run_file = exp_dir / f"run_{int(start_time)}_{problem_name}.ini"
+            with open(run_file, "w") as f_run:
+                f_run.write(f"[base]\nenv_name = {problem_name}\nrun_id = run_{int(start_time)}\n")
+                f_run.write(f"active_dim = {spec_data.get('active_dim', 8)}\n")
+                f_run.write(f"loss_mode = {spec_data.get('loss_mode', 0)}\n\n")
+                f_run.write(f"[train]\nlearning_rate = {lr}\nhorizon = {horizon}\n")
+                f_run.write(f"total_timesteps = {total_timesteps}\nnum_envs = {num_envs}\n")
+                f_run.write(f"arch = {arch}\ndepth = {depth}\nhidden_dim = {hidden_dim}\n\n")
+                f_run.write(f"[policy]\nhidden_size = {hidden_dim}\nnum_layers = {depth}\n\n")
+                f_run.write("[metrics]\n")
+                for mk, mv in exp_series.items():
+                    f_run.write(f"{mk} = {','.join(map(str, mv))}\n")
 
     if dashboard is not None:
         dashboard.render(tui_stats, force=True)
