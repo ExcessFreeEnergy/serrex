@@ -14,6 +14,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+from noyer.cuda_env import NoyerCudaVecEnv
 from noyer.env_bridge import NoyerVecEnv
 from noyer.tui import PufferDashboard
 from noyer.verifier import (
@@ -131,6 +132,7 @@ def solve_instance(
     track: bool = False,
     experiment_name: str | None = None,
     logdir: str = "experiments",
+    backend: str = "auto",
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -151,6 +153,10 @@ def solve_instance(
         device_str: "cuda", "cpu", or None (auto-detect).
         quiet: If True, disables TUI.
         certificate_out: Path to save certificate JSON.
+        track: Log to Constellation radar.
+        experiment_name: Experiment name for Constellation logging.
+        logdir: Directory for experiment run logs.
+        backend: "auto" (default: cuda if available, else c), "cuda", or "c".
 
     Returns:
         Verification report dictionary.
@@ -160,14 +166,44 @@ def solve_instance(
     else:
         device = torch.device(device_str)
 
-    # Initialize high-speed C vector environment with Go-Explore archive
-    vec = NoyerVecEnv(
-        num_envs=num_envs,
-        bin_path=bin_path,
-        num_threads=num_threads,
-        enable_archive=enable_archive,
-        archive_reset_prob=archive_reset_prob,
-    )
+    spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
+
+    if backend == "auto":
+        # Default to CUDA backend if available, otherwise CPU C
+        use_cuda_env = torch.cuda.is_available()
+    elif backend == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA backend requested but CUDA is not available on this system.")
+        use_cuda_env = True
+    elif backend == "c":
+        use_cuda_env = False
+    else:
+        use_cuda_env = torch.cuda.is_available()
+
+    if not use_cuda_env and spec_dim > 16:
+        raise ValueError(
+            f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
+            f"Anything with d > 16 must run on GPU using the CUDA backend."
+        )
+
+    if use_cuda_env:
+        max_steps = spec_data.get("max_steps", 64) if spec_data else 64
+        vec = NoyerCudaVecEnv(
+            num_envs=num_envs,
+            bin_path=bin_path,
+            device=device,
+            dim=spec_dim,
+            max_steps=max_steps,
+        )
+    else:
+        # Initialize high-speed C vector environment with Go-Explore archive
+        vec = NoyerVecEnv(
+            num_envs=num_envs,
+            bin_path=bin_path,
+            num_threads=num_threads,
+            enable_archive=enable_archive,
+            archive_reset_prob=archive_reset_prob,
+        )
     obs_dim = vec.obs_size
     num_actions = 15
 
@@ -267,12 +303,17 @@ def solve_instance(
                 logprob_buf[t] = logprob
                 val_buf[t] = value
 
-                # Vectorized C step (OpenMP + AVX2)
-                next_obs, rew, term, any_win = vec.step(action.cpu())
-                cur_obs = next_obs.to(device)
-
-                rew_buf[t] = rew.to(device)
-                term_buf[t] = term.to(device)
+                # Vectorized environment step
+                if isinstance(vec, NoyerCudaVecEnv):
+                    next_obs, rew, term, any_win = vec.step(action)
+                    cur_obs = next_obs
+                    rew_buf[t] = rew
+                    term_buf[t] = term
+                else:
+                    next_obs, rew, term, any_win = vec.step(action.cpu())
+                    cur_obs = next_obs.to(device, non_blocking=True)
+                    rew_buf[t] = rew.to(device, non_blocking=True)
+                    term_buf[t] = term.to(device, non_blocking=True)
                 global_step += num_envs
 
                 cur_min = vec.min_loss

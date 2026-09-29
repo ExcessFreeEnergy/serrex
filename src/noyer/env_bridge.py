@@ -63,6 +63,12 @@ class NoyerVecEnv:
 
         self.obs_size = self._lib.noyer_vec_get_obs_size(self._vec)
         self.dim = self._lib.noyer_vec_get_dim(self._vec)
+        if self.dim > 16:
+            self.close()
+            raise ValueError(
+                f"C backend canceled: problem dimension d={self.dim} exceeds maximum C dimension (16). "
+                f"Anything with d > 16 must run on GPU using the CUDA backend."
+            )
         self.max_tape_len = self._lib.noyer_vec_get_max_tape_len(self._vec)
 
         # Bind zero-copy numpy and PyTorch buffers
@@ -178,6 +184,27 @@ class NoyerVecEnv:
         self.rew_tensor = torch.from_numpy(self.np_rew)
         self.term_tensor = torch.from_numpy(self.np_term)
 
+        # Register buffers as CUDA pinned memory for asynchronous DMA transfers
+        self._pinned_ptrs = []
+        if torch.cuda.is_available():
+            try:
+                cudart = torch.cuda.cudart()
+                for ptr_val, size_bytes in [
+                    (
+                        ctypes.cast(obs_ptr, ctypes.c_void_p).value,
+                        self.num_envs * self.obs_size * 4,
+                    ),
+                    (ctypes.cast(act_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                    (ctypes.cast(rew_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                    (ctypes.cast(term_ptr, ctypes.c_void_p).value, self.num_envs * 4),
+                ]:
+                    if ptr_val and size_bytes > 0:
+                        res = cudart.cudaHostRegister(ptr_val, size_bytes, 0)
+                        if res == 0:  # cudaSuccess
+                            self._pinned_ptrs.append(ptr_val)
+            except Exception:
+                pass
+
     def reset(self):
         """Resets all environments in the vector."""
         self._lib.noyer_vec_reset(self._vec)
@@ -283,6 +310,15 @@ class NoyerVecEnv:
 
     def close(self):
         """Frees all C buffers."""
+        if hasattr(self, "_pinned_ptrs") and self._pinned_ptrs and torch.cuda.is_available():
+            try:
+                cudart = torch.cuda.cudart()
+                for ptr_val in self._pinned_ptrs:
+                    cudart.cudaHostUnregister(ptr_val)
+                self._pinned_ptrs = []
+            except Exception:
+                pass
+
         if hasattr(self, "_vec") and self._vec:
             self._lib.noyer_vec_destroy(self._vec)
             self._vec = None

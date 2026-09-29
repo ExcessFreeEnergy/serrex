@@ -53,6 +53,10 @@ NoyerVec* noyer_vec_create_ex(
     }
 
     int dim = GLOBAL_PROBLEM_LOADED ? GLOBAL_PROBLEM.active_dim : 8;
+    if (dim > 16) {
+        fprintf(stderr, "[NoyerVec] C backend canceled: dimension %d > 16. Anything with d > 16 must run on GPU using CUDA backend.\n", dim);
+        return NULL;
+    }
     int obs_size = OBS_SIZE;
 
     NoyerVec* vec = (NoyerVec*)calloc(1, sizeof(NoyerVec));

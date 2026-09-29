@@ -218,27 +218,34 @@ static inline void sync_agent_buffers(Noyer* env) {
     }
 }
 
-// Helper to write observation vector with AVX 32-byte alignment
+// Fast observation vector update (only writes dynamic matrices and telemetry; target mask is static)
 static inline void write_observation(Noyer* env, float current_loss, float loss_delta) {
-    sync_agent_buffers(env);
     if (!env->observations) return;
-
-    // Zero out full observation buffer (including padding)
-    memset(env->observations, 0, OBS_SIZE * sizeof(float));
 
     int d = env->dim;
     int block_size = NOYER_DIM * NOYER_DIM;
 
-    // 1. Matrix A / S (up to d * d floats)
+#if defined(__AVX2__)
+    if (d == 8) {
+        for (int i = 0; i < 8; i++) {
+            _mm256_storeu_ps(env->observations + i * 8, _mm256_loadu_ps(env->mat_a + i * 8));
+            _mm256_storeu_ps(env->observations + block_size + i * 8, _mm256_loadu_ps(env->mat_b + i * 8));
+        }
+    } else if (d == 16) {
+        for (int i = 0; i < 32; i++) {
+            _mm256_storeu_ps(env->observations + i * 8, _mm256_loadu_ps(env->mat_a + i * 8));
+            _mm256_storeu_ps(env->observations + block_size + i * 8, _mm256_loadu_ps(env->mat_b + i * 8));
+        }
+    } else {
+        memcpy(env->observations, env->mat_a, d * d * sizeof(float));
+        memcpy(env->observations + block_size, env->mat_b, d * d * sizeof(float));
+    }
+#else
     memcpy(env->observations, env->mat_a, d * d * sizeof(float));
-
-    // 2. Matrix B / Target (up to d * d floats)
     memcpy(env->observations + block_size, env->mat_b, d * d * sizeof(float));
+#endif
 
-    // 3. Target Mask / Canonical (up to d * d floats)
-    memcpy(env->observations + 2 * block_size, env->problem->target_mask, d * d * sizeof(float));
-
-    // 4. Telemetry features at fixed offset 3 * block_size (10 floats)
+    // Telemetry features at fixed offset 3 * block_size (10 floats)
     float* telem = env->observations + 3 * block_size;
     telem[TELEM_LAMBDA]          = env->episode_lambda;
     telem[TELEM_DIM_RATIO]       = (float)env->dim / (float)NOYER_DIM;
@@ -252,6 +259,18 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
         : 0.0f;
     telem[TELEM_LAST_ACTION]     = (float)env->last_action / (float)NUM_OPCODES;
     telem[TELEM_CRITICAL_PHASE]  = (env->episode_lambda >= 0.5f) ? 1.0f : 0.0f;
+}
+
+// Full observation vector writer (zeroes buffer and writes static target mask, called on reset)
+static inline void write_observation_full(Noyer* env, float current_loss, float loss_delta) {
+    if (!env->observations) return;
+    memset(env->observations, 0, OBS_SIZE * sizeof(float));
+    int d = env->dim;
+    int block_size = NOYER_DIM * NOYER_DIM;
+    if (env->problem) {
+        memcpy(env->observations + 2 * block_size, env->problem->target_mask, d * d * sizeof(float));
+    }
+    write_observation(env, current_loss, loss_delta);
 }
 
 // Fast instance reset (restores exact coupled problem state or samples Go-Explore stepping stone)
@@ -299,7 +318,8 @@ static inline void reset_instance_env(Noyer* env) {
         );
     }
 
-    write_observation(env, env->prev_loss, 0.0f);
+    sync_agent_buffers(env);
+    write_observation_full(env, env->prev_loss, 0.0f);
 }
 
 // Reset environment to begin a new episode
@@ -378,13 +398,15 @@ static inline void c_reset(Noyer* env) {
         env->base_norm
     );
 
-    // Write initial observation
-    write_observation(env, env->prev_loss, 0.0f);
+    // Sync buffer pointers once at reset
+    sync_agent_buffers(env);
+
+    // Write full initial observation (including static target mask)
+    write_observation_full(env, env->prev_loss, 0.0f);
 }
 
 // Environment step execution
 static inline void c_step(Noyer* env) {
-    sync_agent_buffers(env);
     env->tick++;
 
     // Read action from policy
@@ -510,10 +532,9 @@ static inline void c_step(Noyer* env) {
     } else {
         env->was_solved = false;
         env->prev_loss = current_loss;
+        // 4. Write observation for running episode
+        write_observation(env, env->prev_loss, loss_delta);
     }
-
-    // 4. Always write observation for the vector client
-    write_observation(env, env->prev_loss, loss_delta);
 }
 
 // Interactive Raylib Renderer

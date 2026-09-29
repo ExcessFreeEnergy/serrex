@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import torch
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -81,32 +82,40 @@ def solve_single_problem(
     )
 
     if not is_batch:
+        backend_name = getattr(args, "backend", "auto")
+        is_gpu = backend_name == "cuda" or (backend_name == "auto" and torch.cuda.is_available())
+        backend_desc = "CUDA Tensor Core GPU" if is_gpu else "OpenMP CPU"
         console.print(
-            f"[2/3] Launching vectorized RL solver ({args.envs} parallel C environments, Arch: {args.arch})..."
+            f"[2/3] Launching vectorized RL solver ({args.envs} parallel environments, Backend: {backend_desc}, Arch: {args.arch})..."
         )
 
     t0 = time.time()
-    report = solve_instance(
-        bin_path=bin_path,
-        spec_data=meta,
-        total_timesteps=args.timesteps,
-        num_envs=args.envs,
-        horizon=args.horizon,
-        num_threads=args.threads,
-        arch=args.arch,
-        depth=args.depth,
-        hidden_dim=args.hidden_dim,
-        enable_archive=not args.no_archive,
-        archive_reset_prob=args.archive_reset_prob,
-        stagnation_patience=args.stagnation_patience,
-        enable_counterexample=not args.no_counterexample,
-        device_str=args.device,
-        quiet=args.quiet,
-        certificate_out=cert_out,
-        track=getattr(args, "track", False),
-        experiment_name=getattr(args, "experiment", None),
-        logdir=getattr(args, "logdir", "experiments"),
-    )
+    try:
+        report = solve_instance(
+            bin_path=bin_path,
+            spec_data=meta,
+            total_timesteps=args.timesteps,
+            num_envs=args.envs,
+            horizon=args.horizon,
+            num_threads=args.threads,
+            arch=args.arch,
+            depth=args.depth,
+            hidden_dim=args.hidden_dim,
+            enable_archive=not args.no_archive,
+            archive_reset_prob=args.archive_reset_prob,
+            stagnation_patience=args.stagnation_patience,
+            enable_counterexample=not args.no_counterexample,
+            device_str=args.device,
+            quiet=args.quiet,
+            certificate_out=cert_out,
+            track=getattr(args, "track", False),
+            experiment_name=getattr(args, "experiment", None),
+            logdir=getattr(args, "logdir", "experiments"),
+            backend=getattr(args, "backend", "auto"),
+        )
+    except (ValueError, RuntimeError) as e:
+        console.print(f"[bold red]Error:[/bold red] {e}")
+        sys.exit(1)
     duration = time.time() - t0
 
     report["duration"] = duration
@@ -377,6 +386,13 @@ def main():
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
     )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
+    solve_parser.add_argument(
+        "--backend",
+        type=str,
+        default="auto",
+        choices=["auto", "cuda", "c"],
+        help="Simulation backend: 'auto' (default: cuda if available, else c), 'cuda' (native GPU Tensor Core engine), or 'c' (OpenMP CPU engine)",
+    )
     solve_parser.add_argument(
         "--track", action="store_true", help="Log experiment metrics for Constellation 3D analysis"
     )

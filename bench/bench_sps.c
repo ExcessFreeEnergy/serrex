@@ -60,13 +60,16 @@ int main(int argc, char** argv) {
 
     double start_time = omp_get_wtime();
 
-    // High-throughput simulation loop
-    for (int step = 0; step < TOTAL_STEPS_PER_ENV; step++) {
-        #pragma omp parallel for schedule(static)
-        for (int i = 0; i < NUM_ENVS; i++) {
-            // Action sequence: alternating generators and peephole cancels
-            envs[i].actions[0] = (float)((step + i) % NUM_OPCODES);
-            c_step(&envs[i]);
+    // High-throughput simulation loop with persistent parallel worker threads
+    #pragma omp parallel
+    {
+        for (int step = 0; step < TOTAL_STEPS_PER_ENV; step++) {
+            #pragma omp for schedule(static)
+            for (int i = 0; i < NUM_ENVS; i++) {
+                // Action sequence: alternating generators and peephole cancels
+                envs[i].actions[0] = (float)((step + i) % NUM_OPCODES);
+                c_step(&envs[i]);
+            }
         }
     }
 
