@@ -1,13 +1,26 @@
+# Virtual environments
 .venv
 .venv/
 __pycache__/
 *.pyc
+
+# Native build artifacts
 *.o
 *.so
 *.a
 bin/
 build/
+
+# Mathematical problem generated artifacts (c, bin, models, certificates)
+problems/*.c
+problems/*.bin
 *.bin
+*.pt
+*.pth
+*.onnx
+models/
+certificates/
+
+# System and logs
 logs/
 .DS_Store
-

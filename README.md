@@ -88,8 +88,7 @@ uv run python scripts/benchmark_sps.py --benchmark 1 --dim 8 --threads 16
 
 ### 3. Compile Binary Problem Targets
 ```bash
-uv run python scripts/problem_compiler.py --problem solvable --dim 8 --out problems/solvable_d8.bin
-uv run python scripts/problem_compiler.py --problem symplectic --dim 16 --out problems/symplectic_d16.bin
+uv run noyer compile problems/putnam_1986_b6.json
 ```
 
 ### 4. Interactive Desktop Raylib Visualization
@@ -129,22 +128,16 @@ $$A^T D - C^T B = I_n$$
 
 In Noyer, this belongs to **Archetype 2: Symplectic Invariant Recovery**. For $n = 4$, the problem operates in active dimension $d = 2n = 8$.
 
-### CLI Bash Commands
+### CLI Solving Pipeline
 
 ```bash
-# 1. Compile problem JSON into an 18,496-byte 64-byte aligned binary descriptor and C struct
-uv run python scripts/problem_compiler.py \
-  --spec problems/putnam_1986_b6.json \
-  --out problems/putnam_1986_b6.bin \
-  --export-c problems/putnam_1986_b6.c
+# 1. One-shot solve Putnam 1986 B6 (compiles to build/problems/ and trains PPO with Rich TUI)
+uv run noyer solve problems/putnam_1986_b6.json
 
-# 2. Run step-by-step solver and extract the un-scrambling certificate word
-uv run python scripts/solve_putnam_1986_b6.py
-
-# 3. Run native C verification suite for Putnam 1986 B6
+# 2. Run native C verification suite for Putnam 1986 B6
 ./bin/test_putnam_1986_b6
 
-# 4. Run standalone demo loading the binary problem descriptor
-./bin/noyer_demo 1 8 0.3 problems/putnam_1986_b6.bin
+# 3. Run standalone demo loading the compiled problem descriptor
+./bin/noyer_demo 1 8 0.3 build/problems/putnam_1986_b6.bin
 ```
 
