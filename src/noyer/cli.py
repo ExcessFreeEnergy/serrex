@@ -100,6 +100,9 @@ def solve_single_problem(
         device_str=args.device,
         quiet=args.quiet,
         certificate_out=cert_out,
+        track=getattr(args, "track", False),
+        experiment_name=getattr(args, "experiment", None),
+        logdir=getattr(args, "logdir", "experiments"),
     )
     duration = time.time() - t0
 
@@ -315,6 +318,18 @@ def main():
     )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
     solve_parser.add_argument(
+        "--track", action="store_true", help="Log experiment metrics for Constellation 3D analysis"
+    )
+    solve_parser.add_argument(
+        "--experiment", type=str, default=None, help="Experiment name for Constellation logging"
+    )
+    solve_parser.add_argument(
+        "--logdir",
+        type=str,
+        default="experiments",
+        help="Directory for experiment run logs (default: 'experiments')",
+    )
+    solve_parser.add_argument(
         "--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts"
     )
     solve_parser.add_argument(
@@ -344,8 +359,41 @@ def main():
         help="Explicit output .c struct file path (single file mode)",
     )
 
+    # constellation subcommand
+    constellation_parser = subparsers.add_parser(
+        "constellation", help="Compile and view Constellation 3D experiment radar"
+    )
+    constellation_parser.add_argument(
+        "--logdir",
+        type=str,
+        default="experiments",
+        help="Directory containing experiment run logs (.ini) (default: 'experiments')",
+    )
+    constellation_parser.add_argument(
+        "--out",
+        type=str,
+        default="resources/constellation",
+        help="Cache output directory (default: 'resources/constellation')",
+    )
+    constellation_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Retain all points without applying Pareto frontier filtering",
+    )
+    constellation_parser.add_argument(
+        "--no-launch",
+        action="store_true",
+        help="Compile cache without launching the 3D visualizer GUI",
+    )
+
     # Support shorthand: noyer <problem.json> -> defaults to solve
-    if len(sys.argv) > 1 and sys.argv[1] not in ["solve", "compile", "-h", "--help"]:
+    if len(sys.argv) > 1 and sys.argv[1] not in [
+        "solve",
+        "compile",
+        "constellation",
+        "-h",
+        "--help",
+    ]:
         sys.argv.insert(1, "solve")
 
     args = parser.parse_args()
@@ -354,6 +402,12 @@ def main():
         solve_command(args)
     elif args.command == "compile":
         compile_command(args)
+    elif args.command == "constellation":
+        from noyer.constellation import compile_constellation_cache, launch_constellation_viewer
+
+        compile_constellation_cache(logdir=args.logdir, out_dir=args.out, full=args.full)
+        if not args.no_launch:
+            launch_constellation_viewer()
     else:
         parser.print_help()
 

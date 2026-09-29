@@ -27,6 +27,7 @@ certificates/
 
 # System, temporary, and logs
 logs/
+experiments/
 *.log
 *.cache
 .DS_Store

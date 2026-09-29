@@ -38,6 +38,19 @@ static_assert(OBS_SIZE % 8 == 0, "OBS_SIZE must be a multiple of 8 floats (32-by
 _Static_assert(OBS_SIZE % 8 == 0, "OBS_SIZE must be a multiple of 8 floats (32-byte AVX aligned)");
 #endif
 
+// Canonical PufferLib 5.0 Agent struct definition
+#ifndef PUF_AGENT_DEFINED
+#define PUF_AGENT_DEFINED
+typedef struct Agent {
+    float* observations;
+    float* actions;
+    float* rewards;
+    float* terminals;
+    unsigned char* action_mask;
+    int policy;
+} Agent;
+#endif
+
 // Transformation dispatch modes
 typedef enum {
     TRANSFORM_CONJUGACY_PAIR = 0, // (A, B) -> (g * A * g^{-1}, g * B * g^{-1})

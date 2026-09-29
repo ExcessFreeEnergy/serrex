@@ -6,6 +6,7 @@ accumulates intermediate stepping stones via Go-Explore, and captures winning di
 """
 
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -127,6 +128,9 @@ def solve_instance(
     device_str: str | None = None,
     quiet: bool = False,
     certificate_out: str | None = None,
+    track: bool = False,
+    experiment_name: str | None = None,
+    logdir: str = "experiments",
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -229,6 +233,23 @@ def solve_instance(
         "perf/rollout": 0.0,
         "perf/train": 0.0,
     }
+
+    should_track = bool(track or experiment_name)
+    exp_series: dict[str, list[Any]] = (
+        {
+            "agent_steps": [],
+            "uptime": [],
+            "env/score": [],
+            "env/current_loss": [],
+            "env/min_loss": [],
+            "loss/policy": [],
+            "loss/value": [],
+            "loss/entropy": [],
+            "SPS": [],
+        }
+        if should_track
+        else {}
+    )
 
     try:
         while global_step < total_timesteps and not solved:
@@ -384,6 +405,20 @@ def solve_instance(
             if dashboard is not None:
                 dashboard.render(tui_stats)
 
+            # Record series metrics for Constellation
+            if should_track:
+                exp_series["agent_steps"].append(global_step)
+                exp_series["uptime"].append(f"{elapsed:.2f}")
+                exp_series["env/score"].append(
+                    f"{1.0 if solved else max(0.0, 1.0 - best_loss):.4f}"
+                )
+                exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
+                exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["loss/policy"].append(f"{p_loss_epoch / num_updates:.4f}")
+                exp_series["loss/value"].append(f"{v_loss_epoch / num_updates:.4f}")
+                exp_series["loss/entropy"].append(f"{ent_epoch / num_updates:.4f}")
+                exp_series["SPS"].append(f"{sps:.1f}")
+
             # Dual Stagnation Detection: Loss AND Breadth
             cur_archive_min = vec.archive_min_loss
             cur_cells = vec.archive_cells
@@ -430,6 +465,37 @@ def solve_instance(
 
     finally:
         vec.close()
+        if should_track:
+            if not exp_series.get("agent_steps"):
+                elapsed = time.time() - start_time
+                sps = global_step / max(elapsed, 1e-6)
+                exp_series["agent_steps"].append(max(global_step, 1))
+                exp_series["uptime"].append(f"{elapsed:.2f}")
+                exp_series["env/score"].append(
+                    f"{1.0 if solved else max(0.0, 1.0 - best_loss):.4f}"
+                )
+                exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
+                exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["loss/policy"].append("0.0000")
+                exp_series["loss/value"].append("0.0000")
+                exp_series["loss/entropy"].append("0.0000")
+                exp_series["SPS"].append(f"{sps:.1f}")
+
+            exp_label = experiment_name or problem_name
+            exp_dir = Path(logdir) / exp_label
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            run_file = exp_dir / f"run_{int(start_time)}_{problem_name}.ini"
+            with open(run_file, "w") as f_run:
+                f_run.write(f"[base]\nenv_name = {problem_name}\nrun_id = run_{int(start_time)}\n")
+                f_run.write(f"active_dim = {spec_data.get('active_dim', 8)}\n")
+                f_run.write(f"loss_mode = {spec_data.get('loss_mode', 0)}\n\n")
+                f_run.write(f"[train]\nlearning_rate = {lr}\nhorizon = {horizon}\n")
+                f_run.write(f"total_timesteps = {total_timesteps}\nnum_envs = {num_envs}\n")
+                f_run.write(f"arch = {arch}\ndepth = {depth}\nhidden_dim = {hidden_dim}\n\n")
+                f_run.write(f"[policy]\nhidden_size = {hidden_dim}\nnum_layers = {depth}\n\n")
+                f_run.write("[metrics]\n")
+                for mk, mv in exp_series.items():
+                    f_run.write(f"{mk} = {','.join(map(str, mv))}\n")
 
     if dashboard is not None:
         dashboard.render(tui_stats, force=True)

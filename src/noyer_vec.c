@@ -97,10 +97,17 @@ NoyerVec* noyer_vec_create_ex(
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < num_envs; i++) {
         Noyer* env = &vec->envs[i];
-        env->observations = vec->obs_buf + (size_t)i * obs_size;
-        env->actions = vec->act_buf + i;
-        env->rewards = vec->rew_buf + i;
-        env->terminals = vec->term_buf + i;
+        env->agents[0].observations = vec->obs_buf + (size_t)i * obs_size;
+        env->agents[0].actions = vec->act_buf + i;
+        env->agents[0].rewards = vec->rew_buf + i;
+        env->agents[0].terminals = vec->term_buf + i;
+        env->agents[0].action_mask = NULL;
+        env->agents[0].policy = 0;
+
+        env->observations = env->agents[0].observations;
+        env->actions = env->agents[0].actions;
+        env->rewards = env->agents[0].rewards;
+        env->terminals = env->agents[0].terminals;
         env->rng = (unsigned int)(1337 + i * 31);
 
         init_noyer_env(env, benchmark_id, dim, max_steps, 0.0f, 0.005f, 2.0f);

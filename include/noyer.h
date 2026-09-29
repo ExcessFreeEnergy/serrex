@@ -125,10 +125,11 @@ static inline void init_global_problem_default(int benchmark_id, int dim, int ma
 // PufferLib Environment Struct for Noyer
 struct Env {
     Log log;                     // Required field
-    float* observations;         // Required field (OBS_SIZE floats)
-    float* actions;              // Required field (1 float holding opcode)
-    float* rewards;              // Required field (1 float)
-    float* terminals;            // Required field (1 float)
+    Agent agents[1];             // Canonical PufferLib 5.0 Ocean agent array
+    float* observations;         // Direct pointer accessor (points to agents[0].observations)
+    float* actions;              // Direct pointer accessor (points to agents[0].actions)
+    float* rewards;              // Direct pointer accessor (points to agents[0].rewards)
+    float* terminals;            // Direct pointer accessor (points to agents[0].terminals)
 
     int num_agents;
     unsigned int rng;
@@ -192,8 +193,34 @@ struct Env {
 };
 typedef struct Env Noyer;
 
+// Zero-cost buffer synchronizer ensuring compatibility between Ocean agents[0] and direct accessors
+static inline void sync_agent_buffers(Noyer* env) {
+    if (!env) return;
+    if (env->observations && !env->agents[0].observations) {
+        env->agents[0].observations = env->observations;
+    } else if (!env->observations && env->agents[0].observations) {
+        env->observations = env->agents[0].observations;
+    }
+    if (env->actions && !env->agents[0].actions) {
+        env->agents[0].actions = env->actions;
+    } else if (!env->actions && env->agents[0].actions) {
+        env->actions = env->agents[0].actions;
+    }
+    if (env->rewards && !env->agents[0].rewards) {
+        env->agents[0].rewards = env->rewards;
+    } else if (!env->rewards && env->agents[0].rewards) {
+        env->rewards = env->agents[0].rewards;
+    }
+    if (env->terminals && !env->agents[0].terminals) {
+        env->agents[0].terminals = env->terminals;
+    } else if (!env->terminals && env->agents[0].terminals) {
+        env->terminals = env->agents[0].terminals;
+    }
+}
+
 // Helper to write observation vector with AVX 32-byte alignment
 static inline void write_observation(Noyer* env, float current_loss, float loss_delta) {
+    sync_agent_buffers(env);
     if (!env->observations) return;
 
     // Zero out full observation buffer (including padding)
@@ -357,6 +384,7 @@ static inline void c_reset(Noyer* env) {
 
 // Environment step execution
 static inline void c_step(Noyer* env) {
+    sync_agent_buffers(env);
     env->tick++;
 
     // Read action from policy
@@ -651,6 +679,7 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     int default_max = (max_steps > 0) ? max_steps : 64;
     env->max_steps = (env->problem->max_steps > 0) ? env->problem->max_steps : default_max;
     env->base_norm = env->problem->base_norm;
+    sync_agent_buffers(env);
 }
 
 // Canonical PufferLib 5.0 C Environment Interface
