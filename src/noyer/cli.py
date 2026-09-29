@@ -8,6 +8,7 @@ runs high-speed PPO solver with authentic PufferLib TUI, and certifies proofs or
 """
 
 import argparse
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -251,6 +252,59 @@ def compile_command(args):
         )
 
 
+def bench_command(args):
+    """Executes high-throughput multi-environment C vector SPS benchmark."""
+    dim = args.dim
+    benchmark_id = args.benchmark
+    num_threads = args.threads
+
+    bin_name = "bench_sps_16" if dim > 8 else "bench_sps"
+    bin_path = Path("bin") / bin_name
+    if not bin_path.exists():
+        console.print(f"[yellow]Building {bin_name} binary...[/yellow]")
+        subprocess.run(["make", f"bin/{bin_name}"], check=True)
+
+    if benchmark_id == 0:
+        bench_name = f"Lie Solvability SL({dim}, R)"
+    elif dim == 16:
+        bench_name = "Symplectic Sp(16, R) [Flagship]"
+    else:
+        bench_name = f"Symplectic Sp({dim}, R)"
+
+    console.print(
+        Panel.fit(
+            f"[bold cyan]PROJECT NOYER: 4,096-Parallel Vector Environment SPS Benchmark[/bold cyan]\n"
+            f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Dim: [bold green]{dim}[/bold green] | Threads: [bold magenta]{num_threads}[/bold magenta]",
+            border_style="cyan",
+        )
+    )
+
+    cmd = [str(bin_path), str(benchmark_id), str(dim), str(num_threads)]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+
+    if res.returncode != 0:
+        console.print(f"[bold red]Benchmark failed:[/bold red]\n{res.stderr}")
+        sys.exit(1)
+
+    lines = res.stdout.strip().split("\n")
+    sps_line = [line for line in lines if "Throughput" in line]
+    time_line = [line for line in lines if "Elapsed Time" in line]
+    steps_line = [line for line in lines if "Total Steps" in line]
+
+    table = Table(title="Throughput Summary", border_style="green")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="bold white")
+
+    if time_line:
+        table.add_row("Elapsed Time", time_line[0].split(":")[-1].strip())
+    if steps_line:
+        table.add_row("Total Steps Executed", steps_line[0].split(":")[-1].strip())
+    if sps_line:
+        table.add_row("Throughput (SPS)", sps_line[0].split(":")[-1].strip())
+
+    console.print(table)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Noyer: Mathematical Problem Solver & Lie Group Untangling Engine"
@@ -386,11 +440,34 @@ def main():
         help="Compile cache without launching the 3D visualizer GUI",
     )
 
+    # bench subcommand
+    bench_parser = subparsers.add_parser(
+        "bench", help="Run high-throughput multi-environment C vector SPS benchmark"
+    )
+    bench_parser.add_argument(
+        "--benchmark",
+        type=int,
+        default=1,
+        choices=[0, 1],
+        help="0: Solvability, 1: Symplectic (default: 1)",
+    )
+    bench_parser.add_argument(
+        "--dim",
+        type=int,
+        default=8,
+        choices=[8, 16],
+        help="Matrix dimension (8 or 16, default: 8)",
+    )
+    bench_parser.add_argument(
+        "--threads", type=int, default=16, help="OpenMP threads (default: 16)"
+    )
+
     # Support shorthand: noyer <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in [
         "solve",
         "compile",
         "constellation",
+        "bench",
         "-h",
         "--help",
     ]:
@@ -408,6 +485,8 @@ def main():
         compile_constellation_cache(logdir=args.logdir, out_dir=args.out, full=args.full)
         if not args.no_launch:
             launch_constellation_viewer()
+    elif args.command == "bench":
+        bench_command(args)
     else:
         parser.print_help()
 

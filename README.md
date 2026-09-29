@@ -53,17 +53,17 @@ noyer/
 │   ├── noyer_vec.c         # Vectorized C environment with Go-Explore archive
 │   ├── demo.c              # Standalone demo & interactive Raylib visualizer
 │   └── noyer/              # Python solver & verification package
-│       ├── cli.py          # Unified CLI (noyer solve / compile)
+│       ├── cli.py          # Unified CLI (noyer solve / compile / bench / constellation)
 │       ├── solver.py       # High-speed PPO instance solver & stagnation detector
 │       ├── compiler.py     # JSON problem compiler & C struct generator
 │       ├── verifier.py     # Double-precision certifier & refutation analyzer
 │       ├── env_bridge.py   # Zero-copy ctypes bridge to libnoyer.so
-│       └── tui.py          # Authentic PufferLib Rich dashboard
+│       ├── constellation.py# Native Constellation cache compiler & launcher
+│       └── tui.py          # Dynamic PufferLib 5.0 telemetry dashboard
 ├── problems/               # Canonical mathematical problem definitions (JSON)
 ├── vendor/                 # Self-contained third-party dependencies (Constellation)
-├── resources/              # Static assets and visualizer shaders
+├── resources/              # Desktop visualizer shaders, themes, and experiment cache
 ├── tests/                  # Verification test suite (C & Python)
-├── scripts/                # Helper utilities and benchmarks
 └── Makefile                # Standalone compilation, test, and linting system
 ```
 
@@ -75,11 +75,11 @@ noyer/
 ```bash
 make test
 ```
-*Outputs verification across all 6 mathematical unit test suites, Lie Solvability upper-triangularization, and 16x16 Symplectic recovery.*
+*Outputs verification across all 14 mathematical unit test suites, Lie Solvability upper-triangularization, and 16x16 Symplectic recovery.*
 
 ### 2. Run High-Throughput SPS Benchmark (OpenMP)
 ```bash
-uv run python scripts/benchmark_sps.py --benchmark 1 --dim 8 --threads 16
+uv run noyer bench --benchmark 1 --dim 8 --threads 16
 ```
 *Executes 40,960,000 steps across 4,096 parallel environments, reporting multi-million SPS.*
 
@@ -94,11 +94,11 @@ uv run noyer compile problems/putnam_1986_b6.json
 ```
 *Displays live matrix heatmaps, the $\lambda$ curriculum meter, and interactive controls (Hold Left Shift + keys 0–9 / A–E).*
 
-### 5. Launch Constellation Algebraic Radar
+### 5. Launch Constellation 3D Experiment Visualizer
 ```bash
-./scripts/launch_constellation.sh
+uv run noyer constellation
 ```
-*Launches `seethestars` to observe the critical phase transition $\lambda^*$ across algebraic space.*
+*Compiles the Pareto-frontier experiment cache and launches `bin/seethestars` to navigate high-dimensional training runs in 3D.*
 
 ---
 
