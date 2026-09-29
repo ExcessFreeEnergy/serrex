@@ -170,6 +170,12 @@ class PufferDashboard:
         left.add_row(f"{b2}min_loss_achieved", f"[bold green]{min_loss:.6f}[/bold green]")
         left.add_row(f"{b2}target_threshold", f"{b2}0.000100")
 
+        archive_cells = stats.get("env/archive_cells", 0)
+        archive_min = stats.get("env/archive_min", min_loss)
+        if archive_cells > 0:
+            left.add_row(f"{b2}archive_milestones", f"[bold cyan]{archive_cells}[/bold cyan]")
+            left.add_row(f"{b2}archive_min_loss", f"[bold magenta]{archive_min:.6f}[/bold magenta]")
+
         right.add_row(f"{b2}episode_return", f"{b2}{ep_ret:.2f}")
         right.add_row(f"{b2}solve_certificates", f"[bold cyan]{wins}[/bold cyan]")
         right.add_row(f"{b2}status", f"[bold {'green' if wins > 0 else 'yellow'}]{'SOLVED' if wins > 0 else 'SEARCHING'}[/]")

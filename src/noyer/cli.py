@@ -43,7 +43,7 @@ def solve_command(args):
 
     cert_out = args.out or str(build_dir / f"{name}_certificate.json")
 
-    console.print(f"[2/3] Launching vectorized RL solver ({args.envs} parallel C environments)...")
+    console.print(f"[2/3] Launching vectorized RL solver ({args.envs} parallel C environments, Arch: {args.arch})...")
     report = solve_instance(
         bin_path=bin_path,
         spec_data=meta,
@@ -51,6 +51,11 @@ def solve_command(args):
         num_envs=args.envs,
         horizon=args.horizon,
         num_threads=args.threads,
+        arch=args.arch,
+        depth=args.depth,
+        hidden_dim=args.hidden_dim,
+        enable_archive=not args.no_archive,
+        archive_reset_prob=args.archive_reset_prob,
         device_str=args.device,
         quiet=args.quiet,
         certificate_out=cert_out
@@ -91,6 +96,11 @@ def main():
     solve_parser.add_argument("--envs", type=int, default=1024, help="Number of parallel environments (default 1024)")
     solve_parser.add_argument("--horizon", type=int, default=32, help="Rollout horizon length (default 32)")
     solve_parser.add_argument("--threads", type=int, default=16, help="OpenMP threads (default 16)")
+    solve_parser.add_argument("--arch", type=str, default="resnet", choices=["resnet", "mlp"], help="Policy network architecture")
+    solve_parser.add_argument("--depth", type=int, default=8, help="Number of residual blocks for ResNet (default 8)")
+    solve_parser.add_argument("--hidden-dim", type=int, default=128, help="Hidden dimension (default 128)")
+    solve_parser.add_argument("--no-archive", action="store_true", help="Disable Go-Explore stepping-stone archive")
+    solve_parser.add_argument("--archive-reset-prob", type=float, default=0.80, help="Stepping-stone reset probability (default 0.80)")
     solve_parser.add_argument("--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)")
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
     solve_parser.add_argument("--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts")

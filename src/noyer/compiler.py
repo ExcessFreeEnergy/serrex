@@ -429,7 +429,7 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     if base_norm < 1e-4:
         base_norm = float(dim)
 
-    is_instance = int(spec_data.get("is_instance", 0))
+    is_instance = int(spec_data.get("is_instance", 1 if "canonical_a" in spec_data else 0))
 
     return problem_id, dim, transform_type, loss_mode, max_steps, benchmark_id, inv_table, state_a, state_b, target_mask, gens, base_norm, is_instance, name
 

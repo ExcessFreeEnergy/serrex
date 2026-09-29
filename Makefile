@@ -69,7 +69,7 @@ build_test_fixtures:
 	@uv run python scripts/problem_compiler.py --spec problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/problems/putnam_1986_b6.c
 	@uv run python scripts/problem_compiler.py --spec problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/problems/jacobson_dim8.c
 
-test: build_test_fixtures $(TEST_BINS)
+test: all build_test_fixtures $(TEST_BINS)
 	@echo "Running test_noyer_c..."
 	./$(BIN_DIR)/test_noyer_c
 	@echo "Running test_lie_solvability..."
@@ -78,6 +78,7 @@ test: build_test_fixtures $(TEST_BINS)
 	./$(BIN_DIR)/test_symplectic_16
 	@echo "Running test_putnam_1986_b6..."
 	./$(BIN_DIR)/test_putnam_1986_b6
+	@uv run python tests/test_deep_horizon.py
 	@echo "All tests passed successfully!"
 
 

@@ -5,6 +5,7 @@
 
 #include "noyer_vec.h"
 #include "noyer.h"
+#include "noyer_archive.h"
 #include "opcodes.h"
 #include "invariants.h"
 #include "homotopy.h"
@@ -23,13 +24,20 @@ struct NoyerVec {
     float* rew_buf;       // [num_envs]
     float* term_buf;      // [num_envs]
     uint8_t* win_buf;     // [num_envs]
-    uint8_t* win_tapes;   // [num_envs * 64]
+    uint8_t* win_tapes;   // [num_envs * MAX_TAPE_LEN]
     int* win_tape_lens;   // [num_envs]
     float min_loss;
     float avg_loss;
+    GoExploreArchive archive;
 };
 
-NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads) {
+NoyerVec* noyer_vec_create_ex(
+    int num_envs,
+    const char* bin_path,
+    int num_threads,
+    bool enable_archive,
+    float archive_reset_prob
+) {
     if (num_envs <= 0) num_envs = 1024;
     if (num_threads > 0) {
         omp_set_num_threads(num_threads);
@@ -65,13 +73,27 @@ NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads) 
     vec->rew_buf = (float*)calloc(num_envs, sizeof(float));
     vec->term_buf = (float*)calloc(num_envs, sizeof(float));
     vec->win_buf = (uint8_t*)calloc(num_envs, sizeof(uint8_t));
-    vec->win_tapes = (uint8_t*)calloc((size_t)num_envs * 64, sizeof(uint8_t));
+    vec->win_tapes = (uint8_t*)calloc((size_t)num_envs * MAX_TAPE_LEN, sizeof(uint8_t));
     vec->win_tape_lens = (int*)calloc(num_envs, sizeof(int));
 
     memset(vec->obs_buf, 0, (size_t)num_envs * obs_size * sizeof(float));
 
     int benchmark_id = GLOBAL_PROBLEM_LOADED ? (int)GLOBAL_PROBLEM.benchmark_id : 0;
     int max_steps = GLOBAL_PROBLEM_LOADED ? (int)GLOBAL_PROBLEM.max_steps : 64;
+
+    // Calculate initial canonical loss to initialize Go-Explore defect bins
+    float init_loss = 1.0f;
+    if (GLOBAL_PROBLEM_LOADED) {
+        init_loss = compute_loss(
+            GLOBAL_PROBLEM.loss_mode,
+            GLOBAL_PROBLEM.state_a,
+            GLOBAL_PROBLEM.state_b,
+            GLOBAL_PROBLEM.target_mask,
+            GLOBAL_PROBLEM.active_dim,
+            GLOBAL_PROBLEM.base_norm
+        );
+    }
+    go_explore_archive_init(&vec->archive, init_loss, archive_reset_prob, enable_archive);
 
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < num_envs; i++) {
@@ -83,11 +105,16 @@ NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads) 
         env->rng = (unsigned int)(1337 + i * 31);
 
         init_noyer_env(env, benchmark_id, dim, max_steps, 0.0f, 0.005f, 2.0f);
+        env->archive = &vec->archive;
 
         c_reset(env);
     }
 
     return vec;
+}
+
+NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads) {
+    return noyer_vec_create_ex(num_envs, bin_path, num_threads, true, 0.80f);
 }
 
 void noyer_vec_reset(NoyerVec* vec) {
@@ -131,7 +158,7 @@ int noyer_vec_step(NoyerVec* vec) {
             vec->win_buf[i] = 1;
             vec->win_tape_lens[i] = env->last_winning_tape_len;
             if (env->last_winning_tape_len > 0) {
-                memcpy(&vec->win_tapes[(size_t)i * 64], env->last_winning_tape,
+                memcpy(&vec->win_tapes[(size_t)i * MAX_TAPE_LEN], env->last_winning_tape,
                        env->last_winning_tape_len * sizeof(uint8_t));
             }
             any_win = 1;
@@ -153,6 +180,7 @@ void noyer_vec_destroy(NoyerVec* vec) {
         }
         free(vec->envs);
     }
+    go_explore_archive_destroy(&vec->archive);
     if (vec->obs_buf) free(vec->obs_buf);
     if (vec->act_buf) free(vec->act_buf);
     if (vec->rew_buf) free(vec->rew_buf);
@@ -175,3 +203,16 @@ int noyer_vec_get_dim(NoyerVec* vec) { return vec ? vec->dim : 0; }
 int noyer_vec_get_num_envs(NoyerVec* vec) { return vec ? vec->num_envs : 0; }
 float noyer_vec_get_min_loss(NoyerVec* vec) { return vec ? vec->min_loss : 1.0f; }
 float noyer_vec_get_avg_loss(NoyerVec* vec) { return vec ? vec->avg_loss : 1.0f; }
+
+int noyer_vec_get_archive_cells(NoyerVec* vec) {
+    return vec ? vec->archive.num_occupied : 0;
+}
+
+float noyer_vec_get_archive_min_loss(NoyerVec* vec) {
+    return vec ? vec->archive.min_loss_discovered : 1.0f;
+}
+
+int noyer_vec_get_max_tape_len(NoyerVec* vec) {
+    (void)vec;
+    return MAX_TAPE_LEN;
+}

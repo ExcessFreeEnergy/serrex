@@ -31,6 +31,12 @@ typedef float obs_t;
 #include "../../include/rewriter.h"
 #endif
 
+#if __has_include("noyer_archive.h")
+#include "noyer_archive.h"
+#else
+#include "../../include/noyer_archive.h"
+#endif
+
 #if defined(PLATFORM_DESKTOP)
 #include "raylib.h"
 #endif
@@ -180,15 +186,18 @@ struct Env {
     float episode_lambda;
     bool is_replay;
 
-    // Scramble and agent tapes
-    uint8_t scramble_tape[64];
+    // Scramble and agent tapes (expanded to MAX_TAPE_LEN = 256 for deep non-abelian proofs)
+    uint8_t scramble_tape[MAX_TAPE_LEN];
     int scramble_len;
-    uint8_t agent_tape[64];
+    uint8_t agent_tape[MAX_TAPE_LEN];
     int agent_tape_len;
-    uint8_t last_winning_tape[64];
+    uint8_t last_winning_tape[MAX_TAPE_LEN];
     int last_winning_tape_len;
     bool was_solved;
     int last_action;
+
+    // Shared Go-Explore Stepping-Stone Archive (optional, NULL if disabled)
+    GoExploreArchive* archive;
 
     // Reward hyperparameters
     float prev_loss;
@@ -238,28 +247,52 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
     telem[TELEM_CRITICAL_PHASE]  = (env->episode_lambda >= 0.5f) ? 1.0f : 0.0f;
 }
 
-// Fast instance reset (restores exact coupled problem state with zero scramble)
+// Fast instance reset (restores exact coupled problem state or samples Go-Explore stepping stone)
 static inline void reset_instance_env(Noyer* env) {
-    env->tick = 0;
+    env->tick = 0; // Trap 1 Fix: Fresh local exploration budget!
     env->episode_return = 0.0f;
-    env->agent_tape_len = 0;
     env->last_action = OP_NOOP;
     env->is_replay = false;
     env->episode_lambda = 0.0f;
     env->scramble_len = 0;
 
     int d = env->dim;
-    memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
-    memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+    const ArchiveCell* stone = NULL;
 
-    env->prev_loss = compute_loss(
-        env->loss_mode,
-        env->mat_a,
-        env->mat_b,
-        env->problem->target_mask,
-        env->dim,
-        env->base_norm
-    );
+    // Check if Go-Explore stepping-stone archive is active and populated
+    if (env->archive && env->archive->enabled && env->archive->num_occupied > 0) {
+        env->rng = (env->rng * 1664525u) + 1013904223u;
+        float r = (float)(env->rng >> 8) / 16777216.0f;
+        if (r < env->archive->archive_reset_prob) {
+            stone = go_explore_sample_stepping_stone(env->archive, &env->rng);
+        }
+    }
+
+    if (stone != NULL) {
+        // Inherit state and lineage tape from stepping stone
+        memcpy(env->mat_a, stone->mat_a, d * d * sizeof(float));
+        memcpy(env->mat_b, stone->mat_b, d * d * sizeof(float));
+        // Trap 1 Fix: env->tick remains 0 (fresh exploration budget),
+        // while global lineage is inherited!
+        env->agent_tape_len = (int)stone->tape_len;
+        if (stone->tape_len > 0) {
+            memcpy(env->agent_tape, stone->tape, stone->tape_len * sizeof(uint8_t));
+        }
+        env->prev_loss = stone->loss;
+    } else {
+        // Reset to canonical problem S0
+        memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
+        memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+        env->agent_tape_len = 0;
+        env->prev_loss = compute_loss(
+            env->loss_mode,
+            env->mat_a,
+            env->mat_b,
+            env->problem->target_mask,
+            env->dim,
+            env->base_norm
+        );
+    }
 
     write_observation(env, env->prev_loss, 0.0f);
 }
@@ -391,8 +424,24 @@ static inline void c_step(Noyer* env) {
     // Hardened IEEE-754 range test: catches NaN, +Inf, -Inf, and values > 100.0f
     bool diverged = !(current_loss >= 0.0f && current_loss <= 100.0f);
     bool solved = (!diverged) && (current_loss < env->solve_threshold);
-    bool truncated = (!diverged) && (!solved) && (env->tick >= env->max_steps);
+    // Trap 5 Fix: Guard against tape capacity overflow
+    bool tape_overflow = (env->agent_tape_len >= MAX_TAPE_LEN);
+    bool truncated = (!diverged) && (!solved) && (env->tick >= env->max_steps || tape_overflow);
     bool terminated = (diverged || solved || truncated);
+
+    // Trap 3 Fix: Optimistic archive insertion (lock acquired only if state improves bin record)
+    if (!diverged && env->archive && env->archive->enabled && env->problem && env->problem->is_instance) {
+        go_explore_try_insert(
+            env->archive,
+            env->mat_a,
+            env->mat_b,
+            current_loss,
+            env->agent_tape,
+            (uint16_t)env->agent_tape_len,
+            env->dim,
+            (uint32_t)env->tick
+        );
+    }
 
     float loss_delta = diverged ? 0.0f : (env->prev_loss - current_loss);
 
@@ -628,6 +677,7 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->trunc_failure_cost = DEFAULT_TRUNC_FAILURE_COST;
     env->trunc_loss_cap = DEFAULT_TRUNC_LOSS_CAP;
     env->client = NULL;
+    env->archive = NULL;
     memset(&env->log, 0, sizeof(Log));
 
     if (!GLOBAL_PROBLEM_LOADED) {

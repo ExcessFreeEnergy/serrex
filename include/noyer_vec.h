@@ -13,6 +13,15 @@ typedef struct NoyerVec NoyerVec;
 // Creates a multi-environment vectorized instance running num_envs parallel C instances
 NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads);
 
+// Extended creator supporting Go-Explore stepping-stone archive configuration
+NoyerVec* noyer_vec_create_ex(
+    int num_envs,
+    const char* bin_path,
+    int num_threads,
+    bool enable_archive,
+    float archive_reset_prob
+);
+
 // Resets all environments
 void noyer_vec_reset(NoyerVec* vec);
 
@@ -35,6 +44,11 @@ int noyer_vec_get_dim(NoyerVec* vec);
 int noyer_vec_get_num_envs(NoyerVec* vec);
 float noyer_vec_get_min_loss(NoyerVec* vec);
 float noyer_vec_get_avg_loss(NoyerVec* vec);
+
+// Go-Explore archive accessors
+int noyer_vec_get_archive_cells(NoyerVec* vec);
+float noyer_vec_get_archive_min_loss(NoyerVec* vec);
+int noyer_vec_get_max_tape_len(NoyerVec* vec);
 
 #ifdef __cplusplus
 }

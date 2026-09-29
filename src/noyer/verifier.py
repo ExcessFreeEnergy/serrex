@@ -16,19 +16,26 @@ from rich.table import Table
 
 def simplify_word(tape: List[int], inv_table: List[int]) -> List[int]:
     """
-    Applies peephole inverse cancellation and NOOP elimination:
+    Applies recursive peephole inverse cancellation and NOOP elimination:
         G_i * G_{i^{-1}} -> identity (erased)
         G_0 (NOOP) -> identity (erased)
+    Runs iteratively until reaching a stable fixed point.
     """
-    stack: List[int] = []
-    for op in tape:
-        if op == 0:
-            continue  # Drop NOOP
-        if stack and inv_table[stack[-1]] == op:
-            stack.pop()  # Inverse pair cancels!
-        else:
-            stack.append(op)
-    return stack
+    current = [int(x) for x in tape if int(x) != 0]
+    changed = True
+    while changed:
+        stack: List[int] = []
+        for op in current:
+            if op == 0:
+                continue
+            if stack and inv_table[stack[-1]] == op:
+                stack.pop()
+            else:
+                stack.append(op)
+        if len(stack) == len(current):
+            changed = False
+        current = stack
+    return current
 
 
 def verify_certificate(

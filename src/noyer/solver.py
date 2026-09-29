@@ -1,8 +1,8 @@
 """
 Noyer High-Speed PPO Instance Solver:
-Trains a lightweight Actor-Critic neural network across thousands of vectorized C environments
+Trains a Deep Residual Actor-Critic neural network across thousands of vectorized C environments
 to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI dashboard,
-and immediately captures winning discrete generator words upon proof discovery.
+accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
 import os
@@ -19,7 +19,58 @@ from noyer.tui import PufferDashboard
 from noyer.verifier import verify_certificate, print_certificate_report, save_certificate_report
 
 
-class NoyerPolicy(nn.Module):
+class ResidualBlock(nn.Module):
+    """Pre-LayerNorm residual block with SiLU activations for deep algebraic representations."""
+
+    def __init__(self, hidden_dim: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.LayerNorm(hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.net(x)
+
+
+class NoyerResNetPolicy(nn.Module):
+    """Deep Residual Actor-Critic network for deep Lie group untangling."""
+
+    def __init__(self, obs_dim: int, num_actions: int = 15, hidden_dim: int = 128, depth: int = 8):
+        super().__init__()
+        self.input_proj = nn.Sequential(
+            nn.Linear(obs_dim, hidden_dim),
+            nn.SiLU(),
+        )
+        self.blocks = nn.ModuleList([ResidualBlock(hidden_dim) for _ in range(depth)])
+        self.final_norm = nn.LayerNorm(hidden_dim)
+        self.actor = nn.Linear(hidden_dim, num_actions)
+        self.critic = nn.Linear(hidden_dim, 1)
+
+    def _forward_trunk(self, obs: torch.Tensor) -> torch.Tensor:
+        h = self.input_proj(obs)
+        for block in self.blocks:
+            h = block(h)
+        return self.final_norm(h)
+
+    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+        features = self._forward_trunk(obs)
+        logits = self.actor(features)
+        dist = torch.distributions.Categorical(logits=logits)
+        if action is None:
+            action = dist.sample()
+        return action, dist.log_prob(action), dist.entropy(), self.critic(features).squeeze(-1)
+
+    def get_value(self, obs: torch.Tensor) -> torch.Tensor:
+        features = self._forward_trunk(obs)
+        return self.critic(features).squeeze(-1)
+
+
+class NoyerMLPPolicy(nn.Module):
     """Lightweight Actor-Critic MLP policy for discrete Lie generator selection."""
 
     def __init__(self, obs_dim: int, num_actions: int = 15, hidden_dim: int = 128):
@@ -50,6 +101,10 @@ class NoyerPolicy(nn.Module):
         return self.critic(obs).squeeze(-1)
 
 
+# Backward-compatible alias
+NoyerPolicy = NoyerResNetPolicy
+
+
 def solve_instance(
     bin_path: str,
     spec_data: Dict[str, Any],
@@ -58,6 +113,11 @@ def solve_instance(
     horizon: int = 32,
     num_threads: int = 16,
     lr: float = 3e-4,
+    arch: str = "resnet",
+    depth: int = 8,
+    hidden_dim: int = 128,
+    enable_archive: bool = True,
+    archive_reset_prob: float = 0.80,
     device_str: Optional[str] = None,
     quiet: bool = False,
     certificate_out: Optional[str] = None
@@ -73,6 +133,11 @@ def solve_instance(
         horizon: Rollout length per environment.
         num_threads: OpenMP CPU threads.
         lr: Learning rate.
+        arch: "resnet" or "mlp".
+        depth: Number of residual blocks for ResNet.
+        hidden_dim: Width of hidden layers.
+        enable_archive: If True, uses Go-Explore stepping-stone archive.
+        archive_reset_prob: Fraction of resets starting from stepping stones.
         device_str: "cuda", "cpu", or None (auto-detect).
         quiet: If True, disables TUI.
         certificate_out: Path to save certificate JSON.
@@ -85,12 +150,27 @@ def solve_instance(
     else:
         device = torch.device(device_str)
 
-    # Initialize high-speed C vector environment
-    vec = NoyerVecEnv(num_envs=num_envs, bin_path=bin_path, num_threads=num_threads)
+    # Initialize high-speed C vector environment with Go-Explore archive
+    vec = NoyerVecEnv(
+        num_envs=num_envs,
+        bin_path=bin_path,
+        num_threads=num_threads,
+        enable_archive=enable_archive,
+        archive_reset_prob=archive_reset_prob
+    )
     obs_dim = vec.obs_size
     num_actions = 15
 
-    policy = NoyerPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=128).to(device)
+    if arch.lower() == "mlp":
+        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(device)
+    else:
+        policy = NoyerResNetPolicy(
+            obs_dim=obs_dim,
+            num_actions=num_actions,
+            hidden_dim=hidden_dim,
+            depth=depth
+        ).to(device)
+
     optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
 
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
@@ -126,6 +206,8 @@ def solve_instance(
         "epoch": 0,
         "env/current_loss": vec.avg_loss,
         "env/min_loss": vec.min_loss,
+        "env/archive_cells": vec.archive_cells,
+        "env/archive_min": vec.archive_min_loss,
         "env/wins": 0,
         "env/episode_return": 0.0,
         "loss/policy": 0.0,
@@ -262,6 +344,8 @@ def solve_instance(
                 "epoch": epoch,
                 "env/current_loss": vec.avg_loss,
                 "env/min_loss": best_loss,
+                "env/archive_cells": vec.archive_cells,
+                "env/archive_min": vec.archive_min_loss,
                 "env/wins": 1 if solved else 0,
                 "env/episode_return": rew_buf.sum(dim=0).mean().item(),
                 "loss/policy": p_loss_epoch / num_updates,

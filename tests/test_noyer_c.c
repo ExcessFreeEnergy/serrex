@@ -364,8 +364,8 @@ static void test_problem_descriptor_shared_memory(void) {
     assert(sizeof(ProblemDescriptor) == 18496);
     assert(sizeof(ProblemDescriptor) % 64 == 0);
     printf("  -> sizeof(ProblemDescriptor) = %zu bytes (64-byte aligned)\n", sizeof(ProblemDescriptor));
-    printf("  -> sizeof(Env) = %zu bytes (down from ~20,960 bytes, saving ~75 MB L3 cache across 4,096 envs)\n", sizeof(Env));
-    assert(sizeof(Env) < 3000); // Strict check that large generator arrays were evicted from Env
+    printf("  -> sizeof(Env) = %zu bytes (down from ~20,960 bytes, saving ~70 MB L3 cache across 4,096 envs)\n", sizeof(Env));
+    assert(sizeof(Env) < 3500); // Strict check that large generator arrays (~15 KB) were evicted from Env
 
     // 2. Test loading compiled binary descriptor
     bool ok = load_problem_descriptor("build/problems/jacobson_dim8.bin");
@@ -420,6 +420,136 @@ static void test_problem_descriptor_shared_memory(void) {
     printf("  -> PASS: ProblemDescriptor successfully loaded into shared memory with zero per-env duplication.\n");
 }
 
+// Test 11: Go-Explore Archive Binning, Clamping, and Optimistic Thread-Safe Insertion
+static void test_go_explore_archive(void) {
+    printf("[TEST 11] Testing Go-Explore Archive Binning, Clamping, and Thread-Safety...\n");
+
+    float L0 = 2.0f;
+    // 1. Bin clamping tests (Trap 2)
+    assert(go_explore_loss_to_bin(3.0f, L0) == 0); // Loss > L0 clamped to 0
+    assert(go_explore_loss_to_bin(2.0f, L0) == 0); // Loss == L0 mapped to 0
+    assert(go_explore_loss_to_bin(0.0f, L0) == NUM_ARCHIVE_BINS - 1); // Exact zero clamped to max bin
+    assert(go_explore_loss_to_bin(1e-8f, L0) == NUM_ARCHIVE_BINS - 1); // Subnormal clamped to max bin
+
+    int prev_bin = 0;
+    for (float l = 1.9f; l > 1e-5f; l *= 0.5f) {
+        int b = go_explore_loss_to_bin(l, L0);
+        assert(b >= prev_bin); // Strictly non-decreasing
+        assert(b >= 0 && b < NUM_ARCHIVE_BINS);
+        prev_bin = b;
+    }
+
+    // 2. Archive initialization and insertion
+    GoExploreArchive archive;
+    go_explore_archive_init(&archive, L0, 0.85f, true);
+    assert(archive.num_occupied == 0);
+    assert(archive.min_loss_discovered == L0);
+
+    float mat_dummy[MAX_COEFFS] = {0};
+    mat_dummy[0] = 1.0f;
+    uint8_t tape_dummy[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+
+    // Optimistic insertion (Trap 3): 0.98f maps to bin 3 (since 0.98/2.0 = 0.49 -> -10*log10(0.49) = 3.1)
+    int bin_target = go_explore_loss_to_bin(0.98f, L0);
+    bool ins1 = go_explore_try_insert(&archive, mat_dummy, NULL, 0.98f, tape_dummy, 5, 8, 100);
+    assert(ins1);
+    assert(archive.num_occupied == 1);
+    assert(archive.occupied_indices[0] == bin_target);
+    assert(archive.min_loss_discovered == 0.98f);
+
+    // Worse loss (1.00f) in the same bin (bin 3) should be rejected without insertion
+    assert(go_explore_loss_to_bin(1.00f, L0) == bin_target);
+    bool ins_worse = go_explore_try_insert(&archive, mat_dummy, NULL, 1.00f, tape_dummy, 6, 8, 101);
+    assert(!ins_worse);
+    assert(archive.num_occupied == 1);
+
+    // Better loss (0.95f) in the same bin (bin 3) should replace the occupant
+    assert(go_explore_loss_to_bin(0.95f, L0) == bin_target);
+    bool ins_better = go_explore_try_insert(&archive, mat_dummy, NULL, 0.95f, tape_dummy, 4, 8, 102);
+    assert(ins_better);
+    assert(archive.num_occupied == 1);
+    assert(archive.cells[bin_target].loss == 0.95f);
+    assert(archive.cells[bin_target].tape_len == 4);
+
+    // Concurrent multi-threaded insertion across OpenMP threads
+    #pragma omp parallel for
+    for (int t = 0; t < 32; t++) {
+        float loss = 0.5f - (float)t * 0.01f;
+        uint8_t t_tape[4] = {(uint8_t)t, 1, 2, 3};
+        go_explore_try_insert(&archive, mat_dummy, NULL, loss, t_tape, 4, 8, (uint32_t)t);
+    }
+    assert(archive.num_occupied > 1);
+
+    // 3. Dense active-index roulette-wheel sampling (Trap 4)
+    unsigned int rng = 42;
+    for (int s = 0; s < 100; s++) {
+        const ArchiveCell* stone = go_explore_sample_stepping_stone(&archive, &rng);
+        assert(stone != NULL);
+        assert(stone->occupied);
+        assert(stone->loss > 0.0f);
+    }
+
+    go_explore_archive_destroy(&archive);
+    printf("  -> PASS: Go-Explore Archive binning, clamping, and concurrent insertion verified.\n");
+}
+
+// Test 12: Stepping Stone Lineage Inheritance and Decoupled Budget
+static void test_stepping_stone_lineage(void) {
+    printf("[TEST 12] Testing Stepping Stone Lineage Inheritance and Decoupled Budget...\n");
+
+    bool ok = load_problem_descriptor("build/problems/putnam_1986_b6.bin");
+    assert(ok);
+
+    GoExploreArchive archive;
+    go_explore_archive_init(&archive, 1.50f, 1.0f, true); // Force 100% reset from archive
+
+    // Manually insert milestone stone with lineage tape of 10 actions
+    uint8_t parent_tape[10] = {1, 3, 5, 7, 9, 2, 4, 6, 8, 10};
+    float stone_mat[MAX_COEFFS];
+    memcpy(stone_mat, GLOBAL_PROBLEM.state_a, 64 * sizeof(float));
+    stone_mat[0] += 0.1f; // perturbed matrix
+
+    bool ins = go_explore_try_insert(&archive, stone_mat, NULL, 0.50f, parent_tape, 10, 8, 50);
+    assert(ins);
+    assert(archive.num_occupied == 1);
+
+    // Setup an environment linked to this archive
+    Noyer env;
+    init_noyer_env(&env, 1, 8, 64, 0.0f, 0.01f, 0.05f);
+    env.archive = &archive;
+    env.observations = (float*)aligned_alloc(32, OBS_SIZE * sizeof(float));
+    env.actions = (float*)calloc(1, sizeof(float));
+    env.rewards = (float*)calloc(1, sizeof(float));
+    env.terminals = (float*)calloc(1, sizeof(float));
+
+    // Reset environment (should sample from archive with 100% prob)
+    c_reset(&env);
+
+    // Trap 1 Validation: Fresh local budget (tick == 0) and global lineage inherited (agent_tape_len == 10)
+    assert(env.tick == 0);
+    assert(env.agent_tape_len == 10);
+    for (int i = 0; i < 10; i++) {
+        assert(env.agent_tape[i] == parent_tape[i]);
+    }
+
+    // Step environment with action 12
+    env.actions[0] = 12.0f;
+    c_step(&env);
+
+    // Lineage must append to 11 actions without resetting parent lineage
+    assert(env.tick == 1);
+    assert(env.agent_tape_len == 11);
+    assert(env.agent_tape[10] == 12);
+
+    free(env.observations);
+    free(env.actions);
+    free(env.rewards);
+    free(env.terminals);
+    go_explore_archive_destroy(&archive);
+
+    printf("  -> PASS: Lineage preservation and decoupled budget verified down to byte level.\n");
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -435,6 +565,8 @@ int main(void) {
     test_hardened_divergence_guard();
     test_shallow_replay_mixture();
     test_problem_descriptor_shared_memory();
+    test_go_explore_archive();
+    test_stepping_stone_lineage();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");
