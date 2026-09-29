@@ -9,7 +9,7 @@ import ctypes
 import os
 import sys
 from pathlib import Path
-from typing import Optional, Tuple, List
+from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 import torch
 
@@ -133,6 +133,15 @@ class NoyerVecEnv:
         self._lib.noyer_vec_get_max_tape_len.argtypes = [c_void_p]
         self._lib.noyer_vec_get_max_tape_len.restype = c_int
 
+        self._lib.noyer_vec_check_local_attractor.argtypes = [
+            c_void_p, c_float_p, c_float_p, ctypes.POINTER(c_float), ctypes.POINTER(c_float),
+            c_uint8_p, c_int_p, c_int_p
+        ]
+        self._lib.noyer_vec_check_local_attractor.restype = c_int
+
+        self._lib.noyer_vec_penalize_attractor.argtypes = [c_void_p, c_int, c_int]
+        self._lib.noyer_vec_penalize_attractor.restype = None
+
     def _bind_buffers(self):
         """Creates zero-copy NumPy arrays mapped to the C buffers."""
         obs_ptr = self._lib.noyer_vec_get_obs(self._vec)
@@ -207,6 +216,56 @@ class NoyerVecEnv:
             return []
         tape = self.np_win_tapes[idx, :length].tolist()
         return [int(a) for a in tape]
+
+    def check_local_attractor(self) -> Optional[Dict[str, Any]]:
+        """
+        Sweeps 1-hop (15) and 2-hop (225) discrete neighbors around the best Go-Explore milestone
+        to verify if it is an unshakeable discrete local attractor.
+        """
+        coeffs = self.dim * self.dim
+        mat_a_buf = (ctypes.c_float * coeffs)()
+        mat_b_buf = (ctypes.c_float * coeffs)()
+        loss_val = ctypes.c_float()
+        min_neighbor_loss = ctypes.c_float()
+        tape_buf = (ctypes.c_uint8 * self.max_tape_len)()
+        tape_len = ctypes.c_int()
+        bin_idx = ctypes.c_int()
+
+        ret = self._lib.noyer_vec_check_local_attractor(
+            self._vec,
+            mat_a_buf,
+            mat_b_buf,
+            ctypes.byref(loss_val),
+            ctypes.byref(min_neighbor_loss),
+            tape_buf,
+            ctypes.byref(tape_len),
+            ctypes.byref(bin_idx)
+        )
+
+        if ret == 0:
+            return None
+
+        mat_a = np.array(mat_a_buf, dtype=np.float32).reshape(self.dim, self.dim)
+        mat_b = np.array(mat_b_buf, dtype=np.float32).reshape(self.dim, self.dim)
+        t_len = tape_len.value
+        tape = list(tape_buf[:t_len]) if t_len > 0 else []
+
+        return {
+            "is_attractor": True,
+            "attractor_loss": float(loss_val.value),
+            "min_neighbor_loss": float(min_neighbor_loss.value),
+            "mat_a": mat_a,
+            "mat_b": mat_b,
+            "tape": [int(x) for x in tape],
+            "tape_len": t_len,
+            "bin_idx": int(bin_idx.value),
+            "num_1hop_checked": 15,
+            "num_2hop_checked": 225
+        }
+
+    def penalize_attractor(self, bin_idx: int, penalty: int = 500):
+        """Penalizes a stagnant attractor cell to force Go-Explore backtracking in roulette selection."""
+        self._lib.noyer_vec_penalize_attractor(self._vec, ctypes.c_int(bin_idx), ctypes.c_int(penalty))
 
     def close(self):
         """Frees all C buffers."""

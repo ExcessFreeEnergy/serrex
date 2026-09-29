@@ -178,7 +178,15 @@ class PufferDashboard:
 
         right.add_row(f"{b2}episode_return", f"{b2}{ep_ret:.2f}")
         right.add_row(f"{b2}solve_certificates", f"[bold cyan]{wins}[/bold cyan]")
-        right.add_row(f"{b2}status", f"[bold {'green' if wins > 0 else 'yellow'}]{'SOLVED' if wins > 0 else 'SEARCHING'}[/]")
+        status_override = stats.get("status_override", None)
+        if status_override:
+            status_color = "red" if "REFUTED" in status_override else "magenta"
+            status_str = f"[bold {status_color}]{status_override}[/]"
+        elif wins > 0:
+            status_str = "[bold green]SOLVED[/bold green]"
+        else:
+            status_str = "[bold yellow]SEARCHING[/bold yellow]"
+        right.add_row(f"{b2}status", status_str)
 
         # Render cleanly to terminal
         with self.console.capture() as capture:

@@ -1500,5 +1500,38 @@
         1.0
       ]
     ]
-  ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Spectral Theory / Representation Theory of Finite Groups",
+    "theorem_statement": "The regular representation of the cyclic group C_4 can be simultaneously diagonalized by a real similarity transformation in SL(8, R).",
+    "basis": [
+      {"index": 0, "symbol": "e_0", "meaning": "C_4 regular representation basis vector 0"},
+      {"index": 1, "symbol": "e_1", "meaning": "C_4 regular representation basis vector 1"},
+      {"index": 2, "symbol": "e_2", "meaning": "C_4 regular representation basis vector 2"},
+      {"index": 3, "symbol": "e_3", "meaning": "C_4 regular representation basis vector 3"},
+      {"index": 4, "symbol": "pad_4", "meaning": "Identity padding coordinate 4"},
+      {"index": 5, "symbol": "pad_5", "meaning": "Identity padding coordinate 5"},
+      {"index": 6, "symbol": "pad_6", "meaning": "Identity padding coordinate 6"},
+      {"index": 7, "symbol": "pad_7", "meaning": "Identity padding coordinate 7"}
+    ],
+    "generator_meanings": {
+      "G_0": "Identity operator (NOOP)",
+      "G_1": "Elementary transvection T_{0,1}(+1)",
+      "G_2": "Elementary transvection T_{1,0}(+1)",
+      "G_3": "Elementary transvection T_{0,1}(-1)",
+      "G_4": "Elementary transvection T_{1,0}(-1)",
+      "G_5": "Signed coordinate swap (0, 1)",
+      "G_6": "Inverse signed coordinate swap (0, 1)",
+      "G_7": "Signed coordinate swap (0, 4)",
+      "G_8": "Inverse signed coordinate swap (0, 4)",
+      "G_9": "Signed braid cycle operator",
+      "G_10": "Inverse signed braid cycle operator",
+      "G_11": "Elementary transvection T_{1,2}(+1)",
+      "G_12": "Elementary transvection T_{1,2}(-1)",
+      "G_13": "Cartan scaling exp(alpha) on coordinate 0",
+      "G_14": "Inverse Cartan scaling exp(-alpha) on coordinate 0"
+    },
+    "loss_semantics": "Off-diagonal Frobenius energy measures deviation from diagonal form. Loss = 0 certifies simultaneous real diagonalizability.",
+    "target_invariant_meaning": "Diagonalizability over R requires all eigenvalues to be real. Existence of complex conjugate eigenvalues +-i forms an absolute similarity obstruction that prevents loss from reaching zero."
+  }
 }

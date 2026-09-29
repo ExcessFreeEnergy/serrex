@@ -56,6 +56,8 @@ def solve_command(args):
         hidden_dim=args.hidden_dim,
         enable_archive=not args.no_archive,
         archive_reset_prob=args.archive_reset_prob,
+        stagnation_patience=args.stagnation_patience,
+        enable_counterexample=not args.no_counterexample,
         device_str=args.device,
         quiet=args.quiet,
         certificate_out=cert_out
@@ -64,11 +66,14 @@ def solve_command(args):
     console.print(f"[3/3] Mathematical verification complete.")
     console.print(f"      Certificate saved to: [bold cyan]{cert_out}[/bold cyan]")
 
-    if report["solved"]:
+    if report.get("solved"):
         console.print("[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]")
         sys.exit(0)
+    elif report.get("refuted"):
+        console.print("[bold green]Success: Counterexample & Invariant Obstruction Mathematically Certified![/bold green]")
+        sys.exit(0)
     else:
-        console.print("[bold yellow]Completed: Step budget exhausted before finding certificate.[/bold yellow]")
+        console.print("[bold yellow]Completed: Step budget exhausted before finding certificate or obstruction.[/bold yellow]")
         sys.exit(1)
 
 
@@ -101,6 +106,8 @@ def main():
     solve_parser.add_argument("--hidden-dim", type=int, default=128, help="Hidden dimension (default 128)")
     solve_parser.add_argument("--no-archive", action="store_true", help="Disable Go-Explore stepping-stone archive")
     solve_parser.add_argument("--archive-reset-prob", type=float, default=0.80, help="Stepping-stone reset probability (default 0.80)")
+    solve_parser.add_argument("--stagnation-patience", type=int, default=8, help="Number of dual stagnation epochs before checking attractor (default 8)")
+    solve_parser.add_argument("--no-counterexample", action="store_true", help="Disable automatic counterexample certification mode")
     solve_parser.add_argument("--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)")
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
     solve_parser.add_argument("--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts")

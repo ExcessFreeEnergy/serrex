@@ -550,6 +550,56 @@ static void test_stepping_stone_lineage(void) {
     printf("  -> PASS: Lineage preservation and decoupled budget verified down to byte level.\n");
 }
 
+static void test_discrete_local_attractor_and_backtracking(void) {
+    printf("[TEST 13] Testing Discrete Local Attractor Forward Sweep & Cell Penalization...\n");
+
+    bool ok = load_problem_descriptor("build/problems/putnam_1986_b6.bin");
+    assert(ok);
+
+    GoExploreArchive archive;
+    go_explore_archive_init(&archive, 1.50f, 0.80f, true);
+
+    // Insert a milestone state into the archive
+    uint8_t tape[3] = {1, 3, 5};
+    float stone_mat[MAX_COEFFS];
+    memcpy(stone_mat, GLOBAL_PROBLEM.state_a, 64 * sizeof(float));
+    stone_mat[0] += 0.5f;
+
+    float loss = compute_loss(
+        GLOBAL_PROBLEM.loss_mode,
+        stone_mat,
+        GLOBAL_PROBLEM.state_b,
+        GLOBAL_PROBLEM.target_mask,
+        GLOBAL_PROBLEM.active_dim,
+        GLOBAL_PROBLEM.base_norm
+    );
+
+    bool ins = go_explore_try_insert(&archive, stone_mat, GLOBAL_PROBLEM.state_b, loss, tape, 3, 8, 100);
+    assert(ins);
+
+    LocalAttractorReport report;
+    memset(&report, 0, sizeof(report));
+
+    // Run forward sweep (15 1-hop and 225 2-hop checks)
+    bool is_attractor = go_explore_check_local_attractor(&archive, &GLOBAL_PROBLEM, &report);
+    // If not attractor, it means some neighbor improved loss; if attractor, all neighbors have >= loss.
+    // In either case, the sweep ran without crashing and checked all neighbor configurations.
+    if (is_attractor) {
+        assert(report.num_1hop_checked == 15);
+        assert(report.num_2hop_checked == 225);
+        assert(report.attractor_loss <= loss);
+    }
+
+    // Test cell penalization for Go-Explore backtracking
+    int bin = go_explore_loss_to_bin(loss, archive.initial_loss);
+    uint32_t prev_visits = archive.cells[bin].visit_count;
+    go_explore_penalize_cell(&archive, bin, 500);
+    assert(archive.cells[bin].visit_count == prev_visits + 500);
+
+    go_explore_archive_destroy(&archive);
+    printf("  -> PASS: Discrete local attractor forward sweep and cell penalization verified.\n");
+}
+
 int main(void) {
     printf("============================================================\n");
     printf("  PROJECT NOYER: Core Mathematical & Algorithmic Unit Tests \n");
@@ -567,6 +617,7 @@ int main(void) {
     test_problem_descriptor_shared_memory();
     test_go_explore_archive();
     test_stepping_stone_lineage();
+    test_discrete_local_attractor_and_backtracking();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");

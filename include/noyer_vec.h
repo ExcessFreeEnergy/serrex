@@ -50,6 +50,20 @@ int noyer_vec_get_archive_cells(NoyerVec* vec);
 float noyer_vec_get_archive_min_loss(NoyerVec* vec);
 int noyer_vec_get_max_tape_len(NoyerVec* vec);
 
+// Discrete local attractor check and cell penalization
+int noyer_vec_check_local_attractor(
+    NoyerVec* vec,
+    float* out_mat_a,
+    float* out_mat_b,
+    float* out_loss,
+    float* out_min_neighbor_loss,
+    uint8_t* out_tape,
+    int* out_tape_len,
+    int* out_bin_idx
+);
+
+void noyer_vec_penalize_attractor(NoyerVec* vec, int bin_idx, int penalty);
+
 #ifdef __cplusplus
 }
 #endif

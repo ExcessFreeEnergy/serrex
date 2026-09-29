@@ -16,7 +16,12 @@ import torch.optim as optim
 
 from noyer.env_bridge import NoyerVecEnv
 from noyer.tui import PufferDashboard
-from noyer.verifier import verify_certificate, print_certificate_report, save_certificate_report
+from noyer.verifier import (
+    verify_certificate,
+    verify_counterexample_obstruction,
+    print_certificate_report,
+    save_certificate_report
+)
 
 
 class ResidualBlock(nn.Module):
@@ -118,6 +123,8 @@ def solve_instance(
     hidden_dim: int = 128,
     enable_archive: bool = True,
     archive_reset_prob: float = 0.80,
+    stagnation_patience: int = 8,
+    enable_counterexample: bool = True,
     device_str: Optional[str] = None,
     quiet: bool = False,
     certificate_out: Optional[str] = None
@@ -199,6 +206,12 @@ def solve_instance(
     best_loss = vec.min_loss
     winning_tape = None
     solved = False
+    refuted = False
+    refutation_report = None
+    last_min_loss = vec.archive_min_loss
+    last_cells = vec.archive_cells
+    stagnation_epochs = 0
+    min_stagnation_steps = 100_000
 
     tui_stats: Dict[str, Any] = {
         "steps": 0,
@@ -365,11 +378,62 @@ def solve_instance(
             if dashboard is not None:
                 dashboard.render(tui_stats)
 
+            # Dual Stagnation Detection: Loss AND Breadth
+            cur_archive_min = vec.archive_min_loss
+            cur_cells = vec.archive_cells
+
+            if cur_archive_min < last_min_loss - 1e-5:
+                last_min_loss = cur_archive_min
+                last_cells = cur_cells
+                stagnation_epochs = 0
+                tui_stats["status_override"] = None
+            elif cur_cells > last_cells:
+                # Horizontal breadth exploration is active! Search is alive!
+                last_cells = cur_cells
+                stagnation_epochs = 0
+                tui_stats["status_override"] = None
+            else:
+                stagnation_epochs += 1
+
+            # Check if dual stagnation threshold reached
+            if (
+                enable_counterexample
+                and stagnation_epochs >= stagnation_patience
+                and global_step >= min_stagnation_steps
+                and cur_archive_min > 1e-4
+            ):
+                attractor = vec.check_local_attractor()
+                if attractor and attractor.get("is_attractor"):
+                    obstruction_report = verify_counterexample_obstruction(spec_data, attractor)
+                    if obstruction_report.get("refuted"):
+                        # Analytical continuous invariant obstruction mathematically certified!
+                        refuted = True
+                        refutation_report = obstruction_report
+                        tui_stats["status_override"] = "REFUTED (OBSTRUCTION)"
+                        if dashboard is not None:
+                            dashboard.render(tui_stats, force=True)
+                        break
+                    else:
+                        # Problem is theoretically solvable! Trigger Go-Explore backtracking
+                        # by penalizing the stagnant attractor to force exploration of alternate branches.
+                        vec.penalize_attractor(attractor["bin_idx"], 500)
+                        stagnation_epochs = 0
+                        tui_stats["status_override"] = "BACKTRACKING"
+                        if dashboard is not None:
+                            dashboard.render(tui_stats, force=True)
+
     finally:
         vec.close()
 
     if dashboard is not None:
         dashboard.render(tui_stats, force=True)
+
+    if refuted and refutation_report is not None:
+        if not quiet:
+            print_certificate_report(refutation_report)
+        if certificate_out:
+            save_certificate_report(refutation_report, certificate_out)
+        return refutation_report
 
     # Replay verification in double precision (np.float64)
     if winning_tape is None:

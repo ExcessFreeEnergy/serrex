@@ -216,3 +216,43 @@ int noyer_vec_get_max_tape_len(NoyerVec* vec) {
     (void)vec;
     return MAX_TAPE_LEN;
 }
+
+int noyer_vec_check_local_attractor(
+    NoyerVec* vec,
+    float* out_mat_a,
+    float* out_mat_b,
+    float* out_loss,
+    float* out_min_neighbor_loss,
+    uint8_t* out_tape,
+    int* out_tape_len,
+    int* out_bin_idx
+) {
+    if (!vec || !GLOBAL_PROBLEM_LOADED) return 0;
+
+    LocalAttractorReport report;
+    memset(&report, 0, sizeof(report));
+
+    bool is_attractor = go_explore_check_local_attractor(&vec->archive, &GLOBAL_PROBLEM, &report);
+    if (!is_attractor) return 0;
+
+    int dim = GLOBAL_PROBLEM.active_dim;
+    int coeffs = dim * dim;
+
+    if (out_mat_a) memcpy(out_mat_a, report.mat_a, coeffs * sizeof(float));
+    if (out_mat_b) memcpy(out_mat_b, report.mat_b, coeffs * sizeof(float));
+    if (out_loss) *out_loss = report.attractor_loss;
+    if (out_min_neighbor_loss) *out_min_neighbor_loss = report.min_neighbor_loss;
+    if (out_tape && report.tape_len > 0) {
+        memcpy(out_tape, report.tape, report.tape_len * sizeof(uint8_t));
+    }
+    if (out_tape_len) *out_tape_len = (int)report.tape_len;
+    if (out_bin_idx) *out_bin_idx = report.bin_idx;
+
+    return 1;
+}
+
+void noyer_vec_penalize_attractor(NoyerVec* vec, int bin_idx, int penalty) {
+    if (!vec || penalty <= 0) return;
+    go_explore_penalize_cell(&vec->archive, bin_idx, (uint32_t)penalty);
+}
+
