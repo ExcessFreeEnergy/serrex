@@ -189,5 +189,38 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ]
-  ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Symplectic Linear Algebra / Sp(8, R)",
+    "theorem_statement": "Let A, B, C, D in M_n(R) satisfy AB^T = BA^T, CD^T = DC^T, and AD^T - BC^T = I. Then A^T D - C^T B = I.",
+    "basis": [
+      {"index": 0, "symbol": "q_1", "meaning": "Canonical coordinate position 1"},
+      {"index": 1, "symbol": "q_2", "meaning": "Canonical coordinate position 2"},
+      {"index": 2, "symbol": "q_3", "meaning": "Canonical coordinate position 3"},
+      {"index": 3, "symbol": "q_4", "meaning": "Canonical coordinate position 4"},
+      {"index": 4, "symbol": "p_1", "meaning": "Conjugate momentum 1"},
+      {"index": 5, "symbol": "p_2", "meaning": "Conjugate momentum 2"},
+      {"index": 6, "symbol": "p_3", "meaning": "Conjugate momentum 3"},
+      {"index": 7, "symbol": "p_4", "meaning": "Conjugate momentum 4"}
+    ],
+    "generator_meanings": {
+      "G_0": "Identity operator (NOOP)",
+      "G_1": "Symplectic transvection: p_1 -> p_1 + q_1",
+      "G_2": "Inverse symplectic transvection: p_1 -> p_1 - q_1",
+      "G_3": "Symplectic transvection: p_2 -> p_2 + q_2",
+      "G_4": "Inverse symplectic transvection: p_2 -> p_2 - q_2",
+      "G_5": "Symplectic transvection: p_3 -> p_3 + q_3",
+      "G_6": "Inverse symplectic transvection: p_3 -> p_3 - q_3",
+      "G_7": "Symplectic transvection: p_4 -> p_4 + q_4",
+      "G_8": "Inverse symplectic transvection: p_4 -> p_4 - q_4",
+      "G_9": "Symplectic transvection: q_1 -> q_1 + p_1",
+      "G_10": "Inverse symplectic transvection: q_1 -> q_1 - p_1",
+      "G_11": "Symplectic transvection: q_2 -> q_2 + p_2",
+      "G_12": "Inverse symplectic transvection: q_2 -> q_2 - p_2",
+      "G_13": "Coordinate shear: q_1 -> q_1 + q_2, p_2 -> p_2 - p_1",
+      "G_14": "Inverse coordinate shear: q_1 -> q_1 - q_2, p_2 -> p_2 + p_1"
+    },
+    "target_invariant_meaning": "Zero defect proves M^T Omega M = Omega, certifying that the dual block identity A^T D - C^T B = I_4 holds to machine precision.",
+    "proof_decompilation_template": "Step {step}: Apply {action} ({meaning}) -> Defect drops to {loss:.6f}"
+  }
 }

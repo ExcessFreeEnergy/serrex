@@ -540,4 +540,5 @@ def compile_problem_spec(
         "generators": [g.tolist() for g in gens],
         "num_opcodes": NUM_OPCODES,
         "size_bytes": len(bin_bytes),
+        "semantic_dictionary": spec_data.get("semantic_dictionary", {}),
     }

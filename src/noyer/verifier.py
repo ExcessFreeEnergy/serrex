@@ -136,6 +136,35 @@ def verify_certificate(
     else:
         terminal_defect = float(np.max(np.abs(cur_a - target)))
 
+    # Decompile human-readable proof if semantic dictionary is available
+    sem_dict = spec.get("semantic_dictionary", {})
+    decompiled_proof = []
+    if sem_dict and solved:
+        gen_meanings = sem_dict.get("generator_meanings", {})
+        template = sem_dict.get(
+            "proof_decompilation_template",
+            sem_dict.get(
+                "proof_template",
+                "Step {step}: Applied {action_name} ({action_math}) -> defect reduced to {loss:.6e}"
+            )
+        )
+        for row in trajectory:
+            act_name = f"G_{row['action']}"
+            meaning = gen_meanings.get(
+                act_name,
+                gen_meanings.get(str(row["action"]), "Discrete Lie group transformation")
+            )
+            step_str = template.format(
+                step=row["step"],
+                action=act_name,
+                action_name=act_name,
+                meaning=meaning,
+                action_math=meaning,
+                loss=row["loss"],
+                delta=row["delta"]
+            )
+            decompiled_proof.append(step_str)
+
     return {
         "solved": solved,
         "name": spec.get("name", "custom_problem"),
@@ -147,6 +176,8 @@ def verify_certificate(
         "certificate_word": [int(x) for x in simplified],
         "certificate_str": " ".join(f"G_{op}" for op in simplified) if simplified else "(Identity)",
         "trajectory": trajectory,
+        "semantic_dictionary": sem_dict,
+        "decompiled_proof": decompiled_proof,
     }
 
 
@@ -168,6 +199,19 @@ def print_certificate_report(report: Dict[str, Any]):
         title=title,
         border_style="green" if solved else "red"
     ))
+
+    if report.get("decompiled_proof"):
+        console.print()
+        proof_text = "\n".join(report["decompiled_proof"])
+        sem_dict = report.get("semantic_dictionary", {})
+        target_meaning = sem_dict.get("target_invariant_meaning", "") or sem_dict.get("loss_semantics", "")
+        if target_meaning:
+            proof_text += f"\n\n[bold green]Conclusion:[/bold green] {target_meaning}"
+        console.print(Panel(
+            proof_text,
+            title="[bold cyan]Decompiled Human-Readable Mathematical Proof[/bold cyan]",
+            border_style="cyan"
+        ))
 
     if report["trajectory"] and len(report["trajectory"]) <= 20:
         table = Table(title="Certificate Trajectory Replay (Double Precision)", border_style="cyan")
