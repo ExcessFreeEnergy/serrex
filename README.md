@@ -37,37 +37,34 @@ Noyer bridges the sparse reward problem in chaotic algebraic spaces without viol
 ```
 noyer/
 ├── include/                 # Core modular C headers
-│   ├── noyer.h             # 64-byte aligned ABI and problem descriptor
+│   ├── noyer_core.h        # 64-byte aligned ABI and problem descriptor
+│   ├── noyer.h             # PufferLib C environment engine (c_*, puf_*)
+│   ├── noyer_archive.h     # Go-Explore stepping-stone archive & attractor sweep
+│   ├── noyer_vec.h         # OpenMP vectorized C simulation interface
 │   ├── opcodes.h           # Certified 15-action ISAs and inverse tables
-│   ├── invariants.h        # Frobenius, lower-triangular, and symplectic defect metrics
+│   ├── invariants.h        # Lie defect, Frobenius, and invariant metrics
 │   ├── homotopy.h          # Double-precision scramble accumulation and ADR
 │   ├── engine.h            # AVX2 matmul and group action dispatch
 │   ├── rewriter.h          # Online peephole rewrite tape manager
-│   ├── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
-│   └── ini.h               # High-performance INI configuration parser
-├── src/                    # High-performance C kernels
+│   └── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
+├── src/                    # High-performance C kernels & Python solver package
 │   ├── engine.c            # AVX2/FMA 8x8 unrolled matmul and generic kernels
-│   └── rewriter.c          # Stack-based peephole rewriter
-├── ocean/noyer/            # PufferLib 5.0 Ocean environment
-│   ├── noyer.h             # PufferLib 5.0 C environment (puf_*, c_*)
-│   └── noyer.c             # Standalone desktop executable & interactive Raylib visualizer
-├── vendor/                 # Self-contained third-party dependencies
-│   └── constellation/      # Local Constellation radar visualizer (seethestars)
-├── resources/              # Project runtime data
-│   └── constellation/      # Local Constellation radar telemetry exports
-├── config/                 # Configuration
-│   └── noyer.ini           # Training configuration (4096 agents, gamma=1.0)
-├── tests/                  # C verification test suite
-│   ├── test_noyer_c.c      # Core mathematical and algorithmic unit tests
-│   ├── test_lie_solvability.c # Benchmark 1 verification
-│   ├── test_symplectic_16.c   # Benchmark 2 verification
-│   └── bench_sps.c         # Multi-threaded OpenMP throughput benchmark
-├── scripts/                # Python tooling (managed with uv)
-│   ├── problem_compiler.py # Compiles targets into 64-byte aligned binary descriptors
-│   ├── benchmark_sps.py    # Python SPS benchmark with rich terminal tables
-│   ├── constellation_bridge.py # Bridges logs to Constellation radar format
-│   └── launch_constellation.sh # Launches local Constellation algebraic radar
-└── Makefile                # Standalone compilation system (C binaries + seethestars)
+│   ├── rewriter.c          # Stack-based peephole rewriter
+│   ├── noyer_vec.c         # Vectorized C environment with Go-Explore archive
+│   ├── demo.c              # Standalone demo & interactive Raylib visualizer
+│   └── noyer/              # Python solver & verification package
+│       ├── cli.py          # Unified CLI (noyer solve / compile)
+│       ├── solver.py       # High-speed PPO instance solver & stagnation detector
+│       ├── compiler.py     # JSON problem compiler & C struct generator
+│       ├── verifier.py     # Double-precision certifier & refutation analyzer
+│       ├── env_bridge.py   # Zero-copy ctypes bridge to libnoyer.so
+│       └── tui.py          # Authentic PufferLib Rich dashboard
+├── problems/               # Canonical mathematical problem definitions (JSON)
+├── vendor/                 # Self-contained third-party dependencies (Constellation)
+├── resources/              # Static assets and visualizer shaders
+├── tests/                  # Verification test suite (C & Python)
+├── scripts/                # Helper utilities and benchmarks
+└── Makefile                # Standalone compilation, test, and linting system
 ```
 
 ---

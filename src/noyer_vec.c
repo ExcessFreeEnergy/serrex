@@ -11,7 +11,6 @@
 #include "homotopy.h"
 #include "engine.h"
 #include "rewriter.h"
-#include "../ocean/noyer/noyer.h"
 
 struct NoyerVec {
     int num_envs;
@@ -122,10 +121,19 @@ void noyer_vec_reset(NoyerVec* vec) {
     memset(vec->win_buf, 0, vec->num_envs * sizeof(uint8_t));
     memset(vec->win_tape_lens, 0, vec->num_envs * sizeof(int));
 
-    #pragma omp parallel for schedule(static)
+    double sum_loss = 0.0;
+    float min_loss = 1e9f;
+
+    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss)
     for (int i = 0; i < vec->num_envs; i++) {
         c_reset(&vec->envs[i]);
+        float l = vec->envs[i].prev_loss;
+        sum_loss += (double)l;
+        if (l < min_loss) min_loss = l;
     }
+
+    vec->min_loss = min_loss;
+    vec->avg_loss = (float)(sum_loss / (double)vec->num_envs);
 }
 
 int noyer_vec_step(NoyerVec* vec) {

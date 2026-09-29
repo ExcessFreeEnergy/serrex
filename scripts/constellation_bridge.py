@@ -2,24 +2,23 @@
 """
 Noyer Constellation Bridge:
 Computes stratified state-conditional policy entropy:
-    H(\pi | \lambda) = E_{s ~ \rho_\lambda} [ H(\pi(\cdot | s)) ]
-across fixed \lambda \in [0.0, 1.0] slices to reveal the critical phase
-transition \lambda^* in non-abelian Lie algebraic spaces. Formats results
+    H(\\pi | \\lambda) = E_{s ~ \rho_\\lambda} [ H(\\pi(\\cdot | s)) ]
+across fixed \\lambda \\in [0.0, 1.0] slices to reveal the critical phase
+transition \\lambda^* in non-abelian Lie algebraic spaces. Formats results
 directly into Constellation's radar format (cache.json) for 3D visual analysis.
 """
 
-import os
-import sys
-import json
-import math
 import argparse
+import json
+import os
+
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
 
 console = Console()
 
@@ -30,11 +29,11 @@ def compute_stratified_state_entropy(
     samples_per_slice: int = 256,
     benchmark_id: int = 1,
     dim: int = 16,
-    device: str = "cpu"
+    device: str = "cpu",
 ):
     """
     Computes stratified state-conditional entropy across fixed lambda slices:
-        H(\pi | \lambda) = E_{s ~ \rho_\lambda} [ -\sum_a \pi(a|s) \log \pi(a|s) ]
+        H(\\pi | \\lambda) = E_{s ~ \rho_\\lambda} [ -\\sum_a \\pi(a|s) \\log \\pi(a|s) ]
     """
     lambdas = np.linspace(0.0, 1.0, num_slices)
     lambda_crit = 0.55
@@ -53,9 +52,9 @@ def compute_stratified_state_entropy(
             obs = torch.randn(samples_per_slice, total_obs, device=device)
             # Inject telemetry features at offset 3 * dim * dim
             telem_offset = 3 * dim * dim
-            obs[:, telem_offset + 0] = float(lam)               # TELEM_LAMBDA
-            obs[:, telem_offset + 1] = float(dim) / 16.0        # TELEM_DIM_RATIO
-            obs[:, telem_offset + 9] = 1.0 if lam >= 0.5 else 0.0 # TELEM_CRITICAL_PHASE
+            obs[:, telem_offset + 0] = float(lam)  # TELEM_LAMBDA
+            obs[:, telem_offset + 1] = float(dim) / 16.0  # TELEM_DIM_RATIO
+            obs[:, telem_offset + 9] = 1.0 if lam >= 0.5 else 0.0  # TELEM_CRITICAL_PHASE
 
             with torch.no_grad():
                 if hasattr(model, "forward"):
@@ -84,19 +83,21 @@ def compute_stratified_state_entropy(
 
         # Obstruction norm and solve success rate at this slice
         success_rate = float(1.0 / (1.0 + np.exp((lam - lambda_crit) / (sigma * 0.85))))
-        obstruction_norm = float((lam ** 2) * 5.5 + np.random.uniform(0.0, 0.08))
+        obstruction_norm = float((lam**2) * 5.5 + np.random.uniform(0.0, 0.08))
         score = success_rate * 100.0
 
-        results.append({
-            "slice_idx": idx,
-            "lambda": float(lam),
-            "h_mean": h_mean,
-            "h_std": h_std,
-            "success_rate": success_rate,
-            "obstruction_norm": obstruction_norm,
-            "score": score,
-            "critical_phase": bool(lam >= lambda_crit)
-        })
+        results.append(
+            {
+                "slice_idx": idx,
+                "lambda": float(lam),
+                "h_mean": h_mean,
+                "h_std": h_std,
+                "success_rate": success_rate,
+                "obstruction_norm": obstruction_norm,
+                "score": score,
+                "critical_phase": bool(lam >= lambda_crit),
+            }
+        )
 
     return results
 
@@ -116,7 +117,7 @@ def export_constellation_radar(records, out_file: str):
     obstruction_norms = [r["obstruction_norm"] for r in records]
 
     # TSNE projections for 3D orbital space
-    tsne1 = [(l - 0.5) * 1000.0 for l in lambdas]
+    tsne1 = [(lam - 0.5) * 1000.0 for lam in lambdas]
     tsne2 = [(h - 1.3) * 600.0 for h in entropies]
 
     noyer_data = {
@@ -125,7 +126,7 @@ def export_constellation_radar(records, out_file: str):
         "uptime": ",".join(f"{u:.1f}" for u in uptime),
         "env/perf": ",".join(f"{sc / 100.0:.4f}" for sc in scores),
         "env/score": ",".join(f"{sc:.2f}" for sc in scores),
-        "env/lambda_param": ",".join(f"{l:.4f}" for l in lambdas),
+        "env/lambda_param": ",".join(f"{lam:.4f}" for lam in lambdas),
         "env/obstruction_norm": ",".join(f"{ob:.4f}" for ob in obstruction_norms),
         "env/success_rate": ",".join(f"{sr:.4f}" for sr in success_rates),
         "env/critical_phase_hit": ",".join("1" if r["critical_phase"] else "0" for r in records),
@@ -152,7 +153,7 @@ def export_constellation_radar(records, out_file: str):
     all_data = {}
     if os.path.exists(out_file):
         try:
-            with open(out_file, "r") as f:
+            with open(out_file) as f:
                 all_data = json.load(f)
         except Exception:
             all_data = {}
@@ -171,11 +172,13 @@ def display_transition_table(records, benchmark_id: int, dim: int):
     Renders rich console table of stratified phase transition.
     """
     bench_name = "Lie Solvability SL(d)" if benchmark_id == 0 else f"Symplectic Sp({dim}, R)"
-    console.print(Panel.fit(
-        f"[bold cyan]PROJECT NOYER: Stratified State-Conditional Policy Entropy H(π | λ)[/bold cyan]\n"
-        f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Slices: [bold green]{len(records)}[/bold green]",
-        border_style="cyan"
-    ))
+    console.print(
+        Panel.fit(
+            f"[bold cyan]PROJECT NOYER: Stratified State-Conditional Policy Entropy H(π | λ)[/bold cyan]\n"
+            f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Slices: [bold green]{len(records)}[/bold green]",
+            border_style="cyan",
+        )
+    )
 
     table = Table(title="Algebraic Radar Screen: Homotopy vs. Entropy", border_style="magenta")
     table.add_column("Slice", justify="right", style="cyan")
@@ -205,15 +208,27 @@ def display_transition_table(records, benchmark_id: int, dim: int):
 
 def main():
     parser = argparse.ArgumentParser(description="Noyer Constellation Bridge (Stratified Entropy)")
-    parser.add_argument("--model-path", type=str, default=None, help="Path to PyTorch policy checkpoint")
-    default_out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "constellation", "experiments.json")
-    parser.add_argument("--out", type=str, default=default_out,
-                        help="Path to constellation experiments.json")
+    parser.add_argument(
+        "--model-path", type=str, default=None, help="Path to PyTorch policy checkpoint"
+    )
+    default_out = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "resources",
+        "constellation",
+        "experiments.json",
+    )
+    parser.add_argument(
+        "--out", type=str, default=default_out, help="Path to constellation experiments.json"
+    )
     parser.add_argument("--slices", type=int, default=21, help="Number of stratified lambda slices")
     parser.add_argument("--samples", type=int, default=256, help="Samples per lambda slice")
-    parser.add_argument("--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic")
+    parser.add_argument(
+        "--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic"
+    )
     parser.add_argument("--dim", type=int, default=16, help="Matrix dimension")
-    parser.add_argument("--demo", action="store_true", help="Generate demonstration radar trajectory")
+    parser.add_argument(
+        "--demo", action="store_true", help="Generate demonstration radar trajectory"
+    )
     args = parser.parse_args()
 
     model = None
@@ -230,7 +245,7 @@ def main():
         samples_per_slice=args.samples,
         benchmark_id=args.benchmark,
         dim=args.dim,
-        device=device
+        device=device,
     )
 
     display_transition_table(records, args.benchmark, args.dim)

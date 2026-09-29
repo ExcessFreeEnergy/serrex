@@ -3,6 +3,8 @@
 .venv/
 __pycache__/
 *.pyc
+.ruff_cache/
+.pytest_cache/
 
 # Native build artifacts
 *.o
@@ -20,7 +22,11 @@ problems/*.bin
 *.onnx
 models/
 certificates/
+*_certificate.json
+*certificate.json
 
-# System and logs
+# System, temporary, and logs
 logs/
+*.log
+*.cache
 .DS_Store

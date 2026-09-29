@@ -4,14 +4,13 @@ Provides the authentic PufferLib 4.0 TUI dashboard with live hardware monitoring
 SPS throughput, loss minimization metrics, and win detection telemetry.
 """
 
-import os
 import sys
 import time
-from typing import Dict, Any, Optional
-import rich
-from rich.table import Table
-from rich.console import Console
+from typing import Any
+
 from rich import box
+from rich.console import Console
+from rich.table import Table
 
 
 def abbreviate(num: float, b2: str = "[bright_white]", c2: str = "[white]") -> str:
@@ -38,7 +37,14 @@ def format_duration(seconds: float, b2: str = "[bright_white]", c2: str = "[whit
     return f"{d}{h}{m}{s}".strip()
 
 
-def format_perf(name: str, color: str, delta_ref: float, elapsed: float, b2: str = "[bright_white]", c2: str = "[white]") -> tuple:
+def format_perf(
+    name: str,
+    color: str,
+    delta_ref: float,
+    elapsed: float,
+    b2: str = "[bright_white]",
+    c2: str = "[white]",
+) -> tuple:
     percent = 0 if delta_ref == 0 else int(100 * elapsed / delta_ref - 1e-5)
     return f"{color}{name}", format_duration(elapsed, b2, c2), f"{b2}{percent:2d}{c2}%"
 
@@ -55,7 +61,7 @@ class PufferDashboard:
         self._blowfish_idx = 0
         self._last_render = 0.0
 
-    def render(self, stats: Dict[str, Any], force: bool = False):
+    def render(self, stats: dict[str, Any], force: bool = False):
         """Renders the dashboard table to the console."""
         now = time.time()
         # Cap render rate at 10 Hz unless forced
@@ -90,10 +96,7 @@ class PufferDashboard:
             remaining_str = f"{b2}Complete{c2}"
 
         dashboard = Table(
-            box=box.ROUNDED,
-            expand=True,
-            show_header=False,
-            border_style="bright_cyan"
+            box=box.ROUNDED, expand=True, show_header=False, border_style="bright_cyan"
         )
 
         header_table = Table(box=None, expand=True, show_header=False)

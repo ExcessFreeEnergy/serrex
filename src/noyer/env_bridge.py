@@ -6,10 +6,9 @@ stepping-stone archive integration.
 """
 
 import ctypes
-import os
-import sys
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Any
+
 import numpy as np
 import torch
 
@@ -22,9 +21,9 @@ class NoyerVecEnv:
         num_envs: int = 1024,
         bin_path: str = "",
         num_threads: int = 16,
-        so_path: Optional[str] = None,
+        so_path: str | None = None,
         enable_archive: bool = True,
-        archive_reset_prob: float = 0.80
+        archive_reset_prob: float = 0.80,
     ):
         self.num_envs = num_envs
         self.bin_path = str(bin_path)
@@ -52,7 +51,7 @@ class NoyerVecEnv:
             ctypes.c_char_p(c_bin_path),
             ctypes.c_int(num_threads),
             ctypes.c_bool(enable_archive),
-            ctypes.c_float(archive_reset_prob)
+            ctypes.c_float(archive_reset_prob),
         )
         if not self._vec:
             raise RuntimeError(f"Failed to create NoyerVec environment with {bin_path}")
@@ -134,8 +133,14 @@ class NoyerVecEnv:
         self._lib.noyer_vec_get_max_tape_len.restype = c_int
 
         self._lib.noyer_vec_check_local_attractor.argtypes = [
-            c_void_p, c_float_p, c_float_p, ctypes.POINTER(c_float), ctypes.POINTER(c_float),
-            c_uint8_p, c_int_p, c_int_p
+            c_void_p,
+            c_float_p,
+            c_float_p,
+            ctypes.POINTER(c_float),
+            ctypes.POINTER(c_float),
+            c_uint8_p,
+            c_int_p,
+            c_int_p,
         ]
         self._lib.noyer_vec_check_local_attractor.restype = c_int
 
@@ -157,7 +162,9 @@ class NoyerVecEnv:
         self.np_rew = np.ctypeslib.as_array(rew_ptr, shape=(self.num_envs,))
         self.np_term = np.ctypeslib.as_array(term_ptr, shape=(self.num_envs,))
         self.np_win = np.ctypeslib.as_array(win_ptr, shape=(self.num_envs,))
-        self.np_win_tapes = np.ctypeslib.as_array(tape_ptr, shape=(self.num_envs, self.max_tape_len))
+        self.np_win_tapes = np.ctypeslib.as_array(
+            tape_ptr, shape=(self.num_envs, self.max_tape_len)
+        )
         self.np_win_tape_lens = np.ctypeslib.as_array(tape_len_ptr, shape=(self.num_envs,))
 
         # Zero-copy PyTorch tensor views
@@ -171,7 +178,7 @@ class NoyerVecEnv:
         self._lib.noyer_vec_reset(self._vec)
         return self.obs_tensor
 
-    def step(self, actions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """
         Steps the vector environment with given action tensor.
 
@@ -205,7 +212,7 @@ class NoyerVecEnv:
     def archive_min_loss(self) -> float:
         return float(self._lib.noyer_vec_get_archive_min_loss(self._vec))
 
-    def get_first_winning_tape(self) -> Optional[List[int]]:
+    def get_first_winning_tape(self) -> list[int] | None:
         """Returns the action tape of the first winning environment, or None."""
         win_indices = np.where(self.np_win > 0)[0]
         if len(win_indices) == 0:
@@ -217,7 +224,7 @@ class NoyerVecEnv:
         tape = self.np_win_tapes[idx, :length].tolist()
         return [int(a) for a in tape]
 
-    def check_local_attractor(self) -> Optional[Dict[str, Any]]:
+    def check_local_attractor(self) -> dict[str, Any] | None:
         """
         Sweeps 1-hop (15) and 2-hop (225) discrete neighbors around the best Go-Explore milestone
         to verify if it is an unshakeable discrete local attractor.
@@ -239,7 +246,7 @@ class NoyerVecEnv:
             ctypes.byref(min_neighbor_loss),
             tape_buf,
             ctypes.byref(tape_len),
-            ctypes.byref(bin_idx)
+            ctypes.byref(bin_idx),
         )
 
         if ret == 0:
@@ -260,12 +267,14 @@ class NoyerVecEnv:
             "tape_len": t_len,
             "bin_idx": int(bin_idx.value),
             "num_1hop_checked": 15,
-            "num_2hop_checked": 225
+            "num_2hop_checked": 225,
         }
 
     def penalize_attractor(self, bin_idx: int, penalty: int = 500):
         """Penalizes a stagnant attractor cell to force Go-Explore backtracking in roulette selection."""
-        self._lib.noyer_vec_penalize_attractor(self._vec, ctypes.c_int(bin_idx), ctypes.c_int(penalty))
+        self._lib.noyer_vec_penalize_attractor(
+            self._vec, ctypes.c_int(bin_idx), ctypes.c_int(penalty)
+        )
 
     def close(self):
         """Frees all C buffers."""

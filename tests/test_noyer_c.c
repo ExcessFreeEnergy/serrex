@@ -10,7 +10,6 @@
 #include "homotopy.h"
 #include "engine.h"
 #include "rewriter.h"
-#include "../ocean/noyer/noyer.h"
 
 #define EPS_TOL 1e-4f
 

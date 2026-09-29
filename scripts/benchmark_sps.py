@@ -5,12 +5,12 @@ Measures multi-environment throughput across 4,096 parallel C environment instan
 """
 
 import os
-import sys
-import time
 import subprocess
+import sys
+
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
+from rich.table import Table
 
 console = Console()
 
@@ -29,25 +29,25 @@ def run_benchmark(benchmark_id: int = 1, dim: int = 16, num_threads: int = 16):
     else:
         bench_name = f"Symplectic Sp({dim}, R)"
 
-    console.print(Panel.fit(
-        f"[bold cyan]PROJECT NOYER: 4,096-Parallel Vector Environment SPS Benchmark[/bold cyan]\n"
-        f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Dim: [bold green]{dim}[/bold green] | Threads: [bold magenta]{num_threads}[/bold magenta]",
-        border_style="cyan"
-    ))
+    console.print(
+        Panel.fit(
+            f"[bold cyan]PROJECT NOYER: 4,096-Parallel Vector Environment SPS Benchmark[/bold cyan]\n"
+            f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Dim: [bold green]{dim}[/bold green] | Threads: [bold magenta]{num_threads}[/bold magenta]",
+            border_style="cyan",
+        )
+    )
 
     cmd = [bin_path, str(benchmark_id), str(dim), str(num_threads)]
-    start = time.time()
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    duration = time.time() - start
+    res = subprocess.run(cmd, capture_output=True, text=True)
 
     if res.returncode != 0:
         console.print(f"[bold red]Benchmark failed:[/bold red]\n{res.stderr}")
         sys.exit(1)
 
     lines = res.stdout.strip().split("\n")
-    sps_line = [l for l in lines if "Throughput" in l]
-    time_line = [l for l in lines if "Elapsed Time" in l]
-    steps_line = [l for l in lines if "Total Steps" in l]
+    sps_line = [line for line in lines if "Throughput" in line]
+    time_line = [line for line in lines if "Elapsed Time" in line]
+    steps_line = [line for line in lines if "Total Steps" in line]
 
     table = Table(title="Throughput Summary", border_style="green")
     table.add_column("Metric", style="cyan")
@@ -65,9 +65,14 @@ def run_benchmark(benchmark_id: int = 1, dim: int = 16, num_threads: int = 16):
 
 def main():
     import argparse
+
     parser = argparse.ArgumentParser(description="Noyer High-Throughput SPS Benchmark")
-    parser.add_argument("--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic")
-    parser.add_argument("--dim", type=int, default=16, choices=[8, 16], help="Matrix dimension (8 or 16)")
+    parser.add_argument(
+        "--benchmark", type=int, default=1, choices=[0, 1], help="0: Solvability, 1: Symplectic"
+    )
+    parser.add_argument(
+        "--dim", type=int, default=16, choices=[8, 16], help="Matrix dimension (8 or 16)"
+    )
     parser.add_argument("--threads", type=int, default=16, help="OpenMP threads")
     args = parser.parse_args()
 

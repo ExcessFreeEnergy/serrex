@@ -1,49 +1,88 @@
 """
 Noyer Unified CLI Entrypoint:
 Provides the single-command solving pipeline:
-    noyer solve <path/to/problem.json> [options]
-Ingests problem specification, generates C struct, compiles .bin into build/problems/,
-runs high-speed PPO solver with authentic PufferLib TUI, and certifies the proof.
+    noyer solve <path/to/problem.json...> [options]
+    noyer solve problems/
+Ingests problem specification(s), generates C structs and .bin descriptors into build/problems/,
+runs high-speed PPO solver with authentic PufferLib TUI, and certifies proofs or refutations.
 """
 
 import argparse
-import os
 import sys
+import time
 from pathlib import Path
+from typing import Any
+
 from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 
 from noyer.compiler import compile_problem_spec
 from noyer.solver import solve_instance
 
-
 console = Console()
 
 
-def solve_command(args):
-    spec_path = Path(args.problem_spec)
-    if not spec_path.exists():
-        console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' does not exist.")
-        sys.exit(1)
+def collect_problem_specs(paths: list[str]) -> list[Path]:
+    """Collects all JSON problem specifications from file paths, directories, or globs."""
+    target_specs: list[Path] = []
+    for p_str in paths:
+        p = Path(p_str)
+        if p.is_dir():
+            found = sorted(p.glob("*.json"))
+            if not found:
+                console.print(f"[bold yellow]Warning:[/bold yellow] No .json files found in '{p}'")
+            target_specs.extend(found)
+        elif p.is_file():
+            target_specs.append(p)
+        else:
+            globbed = sorted(Path(".").glob(p_str))
+            if globbed:
+                target_specs.extend(globbed)
+            else:
+                console.print(f"[bold red]Error:[/bold red] Problem path '{p_str}' does not exist.")
+                sys.exit(1)
+    return target_specs
 
-    build_dir = Path(args.build_dir)
-    build_dir.mkdir(parents=True, exist_ok=True)
 
-    console.print(f"[bold cyan]Noyer One-Command Problem Solver[/bold cyan]: [white]{spec_path}[/white]")
-    console.print(f"[1/3] Ingesting and compiling specification into '{build_dir}'...")
+def solve_single_problem(
+    spec_path: Path, args, build_dir: Path, is_batch: bool = False
+) -> dict[str, Any]:
+    """Compiles and solves a single mathematical problem instance."""
+    if not is_batch:
+        console.print(
+            f"[bold cyan]Noyer One-Command Problem Solver[/bold cyan]: [white]{spec_path}[/white]"
+        )
+        console.print(f"[1/3] Ingesting and compiling specification into '{build_dir}'...")
 
     meta = compile_problem_spec(spec_path, build_dir=build_dir)
     bin_path = meta["bin_path"]
     c_path = meta["c_path"]
     name = meta["name"]
     dim = meta["active_dim"]
+    loss_mode_name = meta["loss_mode"]
 
-    console.print(f"      Compiled [bold green]{name}[/bold green] (Dim {dim}, Mode {meta['loss_mode']})")
-    console.print(f"      Generated binary: [magenta]{bin_path}[/magenta] ({meta['size_bytes']} bytes)")
-    console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
+    if not is_batch:
+        console.print(
+            f"      Compiled [bold green]{name}[/bold green] (Dim {dim}, Mode {loss_mode_name})"
+        )
+        console.print(
+            f"      Generated binary: [magenta]{bin_path}[/magenta] ({meta['size_bytes']} bytes)"
+        )
+        console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
 
-    cert_out = args.out or str(build_dir / f"{name}_certificate.json")
+    cert_out = (
+        args.out
+        if (hasattr(args, "out") and args.out and not is_batch)
+        else str(build_dir / f"{name}_certificate.json")
+    )
 
-    console.print(f"[2/3] Launching vectorized RL solver ({args.envs} parallel C environments, Arch: {args.arch})...")
+    if not is_batch:
+        console.print(
+            f"[2/3] Launching vectorized RL solver ({args.envs} parallel C environments, Arch: {args.arch})..."
+        )
+
+    t0 = time.time()
     report = solve_instance(
         bin_path=bin_path,
         spec_data=meta,
@@ -60,32 +99,153 @@ def solve_command(args):
         enable_counterexample=not args.no_counterexample,
         device_str=args.device,
         quiet=args.quiet,
-        certificate_out=cert_out
+        certificate_out=cert_out,
+    )
+    duration = time.time() - t0
+
+    report["duration"] = duration
+    report["cert_out"] = cert_out
+    report["active_dim"] = dim
+    report["loss_mode"] = loss_mode_name
+    report["spec_stem"] = spec_path.stem
+
+    if not is_batch:
+        console.print("[3/3] Mathematical verification complete.")
+        console.print(f"      Certificate saved to: [bold cyan]{cert_out}[/bold cyan]")
+
+    return report
+
+
+def solve_command(args):
+    target_specs = collect_problem_specs(args.problem_specs)
+    if not target_specs:
+        console.print("[bold red]Error:[/bold red] No problem specifications found to solve.")
+        sys.exit(1)
+
+    build_dir = Path(args.build_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
+
+    is_batch = len(target_specs) > 1
+
+    if is_batch:
+        console.print(
+            Panel(
+                f"[bold cyan]Noyer Batch Problem Solver[/bold cyan]\n"
+                f"Found [bold green]{len(target_specs)} problem specifications[/bold green] to solve.",
+                border_style="cyan",
+            )
+        )
+
+    reports: list[dict[str, Any]] = []
+    for idx, spec_path in enumerate(target_specs):
+        if is_batch:
+            console.print(
+                f"\n[bold yellow]─── Solving [{idx + 1}/{len(target_specs)}]: {spec_path.name} ───[/bold yellow]"
+            )
+        report = solve_single_problem(spec_path, args, build_dir, is_batch=is_batch)
+        reports.append(report)
+
+    if not is_batch:
+        rep = reports[0]
+        if rep.get("solved"):
+            console.print(
+                "[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]"
+            )
+            sys.exit(0)
+        elif rep.get("refuted"):
+            console.print(
+                "[bold green]Success: Counterexample & Invariant Obstruction Mathematically Certified![/bold green]"
+            )
+            sys.exit(0)
+        else:
+            console.print(
+                "[bold yellow]Completed: Step budget exhausted before finding certificate or obstruction.[/bold yellow]"
+            )
+            sys.exit(1)
+
+    # Render Batch Summary Table
+    table = Table(title="Noyer Problem Solving Summary", border_style="cyan")
+    table.add_column("Problem", style="bold white")
+    table.add_column("Dim", justify="center", style="cyan")
+    table.add_column("Mode", style="magenta")
+    table.add_column("Verdict", justify="center")
+    table.add_column("Result Details", style="green")
+    table.add_column("Time", justify="right", style="yellow")
+    table.add_column("Certificate Report", style="dim")
+
+    num_solved = 0
+    num_refuted = 0
+    num_unresolved = 0
+
+    for rep in reports:
+        name = rep.get("name", rep.get("spec_stem", "unknown"))
+        dim_str = str(rep.get("active_dim", "-"))
+        mode_str = str(rep.get("loss_mode", "-"))
+        duration_str = f"{rep.get('duration', 0.0):.2f}s"
+        cert_path = rep.get("cert_out", "-")
+
+        if rep.get("solved"):
+            num_solved += 1
+            verdict = "[bold green]CERTIFICATE VERIFIED[/bold green]"
+            tape_len = len(rep.get("certificate_word", []))
+            details = f"Word len {tape_len} (L < 1e-6)"
+        elif rep.get("refuted"):
+            num_refuted += 1
+            verdict = "[bold red]REFUTATION CERTIFIED[/bold red]"
+            obs_type = rep.get("obstruction_type", "Obstruction")
+            details = f"{obs_type} (L* >= {rep.get('analytical_min_loss', 0.0):.4f})"
+        else:
+            num_unresolved += 1
+            verdict = "[bold yellow]BUDGET EXHAUSTED[/bold yellow]"
+            details = "Unresolved"
+
+        table.add_row(name, dim_str, mode_str, verdict, details, duration_str, cert_path)
+
+    console.print()
+    console.print(table)
+
+    all_resolved = num_unresolved == 0
+    summary_text = (
+        f"Total: {len(reports)} | "
+        f"[green]Proven: {num_solved}[/green] | "
+        f"[red]Refuted: {num_refuted}[/red] | "
+        f"[yellow]Unresolved: {num_unresolved}[/yellow]"
     )
 
-    console.print(f"[3/3] Mathematical verification complete.")
-    console.print(f"      Certificate saved to: [bold cyan]{cert_out}[/bold cyan]")
-
-    if report.get("solved"):
-        console.print("[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]")
-        sys.exit(0)
-    elif report.get("refuted"):
-        console.print("[bold green]Success: Counterexample & Invariant Obstruction Mathematically Certified![/bold green]")
+    if all_resolved:
+        console.print(
+            Panel(
+                f"[bold green]ALL {len(reports)} PROBLEMS MATHEMATICALLY DECIDED[/bold green]\n{summary_text}",
+                border_style="green",
+            )
+        )
         sys.exit(0)
     else:
-        console.print("[bold yellow]Completed: Step budget exhausted before finding certificate or obstruction.[/bold yellow]")
+        console.print(
+            Panel(
+                f"[bold yellow]COMPLETED WITH {num_unresolved} UNRESOLVED PROBLEMS[/bold yellow]\n{summary_text}",
+                border_style="yellow",
+            )
+        )
         sys.exit(1)
 
 
 def compile_command(args):
-    spec_path = Path(args.problem_spec)
-    if not spec_path.exists():
-        console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' does not exist.")
+    target_specs = collect_problem_specs(args.problem_specs)
+    if not target_specs:
+        console.print("[bold red]Error:[/bold red] No problem specifications found to compile.")
         sys.exit(1)
 
     build_dir = Path(args.build_dir)
-    meta = compile_problem_spec(spec_path, build_dir=build_dir)
-    console.print(f"[bold green]Successfully compiled '{meta['name']}' to {meta['bin_path']}[/bold green]")
+    is_single = len(target_specs) == 1
+
+    for spec_path in target_specs:
+        out_bin = args.out if is_single else None
+        out_c = args.export_c if is_single else None
+        meta = compile_problem_spec(spec_path, build_dir=build_dir, out_bin=out_bin, out_c=out_c)
+        console.print(
+            f"[bold green]Successfully compiled '{meta['name']}' to {meta['bin_path']}[/bold green]"
+        )
 
 
 def main():
@@ -95,32 +255,97 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # solve subcommand
-    solve_parser = subparsers.add_parser("solve", help="One-shot compile and solve a mathematical problem")
-    solve_parser.add_argument("problem_spec", type=str, help="Path to JSON problem specification")
-    solve_parser.add_argument("--timesteps", type=int, default=10_000_000, help="Total step budget (default 10,000,000)")
-    solve_parser.add_argument("--envs", type=int, default=1024, help="Number of parallel environments (default 1024)")
-    solve_parser.add_argument("--horizon", type=int, default=32, help="Rollout horizon length (default 32)")
+    solve_parser = subparsers.add_parser(
+        "solve", help="One-shot compile and solve mathematical problem(s)"
+    )
+    solve_parser.add_argument(
+        "problem_specs",
+        nargs="+",
+        type=str,
+        help="Path(s) to JSON problem specifications or directories",
+    )
+    solve_parser.add_argument(
+        "--timesteps",
+        type=int,
+        default=10_000_000,
+        help="Total step budget per problem (default 10,000,000)",
+    )
+    solve_parser.add_argument(
+        "--envs", type=int, default=1024, help="Number of parallel environments (default 1024)"
+    )
+    solve_parser.add_argument(
+        "--horizon", type=int, default=32, help="Rollout horizon length (default 32)"
+    )
     solve_parser.add_argument("--threads", type=int, default=16, help="OpenMP threads (default 16)")
-    solve_parser.add_argument("--arch", type=str, default="resnet", choices=["resnet", "mlp"], help="Policy network architecture")
-    solve_parser.add_argument("--depth", type=int, default=8, help="Number of residual blocks for ResNet (default 8)")
-    solve_parser.add_argument("--hidden-dim", type=int, default=128, help="Hidden dimension (default 128)")
-    solve_parser.add_argument("--no-archive", action="store_true", help="Disable Go-Explore stepping-stone archive")
-    solve_parser.add_argument("--archive-reset-prob", type=float, default=0.80, help="Stepping-stone reset probability (default 0.80)")
-    solve_parser.add_argument("--stagnation-patience", type=int, default=8, help="Number of dual stagnation epochs before checking attractor (default 8)")
-    solve_parser.add_argument("--no-counterexample", action="store_true", help="Disable automatic counterexample certification mode")
-    solve_parser.add_argument("--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)")
+    solve_parser.add_argument(
+        "--arch",
+        type=str,
+        default="resnet",
+        choices=["resnet", "mlp"],
+        help="Policy network architecture",
+    )
+    solve_parser.add_argument(
+        "--depth", type=int, default=8, help="Number of residual blocks for ResNet (default 8)"
+    )
+    solve_parser.add_argument(
+        "--hidden-dim", type=int, default=128, help="Hidden dimension (default 128)"
+    )
+    solve_parser.add_argument(
+        "--no-archive", action="store_true", help="Disable Go-Explore stepping-stone archive"
+    )
+    solve_parser.add_argument(
+        "--archive-reset-prob",
+        type=float,
+        default=0.80,
+        help="Stepping-stone reset probability (default 0.80)",
+    )
+    solve_parser.add_argument(
+        "--stagnation-patience",
+        type=int,
+        default=8,
+        help="Number of dual stagnation epochs before checking attractor (default 8)",
+    )
+    solve_parser.add_argument(
+        "--no-counterexample",
+        action="store_true",
+        help="Disable automatic counterexample certification mode",
+    )
+    solve_parser.add_argument(
+        "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
+    )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
-    solve_parser.add_argument("--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts")
-    solve_parser.add_argument("--out", type=str, default=None, help="Output certificate report JSON path")
+    solve_parser.add_argument(
+        "--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts"
+    )
+    solve_parser.add_argument(
+        "--out", type=str, default=None, help="Output certificate report JSON path (single problem)"
+    )
 
     # compile subcommand
-    compile_parser = subparsers.add_parser("compile", help="Compile JSON problem specification into .bin and .c artifacts")
-    compile_parser.add_argument("problem_spec", type=str, help="Path to JSON problem specification")
-    compile_parser.add_argument("--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts")
+    compile_parser = subparsers.add_parser(
+        "compile", help="Compile JSON problem specification(s) into .bin and .c artifacts"
+    )
+    compile_parser.add_argument(
+        "problem_specs",
+        nargs="+",
+        type=str,
+        help="Path(s) to JSON problem specifications or directories",
+    )
+    compile_parser.add_argument(
+        "--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts"
+    )
+    compile_parser.add_argument(
+        "--out", type=str, default=None, help="Explicit output .bin file path (single file mode)"
+    )
+    compile_parser.add_argument(
+        "--export-c",
+        type=str,
+        default=None,
+        help="Explicit output .c struct file path (single file mode)",
+    )
 
     # Support shorthand: noyer <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in ["solve", "compile", "-h", "--help"]:
-        # Prepend 'solve'
         sys.argv.insert(1, "solve")
 
     args = parser.parse_args()

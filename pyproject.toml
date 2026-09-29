@@ -1,7 +1,7 @@
 [project]
 name = "noyer"
 version = "0.1.0"
-description = "Add your description here"
+description = "Project Noyer: Ultra-High-Throughput Lie Group Untangling & Mathematical Theorem Prover"
 readme = "README.md"
 authors = [
     { name = "gauss", email = "gauss@local" }
@@ -17,7 +17,30 @@ dependencies = [
 [project.scripts]
 noyer = "noyer.cli:main"
 
+[dependency-groups]
+dev = [
+    "ruff>=0.5.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "RUF", # ruff-specific rules
+]
+ignore = [
+    "B008", # do not perform function calls in argument defaults
+    "E501", # line too long (handled by formatter)
+]

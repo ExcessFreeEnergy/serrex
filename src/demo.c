@@ -1,13 +1,10 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
+
 #include "noyer.h"
-#if __has_include("engine.c")
-#include "engine.c"
-#include "rewriter.c"
-#else
-#include "../../src/engine.c"
-#include "../../src/rewriter.c"
-#endif
+#include "engine.h"
+#include "rewriter.h"
 
 static Noyer* g_env = NULL;
 

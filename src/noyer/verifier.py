@@ -5,9 +5,9 @@ algebraic simplifications, verifies invariants down to < 1e-10, and generates pr
 """
 
 import json
-import os
 from pathlib import Path
-from typing import List, Dict, Any, Union, Optional
+from typing import Any
+
 import numpy as np
 from rich.console import Console
 from rich.panel import Panel
@@ -16,7 +16,7 @@ from rich.table import Table
 from noyer.compiler import load_json_spec
 
 
-def simplify_word(tape: List[int], inv_table: List[int]) -> List[int]:
+def simplify_word(tape: list[int], inv_table: list[int]) -> list[int]:
     """
     Applies recursive peephole inverse cancellation and NOOP elimination:
         G_i * G_{i^{-1}} -> identity (erased)
@@ -26,7 +26,7 @@ def simplify_word(tape: List[int], inv_table: List[int]) -> List[int]:
     current = [int(x) for x in tape if int(x) != 0]
     changed = True
     while changed:
-        stack: List[int] = []
+        stack: list[int] = []
         for op in current:
             if op == 0:
                 continue
@@ -41,9 +41,8 @@ def simplify_word(tape: List[int], inv_table: List[int]) -> List[int]:
 
 
 def verify_certificate(
-    spec_data: Union[str, Path, Dict[str, Any]],
-    certificate_word: List[int]
-) -> Dict[str, Any]:
+    spec_data: str | Path | dict[str, Any], certificate_word: list[int]
+) -> dict[str, Any]:
     """
     Replays the certificate action sequence in double precision (np.float64)
     against the exact problem matrices to certify mathematical truth.
@@ -81,13 +80,15 @@ def verify_certificate(
             lower_a = np.tril(A, -1)
             lower_b = np.tril(B, -1)
             norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
-            if norm < 1e-6: norm = float(dim)
+            if norm < 1e-6:
+                norm = float(dim)
             return float((np.sum(lower_a * lower_a) + np.sum(lower_b * lower_b)) / norm)
         elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
             # Off-diagonal Frobenius norm of A
             offdiag = A - np.diag(np.diag(A))
             norm = float(np.sum(a0 * a0))
-            if norm < 1e-6: norm = float(dim)
+            if norm < 1e-6:
+                norm = float(dim)
             return float(np.sum(offdiag * offdiag) / norm)
         else:
             diff = A - target
@@ -112,12 +113,7 @@ def verify_certificate(
 
         loss = compute_metric(cur_a, cur_b)
         delta = prev_loss - loss
-        trajectory.append({
-            "step": step_num,
-            "action": op,
-            "loss": loss,
-            "delta": delta
-        })
+        trajectory.append({"step": step_num, "action": op, "loss": loss, "delta": delta})
         prev_loss = loss
 
     term_loss = prev_loss
@@ -127,7 +123,9 @@ def verify_certificate(
     if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
         terminal_defect = float(np.max(np.abs(cur_a - np.eye(dim, dtype=np.float64))))
     elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
-        terminal_defect = float(np.max(np.abs(np.tril(cur_a, -1))) + np.max(np.abs(np.tril(cur_b, -1))))
+        terminal_defect = float(
+            np.max(np.abs(np.tril(cur_a, -1))) + np.max(np.abs(np.tril(cur_b, -1)))
+        )
     elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
         offdiag = cur_a - np.diag(np.diag(cur_a))
         terminal_defect = float(np.max(np.abs(offdiag)))
@@ -143,14 +141,13 @@ def verify_certificate(
             "proof_decompilation_template",
             sem_dict.get(
                 "proof_template",
-                "Step {step}: Applied {action_name} ({action_math}) -> defect reduced to {loss:.6e}"
-            )
+                "Step {step}: Applied {action_name} ({action_math}) -> defect reduced to {loss:.6e}",
+            ),
         )
         for row in trajectory:
             act_name = f"G_{row['action']}"
             meaning = gen_meanings.get(
-                act_name,
-                gen_meanings.get(str(row["action"]), "Discrete Lie group transformation")
+                act_name, gen_meanings.get(str(row["action"]), "Discrete Lie group transformation")
             )
             step_str = template.format(
                 step=row["step"],
@@ -159,7 +156,7 @@ def verify_certificate(
                 meaning=meaning,
                 action_math=meaning,
                 loss=row["loss"],
-                delta=row["delta"]
+                delta=row["delta"],
             )
             decompiled_proof.append(step_str)
 
@@ -180,9 +177,8 @@ def verify_certificate(
 
 
 def verify_counterexample_obstruction(
-    spec_data: Union[str, Path, Dict[str, Any]],
-    attractor_report: Dict[str, Any]
-) -> Dict[str, Any]:
+    spec_data: str | Path | dict[str, Any], attractor_report: dict[str, Any]
+) -> dict[str, Any]:
     """
     Analytically verifies continuous Lie group invariant obstructions against a discrete
     local attractor to certify mathematical refutation.
@@ -227,7 +223,7 @@ def verify_counterexample_obstruction(
             # Complex conjugate pairs alpha_j +- i beta_j force 2x2 rotation blocks
             # with off-diagonal Frobenius norm >= 2 * beta_j^2
             complex_betas = [val.imag for val in eigs_a if abs(val.imag) > 1e-4 and val.imag > 0]
-            sum_beta_sq = sum(2.0 * (b ** 2) for b in complex_betas)
+            sum_beta_sq = sum(2.0 * (b**2) for b in complex_betas)
             norm_factor = float(np.sum(a0 * a0))
             if norm_factor < 1e-6:
                 norm_factor = float(dim)
@@ -236,7 +232,9 @@ def verify_counterexample_obstruction(
             refuted = True
             obstruction_type = "COMPLEX_SPECTRUM_OBSTRUCTION"
             eig_str = ", ".join(f"{z.real:+.4f}{z.imag:+.4f}i" for z in eigs_a)
-            proof_lines.append(f"Candidate matrix A has non-real complex conjugate eigenvalues: [{eig_str}].")
+            proof_lines.append(
+                f"Candidate matrix A has non-real complex conjugate eigenvalues: [{eig_str}]."
+            )
             proof_lines.append(
                 "By the Jordan-Chevalley and Real Schur decomposition theorems, characteristic polynomials "
                 "and spectra are strictly invariant under similarity transformations P in SL(d, R)."
@@ -245,15 +243,23 @@ def verify_counterexample_obstruction(
                 "Because non-real eigenvalues force irreducible 2x2 rotation blocks over R, "
                 "off-diagonal elements cannot vanish under any real similarity transformation."
             )
-            proof_lines.append(f"Exact analytical Real Schur lower bound: L >= {analytical_min_loss:.6f} > 0.")
-            proof_lines.append(f"Discrete local attractor reached: L* = {attractor_loss:.6f} (verified across all 240 1-hop & 2-hop neighbors).")
+            proof_lines.append(
+                f"Exact analytical Real Schur lower bound: L >= {analytical_min_loss:.6f} > 0."
+            )
+            proof_lines.append(
+                f"Discrete local attractor reached: L* = {attractor_loss:.6f} (verified across all 240 1-hop & 2-hop neighbors)."
+            )
 
         elif comm_norm > 1e-4:
             refuted = True
             obstruction_type = "NON_COMMUTING_OBSERVABLE_OBSTRUCTION"
             analytical_min_loss = comm_norm / base_norm
-            proof_lines.append(f"Commutator [A, B] != 0 (Frobenius norm = {comm_norm:.6f}). Similarity preserves commutators: [PAP^-1, PBP^-1] = P[A,B]P^-1 != 0.")
-            proof_lines.append("Two diagonalizable matrices can be simultaneously diagonalized if and only if they commute. Hence simultaneous diagonalization is impossible.")
+            proof_lines.append(
+                f"Commutator [A, B] != 0 (Frobenius norm = {comm_norm:.6f}). Similarity preserves commutators: [PAP^-1, PBP^-1] = P[A,B]P^-1 != 0."
+            )
+            proof_lines.append(
+                "Two diagonalizable matrices can be simultaneously diagonalized if and only if they commute. Hence simultaneous diagonalization is impossible."
+            )
 
     # Archetype 1: Lie Solvability / Borel Triangulation
     elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
@@ -266,10 +272,18 @@ def verify_counterexample_obstruction(
             refuted = True
             obstruction_type = "NON_SOLVABLE_LIE_ALGEBRA_OBSTRUCTION"
             analytical_min_loss = max_c_eig / base_norm
-            proof_lines.append(f"Commutator C = [A, B] is non-nilpotent: max eigenvalue magnitude = {max_c_eig:.6f}, Tr(C^2) = {c_tr2:.6f} != 0.")
-            proof_lines.append("By Lie's Theorem, a finite-dimensional matrix Lie algebra over R is simultaneously triangularizable if and only if its derived algebra [g, g] is nilpotent.")
-            proof_lines.append("Because [A, B] has non-zero eigenvalues, (A, B) generate a non-solvable Lie subalgebra (e.g. sl(2, R)).")
-            proof_lines.append("Simultaneous triangularization under SL(d, R) conjugacy is mathematically impossible.")
+            proof_lines.append(
+                f"Commutator C = [A, B] is non-nilpotent: max eigenvalue magnitude = {max_c_eig:.6f}, Tr(C^2) = {c_tr2:.6f} != 0."
+            )
+            proof_lines.append(
+                "By Lie's Theorem, a finite-dimensional matrix Lie algebra over R is simultaneously triangularizable if and only if its derived algebra [g, g] is nilpotent."
+            )
+            proof_lines.append(
+                "Because [A, B] has non-zero eigenvalues, (A, B) generate a non-solvable Lie subalgebra (e.g. sl(2, R))."
+            )
+            proof_lines.append(
+                "Simultaneous triangularization under SL(d, R) conjugacy is mathematically impossible."
+            )
 
     # Archetype 2: Symplectic Invariant Recovery
     elif loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
@@ -278,11 +292,20 @@ def verify_counterexample_obstruction(
             refuted = True
             obstruction_type = "DETERMINANT_INVARIANT_MISMATCH"
             analytical_min_loss = abs(det_a - 1.0)
-            proof_lines.append(f"Initial matrix det(S_0) = {det_a:.6f} != 1.0. All generators G in Sp(2n, R) have det(G) = 1.0.")
-            proof_lines.append("Multiplication by symplectic generators preserves determinant: det(G S) = det(S) != 1.0. Geodesic reduction to I is impossible.")
+            proof_lines.append(
+                f"Initial matrix det(S_0) = {det_a:.6f} != 1.0. All generators G in Sp(2n, R) have det(G) = 1.0."
+            )
+            proof_lines.append(
+                "Multiplication by symplectic generators preserves determinant: det(G S) = det(S) != 1.0. Geodesic reduction to I is impossible."
+            )
 
-    statement = sem_dict.get("theorem_statement", sem_dict.get("statement", "Proposition under investigation"))
-    conclusion = sem_dict.get("target_invariant_meaning", sem_dict.get("loss_semantics", "Target invariant cannot be reached."))
+    statement = sem_dict.get(
+        "theorem_statement", sem_dict.get("statement", "Proposition under investigation")
+    )
+    conclusion = sem_dict.get(
+        "target_invariant_meaning",
+        sem_dict.get("loss_semantics", "Target invariant cannot be reached."),
+    )
 
     return {
         "refuted": refuted,
@@ -292,7 +315,8 @@ def verify_counterexample_obstruction(
         "obstruction_type": obstruction_type,
         "attractor_loss": attractor_loss,
         "analytical_min_loss": analytical_min_loss,
-        "num_neighbors_checked": attractor_report.get("num_1hop_checked", 15) + attractor_report.get("num_2hop_checked", 225),
+        "num_neighbors_checked": attractor_report.get("num_1hop_checked", 15)
+        + attractor_report.get("num_2hop_checked", 225),
         "attractor_tape": attractor_tape,
         "attractor_tape_len": len(attractor_tape),
         "proof_lines": proof_lines,
@@ -302,7 +326,7 @@ def verify_counterexample_obstruction(
     }
 
 
-def print_certificate_report(report: Dict[str, Any]):
+def print_certificate_report(report: dict[str, Any]):
     """Prints a beautiful Rich mathematical proof or refutation report to the terminal."""
     console = Console()
 
@@ -310,20 +334,24 @@ def print_certificate_report(report: Dict[str, Any]):
         # Certified Refutation / Counterexample
         title = "[bold red]PROOF VERDICT: REFUTATION CERTIFIED (COUNTEREXAMPLE VERIFIED)[/]"
         console.print()
-        console.print(Panel(
-            f"[bold cyan]Problem Name[/bold cyan]       : [bold white]{report['name']}[/bold white]\n"
-            f"[bold cyan]Attractor Loss[/bold cyan]     : [yellow]{report['attractor_loss']:.8f}[/yellow] (Strict Local Discrete Attractor)\n"
-            f"[bold cyan]Analytical Floor[/bold cyan]   : [bold red]L >= {report['analytical_min_loss']:.8f} > 0[/bold red]\n"
-            f"[bold cyan]Obstruction Type[/bold cyan]   : [bold magenta]{report['obstruction_type']}[/bold magenta]\n"
-            f"[bold cyan]Neighbors Verified[/bold cyan] : [bold green]{report['num_neighbors_checked']} forward neighbors[/bold green] (all Loss >= Attractor)\n"
-            f"[bold cyan]Status[/bold cyan]             : [bold red]MATHEMATICALLY IMPOSSIBLE OVER SPECIFIED MANIFOLD[/bold red]",
-            title=title,
-            border_style="red"
-        ))
+        console.print(
+            Panel(
+                f"[bold cyan]Problem Name[/bold cyan]       : [bold white]{report['name']}[/bold white]\n"
+                f"[bold cyan]Attractor Loss[/bold cyan]     : [yellow]{report['attractor_loss']:.8f}[/yellow] (Strict Local Discrete Attractor)\n"
+                f"[bold cyan]Analytical Floor[/bold cyan]   : [bold red]L >= {report['analytical_min_loss']:.8f} > 0[/bold red]\n"
+                f"[bold cyan]Obstruction Type[/bold cyan]   : [bold magenta]{report['obstruction_type']}[/bold magenta]\n"
+                f"[bold cyan]Neighbors Verified[/bold cyan] : [bold green]{report['num_neighbors_checked']} forward neighbors[/bold green] (all Loss >= Attractor)\n"
+                f"[bold cyan]Status[/bold cyan]             : [bold red]MATHEMATICALLY IMPOSSIBLE OVER SPECIFIED MANIFOLD[/bold red]",
+                title=title,
+                border_style="red",
+            )
+        )
 
         proof_text = ""
         if report.get("theorem_statement"):
-            proof_text += f"[bold yellow]Refuted Statement:[/bold yellow]\n{report['theorem_statement']}\n\n"
+            proof_text += (
+                f"[bold yellow]Refuted Statement:[/bold yellow]\n{report['theorem_statement']}\n\n"
+            )
 
         if report.get("proof_lines"):
             proof_text += "[bold cyan]Analytical Invariant Obstruction Derivation:[/bold cyan]\n"
@@ -333,40 +361,48 @@ def print_certificate_report(report: Dict[str, Any]):
             proof_text += f"\n\n[bold red]Conclusion:[/bold red] {report['conclusion']}"
 
         console.print()
-        console.print(Panel(
-            proof_text,
-            title="[bold red]Decompiled Formal Mathematical Refutation[/bold red]",
-            border_style="red"
-        ))
+        console.print(
+            Panel(
+                proof_text,
+                title="[bold red]Decompiled Formal Mathematical Refutation[/bold red]",
+                border_style="red",
+            )
+        )
         return
 
     solved = report.get("solved", False)
     title = f"[bold {'green' if solved else 'red'}]PROOF VERDICT: {'CERTIFICATE VERIFIED' if solved else 'TIMEOUT / UNRESOLVED'}[/]"
 
     console.print()
-    console.print(Panel(
-        f"[bold cyan]Problem Name[/bold cyan]      : [bold white]{report.get('name', 'problem')}[/bold white]\n"
-        f"[bold cyan]Initial Loss[/bold cyan]      : [yellow]{report.get('initial_loss', 0.0):.8f}[/yellow]\n"
-        f"[bold cyan]Terminal Loss[/bold cyan]     : [bold {'green' if solved else 'red'}]{report.get('terminal_loss', 0.0):.10f}[/]\n"
-        f"[bold cyan]Terminal Defect[/bold cyan]   : [bold white]{report.get('terminal_defect', 0.0):.2e}[/bold white]\n"
-        f"[bold cyan]Word Length[/bold cyan]       : [bold white]{report.get('simplified_tape_len', 0)} steps[/bold white] (reduced from {report.get('raw_tape_len', 0)})\n"
-        f"[bold cyan]Discovered Word[/bold cyan]   : [bold magenta]{report.get('certificate_str', '')}[/bold magenta]",
-        title=title,
-        border_style="green" if solved else "red"
-    ))
+    console.print(
+        Panel(
+            f"[bold cyan]Problem Name[/bold cyan]      : [bold white]{report.get('name', 'problem')}[/bold white]\n"
+            f"[bold cyan]Initial Loss[/bold cyan]      : [yellow]{report.get('initial_loss', 0.0):.8f}[/yellow]\n"
+            f"[bold cyan]Terminal Loss[/bold cyan]     : [bold {'green' if solved else 'red'}]{report.get('terminal_loss', 0.0):.10f}[/]\n"
+            f"[bold cyan]Terminal Defect[/bold cyan]   : [bold white]{report.get('terminal_defect', 0.0):.2e}[/bold white]\n"
+            f"[bold cyan]Word Length[/bold cyan]       : [bold white]{report.get('simplified_tape_len', 0)} steps[/bold white] (reduced from {report.get('raw_tape_len', 0)})\n"
+            f"[bold cyan]Discovered Word[/bold cyan]   : [bold magenta]{report.get('certificate_str', '')}[/bold magenta]",
+            title=title,
+            border_style="green" if solved else "red",
+        )
+    )
 
     if report.get("decompiled_proof"):
         console.print()
         proof_text = "\n".join(report["decompiled_proof"])
         sem_dict = report.get("semantic_dictionary", {})
-        target_meaning = sem_dict.get("target_invariant_meaning", "") or sem_dict.get("loss_semantics", "")
+        target_meaning = sem_dict.get("target_invariant_meaning", "") or sem_dict.get(
+            "loss_semantics", ""
+        )
         if target_meaning:
             proof_text += f"\n\n[bold green]Conclusion:[/bold green] {target_meaning}"
-        console.print(Panel(
-            proof_text,
-            title="[bold cyan]Decompiled Human-Readable Mathematical Proof[/bold cyan]",
-            border_style="cyan"
-        ))
+        console.print(
+            Panel(
+                proof_text,
+                title="[bold cyan]Decompiled Human-Readable Mathematical Proof[/bold cyan]",
+                border_style="cyan",
+            )
+        )
 
     if report.get("trajectory") and len(report["trajectory"]) <= 20:
         table = Table(title="Certificate Trajectory Replay (Double Precision)", border_style="cyan")
@@ -377,15 +413,12 @@ def print_certificate_report(report: Dict[str, Any]):
 
         for row in report["trajectory"]:
             table.add_row(
-                str(row["step"]),
-                f"G_{row['action']}",
-                f"{row['loss']:.8f}",
-                f"{row['delta']:+.8f}"
+                str(row["step"]), f"G_{row['action']}", f"{row['loss']:.8f}", f"{row['delta']:+.8f}"
             )
         console.print(table)
 
 
-def save_certificate_report(report: Dict[str, Any], out_path: Union[str, Path]):
+def save_certificate_report(report: dict[str, Any], out_path: str | Path):
     """Saves the verification report to JSON."""
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)

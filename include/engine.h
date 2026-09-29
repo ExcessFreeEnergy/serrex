@@ -1,7 +1,7 @@
 #ifndef NOYER_ENGINE_H
 #define NOYER_ENGINE_H
 
-#include "noyer.h"
+#include "noyer_core.h"
 #include <immintrin.h>
 
 #ifdef __cplusplus

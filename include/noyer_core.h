@@ -1,5 +1,5 @@
-#ifndef NOYER_H
-#define NOYER_H
+#ifndef NOYER_CORE_H
+#define NOYER_CORE_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -102,4 +102,4 @@ static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must b
 _Static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must be 18496 bytes");
 #endif
 
-#endif // NOYER_H
+#endif // NOYER_CORE_H

@@ -4,7 +4,6 @@
 #include <omp.h>
 
 #include "noyer.h"
-#include "../ocean/noyer/noyer.h"
 
 #define NUM_ENVS 4096
 #define TOTAL_STEPS_PER_ENV 10000 // 4096 * 10000 = 40,960,000 steps!

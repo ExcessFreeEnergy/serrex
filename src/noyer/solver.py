@@ -5,10 +5,9 @@ to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI
 accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
-import os
-import sys
 import time
-from typing import Optional, List, Dict, Any
+from typing import Any
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -17,10 +16,10 @@ import torch.optim as optim
 from noyer.env_bridge import NoyerVecEnv
 from noyer.tui import PufferDashboard
 from noyer.verifier import (
+    print_certificate_report,
+    save_certificate_report,
     verify_certificate,
     verify_counterexample_obstruction,
-    print_certificate_report,
-    save_certificate_report
 )
 
 
@@ -62,7 +61,7 @@ class NoyerResNetPolicy(nn.Module):
             h = block(h)
         return self.final_norm(h)
 
-    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+    def get_action_and_value(self, obs: torch.Tensor, action: torch.Tensor | None = None):
         features = self._forward_trunk(obs)
         logits = self.actor(features)
         dist = torch.distributions.Categorical(logits=logits)
@@ -95,7 +94,7 @@ class NoyerMLPPolicy(nn.Module):
             nn.Linear(hidden_dim, 1),
         )
 
-    def get_action_and_value(self, obs: torch.Tensor, action: Optional[torch.Tensor] = None):
+    def get_action_and_value(self, obs: torch.Tensor, action: torch.Tensor | None = None):
         logits = self.actor(obs)
         dist = torch.distributions.Categorical(logits=logits)
         if action is None:
@@ -112,7 +111,7 @@ NoyerPolicy = NoyerResNetPolicy
 
 def solve_instance(
     bin_path: str,
-    spec_data: Dict[str, Any],
+    spec_data: dict[str, Any],
     total_timesteps: int = 10_000_000,
     num_envs: int = 1024,
     horizon: int = 32,
@@ -125,10 +124,10 @@ def solve_instance(
     archive_reset_prob: float = 0.80,
     stagnation_patience: int = 8,
     enable_counterexample: bool = True,
-    device_str: Optional[str] = None,
+    device_str: str | None = None,
     quiet: bool = False,
-    certificate_out: Optional[str] = None
-) -> Dict[str, Any]:
+    certificate_out: str | None = None,
+) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
 
@@ -163,19 +162,18 @@ def solve_instance(
         bin_path=bin_path,
         num_threads=num_threads,
         enable_archive=enable_archive,
-        archive_reset_prob=archive_reset_prob
+        archive_reset_prob=archive_reset_prob,
     )
     obs_dim = vec.obs_size
     num_actions = 15
 
     if arch.lower() == "mlp":
-        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(device)
+        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
+            device
+        )
     else:
         policy = NoyerResNetPolicy(
-            obs_dim=obs_dim,
-            num_actions=num_actions,
-            hidden_dim=hidden_dim,
-            depth=depth
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=depth
         ).to(device)
 
     optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
@@ -183,10 +181,12 @@ def solve_instance(
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
     problem_name = spec_data.get("name", "noyer_problem")
 
-    dashboard = None if quiet else PufferDashboard(
-        env_name=problem_name,
-        total_timesteps=total_timesteps,
-        model_params=param_count
+    dashboard = (
+        None
+        if quiet
+        else PufferDashboard(
+            env_name=problem_name, total_timesteps=total_timesteps, model_params=param_count
+        )
     )
 
     # Rollout storage
@@ -204,8 +204,8 @@ def solve_instance(
     epoch = 0
     start_time = time.time()
     best_loss = vec.min_loss
-    winning_tape = None
-    solved = False
+    winning_tape = [] if best_loss < 1e-4 else None
+    solved = bool(best_loss < 1e-4)
     refuted = False
     refutation_report = None
     last_min_loss = vec.archive_min_loss
@@ -213,7 +213,7 @@ def solve_instance(
     stagnation_epochs = 0
     min_stagnation_steps = 100_000
 
-    tui_stats: Dict[str, Any] = {
+    tui_stats: dict[str, Any] = {
         "steps": 0,
         "sps": 0.0,
         "epoch": 0,
@@ -261,7 +261,7 @@ def solve_instance(
                 # Check for win condition
                 if any_win:
                     tape = vec.get_first_winning_tape()
-                    if tape is not None and len(tape) > 0:
+                    if tape is not None:
                         winning_tape = tape
                         solved = True
                         break
@@ -286,7 +286,9 @@ def solve_instance(
                         nextnonterminal = 1.0 - term_buf[t + 1]
                         nextvalues = val_buf[t + 1]
                     delta = rew_buf[t] + gamma * nextvalues * nextnonterminal - val_buf[t]
-                    advantages[t] = lastgaelam = delta + gamma * gae_lambda * nextnonterminal * lastgaelam
+                    advantages[t] = lastgaelam = (
+                        delta + gamma * gae_lambda * nextnonterminal * lastgaelam
+                    )
                 returns = advantages + val_buf
 
             # Flatten batch for PPO update
@@ -351,28 +353,32 @@ def solve_instance(
             sps = float(global_step / max(elapsed, 1e-6))
             num_updates = ppo_epochs * 4
 
-            tui_stats.update({
-                "steps": global_step,
-                "sps": sps,
-                "epoch": epoch,
-                "env/current_loss": vec.avg_loss,
-                "env/min_loss": best_loss,
-                "env/archive_cells": vec.archive_cells,
-                "env/archive_min": vec.archive_min_loss,
-                "env/wins": 1 if solved else 0,
-                "env/episode_return": rew_buf.sum(dim=0).mean().item(),
-                "loss/policy": p_loss_epoch / num_updates,
-                "loss/value": v_loss_epoch / num_updates,
-                "loss/entropy": ent_epoch / num_updates,
-                "perf/rollout": rollout_time,
-                "perf/train": train_time,
-            })
+            tui_stats.update(
+                {
+                    "steps": global_step,
+                    "sps": sps,
+                    "epoch": epoch,
+                    "env/current_loss": vec.avg_loss,
+                    "env/min_loss": best_loss,
+                    "env/archive_cells": vec.archive_cells,
+                    "env/archive_min": vec.archive_min_loss,
+                    "env/wins": 1 if solved else 0,
+                    "env/episode_return": rew_buf.sum(dim=0).mean().item(),
+                    "loss/policy": p_loss_epoch / num_updates,
+                    "loss/value": v_loss_epoch / num_updates,
+                    "loss/entropy": ent_epoch / num_updates,
+                    "perf/rollout": rollout_time,
+                    "perf/train": train_time,
+                }
+            )
 
             # Check for GPU memory
             if device.type == "cuda":
                 tui_stats["gpu_pct"] = 100.0 * (train_time / max(rollout_time + train_time, 1e-6))
-                tui_stats["vram_used_gb"] = torch.cuda.memory_allocated() / (1024 ** 3)
-                tui_stats["vram_total_gb"] = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                tui_stats["vram_used_gb"] = torch.cuda.memory_allocated() / (1024**3)
+                tui_stats["vram_total_gb"] = torch.cuda.get_device_properties(0).total_memory / (
+                    1024**3
+                )
 
             # Live TUI update
             if dashboard is not None:

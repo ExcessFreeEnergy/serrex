@@ -6,7 +6,6 @@ SRC_DIR = src
 INC_DIR = include
 BIN_DIR = bin
 TEST_DIR = tests
-OCEAN_DIR = ocean/noyer
 
 OBJS = $(BIN_DIR)/engine.o $(BIN_DIR)/rewriter.o $(BIN_DIR)/noyer_vec.o
 LIB_SHARED = $(BIN_DIR)/libnoyer.so
@@ -16,9 +15,9 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_symplectic_16 \
             $(BIN_DIR)/test_putnam_1986_b6
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16 $(BIN_DIR)/seethestars
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16
 
-.PHONY: all clean test build_test_fixtures
+.PHONY: all clean test build_test_fixtures constellation lint lint-c lint-py
 
 all: $(BIN_DIR) $(ALL_TARGETS)
 
@@ -31,12 +30,11 @@ $(BIN_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h 
 $(BIN_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/rewriter.c -o $@
 
-$(BIN_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h $(OCEAN_DIR)/noyer.h | $(BIN_DIR)
+$(BIN_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h | $(BIN_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer_vec.c -o $@
 
 $(LIB_SHARED): $(OBJS) | $(BIN_DIR)
 	$(CC) -shared $(OBJS) $(LDFLAGS) -o $@
-
 
 $(BIN_DIR)/test_noyer_c: $(TEST_DIR)/test_noyer_c.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_noyer_c.c $(OBJS) $(LDFLAGS) -o $@
@@ -50,14 +48,16 @@ $(BIN_DIR)/test_symplectic_16: $(TEST_DIR)/test_symplectic_16.c $(OBJS) | $(BIN_
 $(BIN_DIR)/test_putnam_1986_b6: $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) $(LDFLAGS) -o $@
 
-$(BIN_DIR)/noyer_demo: $(OCEAN_DIR)/noyer.c $(OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(OCEAN_DIR)/noyer.c $(LDFLAGS) -o $@
+$(BIN_DIR)/noyer_demo: $(SRC_DIR)/demo.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(SRC_DIR)/demo.c $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/bench_sps: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/bench_sps_16: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+
+constellation: $(BIN_DIR)/seethestars
 
 $(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellation/cJSON.c | $(BIN_DIR)
 	$(CC) -O2 vendor/constellation/constellation.c vendor/constellation/cJSON.c \
@@ -66,8 +66,8 @@ $(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellatio
 
 build_test_fixtures:
 	@mkdir -p build/problems
-	@uv run python scripts/problem_compiler.py --spec problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/problems/putnam_1986_b6.c
-	@uv run python scripts/problem_compiler.py --spec problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/problems/jacobson_dim8.c
+	@uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/problems/putnam_1986_b6.c
+	@uv run noyer compile problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/problems/jacobson_dim8.c
 
 test: all build_test_fixtures $(TEST_BINS)
 	@echo "Running test_noyer_c..."
@@ -81,6 +81,24 @@ test: all build_test_fixtures $(TEST_BINS)
 	@uv run python tests/test_deep_horizon.py
 	@echo "All tests passed successfully!"
 
+lint-c:
+	@echo "Running strict C compiler check (-Werror)..."
+	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/engine.c -o /dev/null
+	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/rewriter.c -o /dev/null
+	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/noyer_vec.c -o /dev/null
+	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/demo.c -o /dev/null
+	@echo "Running clang-tidy checks on C sources..."
+	@clang-tidy src/engine.c src/rewriter.c src/noyer_vec.c src/demo.c -- -Iinclude -fopenmp -mavx2 -mfma
+	@echo "C linting passed cleanly!"
+
+lint-py:
+	@echo "Running ruff linter and format checks..."
+	uv run ruff check src/ tests/ scripts/
+	uv run ruff format --check src/ tests/ scripts/
+	@echo "Python linting passed cleanly!"
+
+lint: lint-c lint-py
+	@echo "All lint checks passed successfully!"
 
 clean:
 	rm -rf $(BIN_DIR)
