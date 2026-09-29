@@ -1,0 +1,325 @@
+// Problem Statement: Positive Semidefinite Products.
+// Conjecture: If A and B are real symmetric positive definite matrices, is AB necessarily symmetric positive definite?
+// False: AB is not symmetric unless A and B commute.
+// Noyer certifies this counterexample via asymmetry / non-commuting observable obstruction.
+{
+  "problem_id": 1013,
+  "name": "positive_semidefinite_products_counterexample",
+  "active_dim": 8,
+  "transform_type": "TRANSFORM_CONJUGACY_PAIR",
+  "loss_mode": "LOSS_SPECTRAL_DIAGONAL",
+  "max_steps": 64,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    3,
+    4,
+    1,
+    2,
+    6,
+    5,
+    8,
+    7,
+    10,
+    9,
+    12,
+    11,
+    14,
+    13
+  ],
+  "canonical_a": [
+    [
+      8.0,
+      7.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      7.0,
+      8.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "canonical_b": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "target_mask": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Matrix Theory / Positive Definite Matrices",
+    "theorem_statement": "The product of two symmetric positive definite matrices is symmetric positive definite.",
+    "statement": "The product of two symmetric positive definite matrices is symmetric positive definite.",
+    "basis": [
+      {
+        "index": 0,
+        "symbol": "e_0",
+        "meaning": "Coordinate basis 0"
+      },
+      {
+        "index": 1,
+        "symbol": "e_1",
+        "meaning": "Coordinate basis 1"
+      },
+      {
+        "index": 2,
+        "symbol": "e_2",
+        "meaning": "Coordinate basis 2"
+      },
+      {
+        "index": 3,
+        "symbol": "e_3",
+        "meaning": "Coordinate basis 3"
+      },
+      {
+        "index": 4,
+        "symbol": "e_4",
+        "meaning": "Coordinate basis 4"
+      },
+      {
+        "index": 5,
+        "symbol": "e_5",
+        "meaning": "Coordinate basis 5"
+      },
+      {
+        "index": 6,
+        "symbol": "e_6",
+        "meaning": "Coordinate basis 6"
+      },
+      {
+        "index": 7,
+        "symbol": "e_7",
+        "meaning": "Coordinate basis 7"
+      }
+    ],
+    "loss_semantics": "Off-diagonal symmetry norm measures self-adjointness.",
+    "target_invariant_meaning": "Non-symmetric product AB != (AB)^T forms an invariant obstruction under orthogonal similarity."
+  }
+}

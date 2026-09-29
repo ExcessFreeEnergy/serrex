@@ -68,10 +68,15 @@ def solve_single_problem(
         console.print(
             f"      Compiled [bold green]{name}[/bold green] (Dim {dim}, Mode {loss_mode_name})"
         )
-        console.print(
-            f"      Generated binary: [magenta]{bin_path}[/magenta] ({meta['size_bytes']} bytes)"
-        )
-        console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
+        if bin_path:
+            console.print(
+                f"      Generated binary: [magenta]{bin_path}[/magenta] ({meta['size_bytes']} bytes)"
+            )
+            console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
+        else:
+            console.print(
+                f"      GPU Native Descriptor (Dim {dim} > 16; executed exclusively via CUDA Tensor Cores)"
+            )
 
     certs_dir = build_dir / "certs" if build_dir.name != "certs" else build_dir
     certs_dir.mkdir(parents=True, exist_ok=True)

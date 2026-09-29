@@ -215,7 +215,7 @@ def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarra
 
 def validate_algebra(dim: int, gens: list, inv_table: list):
     """Strict mathematical validation of dimension, invertibility, and non-singularity."""
-    assert dim in [8, 16], f"AVX2 kernel requires dim in [8, 16], got {dim}"
+    assert dim in [8, 16, 64], f"Supported dimensions are [8, 16, 64], got {dim}"
     assert len(gens) == NUM_OPCODES, f"Expected {NUM_OPCODES} generators, got {len(gens)}"
     assert len(inv_table) == NUM_OPCODES, (
         f"Expected {NUM_OPCODES} inverse entries, got {len(inv_table)}"
@@ -427,7 +427,12 @@ def export_to_json(
 def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int = 64):
     """Parses JSON specification into validated problem matrices."""
     raw_dim = int(spec_data.get("active_dim", default_dim))
-    dim = 8 if raw_dim <= 8 else 16
+    if raw_dim <= 8:
+        dim = 8
+    elif raw_dim <= 16:
+        dim = 16
+    else:
+        dim = raw_dim
 
     problem_id = int(spec_data.get("problem_id", 1))
     benchmark_id = int(spec_data.get("benchmark_id", 0))
@@ -440,7 +445,12 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     lm_str = spec_data.get("loss_mode", "LOSS_LIE_SOLVABILITY")
     loss_mode = LOSS_MAP.get(lm_str, LOSS_LIE_SOLVABILITY)
 
-    inv_table = list(spec_data.get("inverse_table", INVERSE_TABLE_SOLVABLE))
+    default_inv = (
+        INVERSE_TABLE_SOLVABLE
+        if transform_type == TRANSFORM_CONJUGACY_PAIR
+        else INVERSE_TABLE_SYMPLECTIC
+    )
+    inv_table = list(spec_data.get("inverse_table", default_inv))
 
     a_raw = np.array(spec_data.get("canonical_a", np.eye(raw_dim)), dtype=np.float32)
     b_raw = np.array(spec_data.get("canonical_b", np.eye(raw_dim)), dtype=np.float32)
@@ -528,77 +538,88 @@ def compile_problem_spec(
         name,
     ) = prob
 
-    if out_bin is not None:
-        bin_path = Path(out_bin)
-        bin_path.parent.mkdir(parents=True, exist_ok=True)
+    if dim <= 16:
+        if out_bin is not None:
+            bin_path = Path(out_bin)
+            bin_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            bin_path = prob_dir / f"{name}.bin"
+
+        if out_c is not None:
+            c_path = Path(out_c)
+            c_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            c_path = gen_dir / f"{name}.c"
+
+        bin_bytes = serialize_problem(
+            problem_id,
+            dim,
+            transform_type,
+            loss_mode,
+            max_steps,
+            benchmark_id,
+            inv_table,
+            state_a,
+            state_b,
+            target_mask,
+            gens,
+            base_norm,
+            is_instance=is_instance,
+        )
+
+        with open(bin_path, "wb") as f:
+            f.write(bin_bytes)
+
+        # If input is a file path and its stem differs from spec name, write an alias copy
+        if isinstance(spec_input, (str, Path)) and out_bin is None:
+            stem = Path(spec_input).stem
+            alias_bin = prob_dir / f"{stem}.bin"
+            if alias_bin != bin_path:
+                with open(alias_bin, "wb") as f:
+                    f.write(bin_bytes)
+
+        c_code = export_to_c(
+            problem_id,
+            dim,
+            transform_type,
+            loss_mode,
+            max_steps,
+            benchmark_id,
+            inv_table,
+            state_a,
+            state_b,
+            target_mask,
+            gens,
+            base_norm,
+            is_instance=is_instance,
+        )
+
+        with open(c_path, "w") as f:
+            f.write(c_code)
+
+        if isinstance(spec_input, (str, Path)) and out_c is None:
+            stem = Path(spec_input).stem
+            alias_c = gen_dir / f"{stem}.c"
+            if alias_c != c_path:
+                with open(alias_c, "w") as f:
+                    f.write(c_code)
+
+        str_bin = str(bin_path)
+        str_c = str(c_path)
+        size_bytes = len(bin_bytes)
     else:
-        bin_path = prob_dir / f"{name}.bin"
-
-    if out_c is not None:
-        c_path = Path(out_c)
-        c_path.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        c_path = gen_dir / f"{name}.c"
-
-    bin_bytes = serialize_problem(
-        problem_id,
-        dim,
-        transform_type,
-        loss_mode,
-        max_steps,
-        benchmark_id,
-        inv_table,
-        state_a,
-        state_b,
-        target_mask,
-        gens,
-        base_norm,
-        is_instance=is_instance,
-    )
-
-    with open(bin_path, "wb") as f:
-        f.write(bin_bytes)
-
-    # If input is a file path and its stem differs from spec name, write an alias copy
-    if isinstance(spec_input, (str, Path)) and out_bin is None:
-        stem = Path(spec_input).stem
-        alias_bin = prob_dir / f"{stem}.bin"
-        if alias_bin != bin_path:
-            with open(alias_bin, "wb") as f:
-                f.write(bin_bytes)
-
-    c_code = export_to_c(
-        problem_id,
-        dim,
-        transform_type,
-        loss_mode,
-        max_steps,
-        benchmark_id,
-        inv_table,
-        state_a,
-        state_b,
-        target_mask,
-        gens,
-        base_norm,
-        is_instance=is_instance,
-    )
-
-    with open(c_path, "w") as f:
-        f.write(c_code)
-
-    if isinstance(spec_input, (str, Path)) and out_c is None:
-        stem = Path(spec_input).stem
-        alias_c = gen_dir / f"{stem}.c"
-        if alias_c != c_path:
-            with open(alias_c, "w") as f:
-                f.write(c_code)
+        # GPU problem (d > 16, e.g. d=64)
+        validate_algebra(dim, gens, inv_table)
+        str_bin = ""
+        str_c = ""
+        size_bytes = 0
 
     return {
         "problem_id": problem_id,
         "name": name,
         "active_dim": dim,
-        "bin_path": str(bin_path),
-        "c_path": str(c_path),
+        "bin_path": str_bin,
+        "c_path": str_c,
         "transform_type": transform_type,
         "loss_mode": loss_mode,
         "max_steps": max_steps,
@@ -611,6 +632,6 @@ def compile_problem_spec(
         "target_mask": target_mask.tolist(),
         "generators": [g.tolist() for g in gens],
         "num_opcodes": NUM_OPCODES,
-        "size_bytes": len(bin_bytes),
+        "size_bytes": size_bytes,
         "semantic_dictionary": spec_data.get("semantic_dictionary", {}),
     }

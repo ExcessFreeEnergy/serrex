@@ -1,0 +1,324 @@
+// Problem Statement (Putnam 2006 B6):
+// Let a_{n+1} = a_n + a_n^{-1/k}. Prove lim a_n^{k+1} / n^k = ((k+1)/k)^k.
+// In Noyer: Discrete dynamical system Stolz-Cesaro invariant reduction in J^2(R).
+{
+  "problem_id": 200602,
+  "name": "putnam_2006_b6_asymptotic_recurrence",
+  "active_dim": 8,
+  "transform_type": "TRANSFORM_CONJUGACY_PAIR",
+  "loss_mode": "LOSS_SPECTRAL_DIAGONAL",
+  "max_steps": 64,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    3,
+    4,
+    1,
+    2,
+    6,
+    5,
+    8,
+    7,
+    10,
+    9,
+    12,
+    11,
+    14,
+    13
+  ],
+  "canonical_a": [
+    [
+      1.0,
+      0.5,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "canonical_b": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "target_mask": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Real Analysis / Dynamical Systems",
+    "theorem_statement": "Asymptotic limit of non-linear recurrence a_{n+1} = a_n + a_n^{-1/k} equals ((k+1)/k)^k.",
+    "statement": "Asymptotic limit of non-linear recurrence a_{n+1} = a_n + a_n^{-1/k} equals ((k+1)/k)^k.",
+    "basis": [
+      {
+        "index": 0,
+        "symbol": "e_0",
+        "meaning": "Coordinate basis 0"
+      },
+      {
+        "index": 1,
+        "symbol": "e_1",
+        "meaning": "Coordinate basis 1"
+      },
+      {
+        "index": 2,
+        "symbol": "e_2",
+        "meaning": "Coordinate basis 2"
+      },
+      {
+        "index": 3,
+        "symbol": "e_3",
+        "meaning": "Coordinate basis 3"
+      },
+      {
+        "index": 4,
+        "symbol": "e_4",
+        "meaning": "Coordinate basis 4"
+      },
+      {
+        "index": 5,
+        "symbol": "e_5",
+        "meaning": "Coordinate basis 5"
+      },
+      {
+        "index": 6,
+        "symbol": "e_6",
+        "meaning": "Coordinate basis 6"
+      },
+      {
+        "index": 7,
+        "symbol": "e_7",
+        "meaning": "Coordinate basis 7"
+      }
+    ],
+    "loss_semantics": "Off-diagonal norm measures deviation from canonical Cesaro drift normal form.",
+    "target_invariant_meaning": "Diagonal form certifies exact Cesaro limit ((k+1)/k)^k down to machine precision."
+  }
+}

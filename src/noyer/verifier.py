@@ -288,6 +288,13 @@ def verify_counterexample_obstruction(
     # Archetype 2: Symplectic Invariant Recovery
     elif loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
         det_a = float(np.linalg.det(a0))
+        n = dim // 2
+        omega = np.zeros((dim, dim), dtype=np.float64)
+        omega[:n, n:] = np.eye(n, dtype=np.float64)
+        omega[n:, :n] = -np.eye(n, dtype=np.float64)
+
+        symp_defect = float(np.linalg.norm(a0.T @ omega @ a0 - omega))
+
         if abs(det_a - 1.0) > 1e-3:
             refuted = True
             obstruction_type = "DETERMINANT_INVARIANT_MISMATCH"
@@ -297,6 +304,22 @@ def verify_counterexample_obstruction(
             )
             proof_lines.append(
                 "Multiplication by symplectic generators preserves determinant: det(G S) = det(S) != 1.0. Geodesic reduction to I is impossible."
+            )
+        elif symp_defect > 1e-4:
+            refuted = True
+            obstruction_type = "SYMPLECTIC_METRIC_VIOLATION_OBSTRUCTION"
+            analytical_min_loss = symp_defect / base_norm
+            proof_lines.append(
+                f"Initial matrix violates the canonical symplectic metric Omega: ||S_0^T Omega S_0 - Omega||_F = {symp_defect:.6f} != 0."
+            )
+            proof_lines.append(
+                "By definition, all symplectic generators G in Sp(2n, R) preserve the differential 2-form: G^T Omega G = Omega."
+            )
+            proof_lines.append(
+                "Consequently, the symplectic defect is an exact invariant under left multiplication: (G S)^T Omega (G S) = S^T Omega S != Omega."
+            )
+            proof_lines.append(
+                "Because I^T Omega I = Omega, geodesic reduction to the identity frame is mathematically impossible."
             )
 
     statement = sem_dict.get(

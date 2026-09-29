@@ -191,6 +191,7 @@ def solve_instance(
         vec = NoyerCudaVecEnv(
             num_envs=num_envs,
             bin_path=bin_path,
+            spec_data=spec_data,
             device=device,
             dim=spec_dim,
             max_steps=max_steps,

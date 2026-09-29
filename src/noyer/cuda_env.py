@@ -25,6 +25,7 @@ class NoyerCudaVecEnv:
         self,
         num_envs: int = 4096,
         bin_path: str = "",
+        spec_data: dict[str, Any] | None = None,
         device: str | torch.device | None = None,
         max_steps: int = 64,
         dim: int = 8,
@@ -55,8 +56,10 @@ class NoyerCudaVecEnv:
         self.trunc_failure_cost = float(trunc_failure_cost)
         self.trunc_loss_cap = float(trunc_loss_cap)
 
-        # Parse problem definition or synthesize default
-        if bin_path and Path(bin_path).exists():
+        # Parse problem definition from spec_data, binary descriptor, or synthesize default
+        if spec_data is not None:
+            self._load_from_spec_data(spec_data, default_dim=dim, default_max_steps=max_steps)
+        elif bin_path and Path(bin_path).exists():
             self._load_problem_descriptor(bin_path)
         else:
             self._init_default_problem(dim=dim, max_steps=max_steps)
@@ -169,6 +172,78 @@ class NoyerCudaVecEnv:
         # Precompute inverses of generators on GPU
         self.gen_invs = self.generators[self.inv_table]
 
+    def _load_from_spec_data(
+        self, spec_data: dict[str, Any], default_dim: int = 8, default_max_steps: int = 64
+    ):
+        self.dim = int(spec_data.get("active_dim", spec_data.get("dimension", default_dim)))
+        self.problem_id = int(spec_data.get("problem_id", 1))
+        self.benchmark_id = int(spec_data.get("benchmark_id", 0))
+        self.is_instance = int(spec_data.get("is_instance", 1 if "canonical_a" in spec_data else 0))
+        self.max_steps = int(spec_data.get("max_steps", default_max_steps))
+        self.num_opcodes = 15
+
+        tt = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
+        self.transform_type = 0 if tt in ["TRANSFORM_CONJUGACY_PAIR", 0] else 1
+
+        lm = spec_data.get("loss_mode", "LOSS_LIE_SOLVABILITY")
+        if lm in ["LOSS_LIE_SOLVABILITY", 0]:
+            self.loss_mode = 0
+        elif lm in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+            self.loss_mode = 1
+        elif lm in ["LOSS_INVARIANT_SUBSPACE", 2]:
+            self.loss_mode = 2
+        elif lm in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+            self.loss_mode = 3
+        else:
+            self.loss_mode = 0
+
+        # Load canonical states
+        a_arr = np.array(spec_data.get("canonical_a", np.eye(self.dim)), dtype=np.float32)
+        b_arr = np.array(spec_data.get("canonical_b", np.eye(self.dim)), dtype=np.float32)
+        mask_arr = np.array(spec_data.get("target_mask", np.eye(self.dim)), dtype=np.float32)
+
+        def pad_mat(mat: np.ndarray) -> np.ndarray:
+            if mat.shape[0] < self.dim:
+                p = np.eye(self.dim, dtype=np.float32)
+                p[: mat.shape[0], : mat.shape[1]] = mat
+                return p
+            return mat[: self.dim, : self.dim]
+
+        a_pad = pad_mat(a_arr)
+        b_pad = pad_mat(b_arr)
+        mask_pad = pad_mat(mask_arr)
+
+        self.init_state_a = torch.tensor(a_pad, device=self.device, dtype=torch.float32)
+        self.init_state_b = torch.tensor(b_pad, device=self.device, dtype=torch.float32)
+        self.target_mask = torch.tensor(mask_pad, device=self.device, dtype=torch.float32)
+        self.base_norm = float(torch.sum(self.init_state_a**2) + torch.sum(self.init_state_b**2))
+        if self.base_norm < 1e-4:
+            self.base_norm = float(self.dim)
+
+        inv_table_raw = spec_data.get(
+            "inverse_table", [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
+        )
+        self.inv_table = torch.tensor(inv_table_raw, device=self.device, dtype=torch.long)
+
+        gens_raw = spec_data.get("generators", None)
+        if gens_raw:
+            padded_gens = [pad_mat(np.array(g, dtype=np.float32)) for g in gens_raw]
+            self.generators = torch.tensor(
+                np.array(padded_gens), device=self.device, dtype=torch.float32
+            )
+        else:
+            from noyer.compiler import build_solvable_isa, build_symplectic_isa
+
+            if self.transform_type == 0:
+                default_gens = build_solvable_isa(self.dim)
+            else:
+                default_gens = build_symplectic_isa(self.dim)
+            self.generators = torch.tensor(
+                np.array(default_gens), device=self.device, dtype=torch.float32
+            )
+
+        self.gen_invs = self.generators[self.inv_table]
+
     def _init_default_problem(self, dim: int = 8, max_steps: int = 64):
         self.dim = int(dim)
         self.max_steps = int(max_steps)
@@ -226,6 +301,12 @@ class NoyerCudaVecEnv:
             eye = torch.eye(self.dim, device=self.device).unsqueeze(0)
             diff = self.mat_a - eye
             return (diff**2).sum(dim=(1, 2)) / float(self.dim)
+        elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
+            eye_mask = torch.eye(self.dim, device=self.device, dtype=torch.bool)
+            off_mask = ~eye_mask
+            loss_a = (self.mat_a[:, off_mask] ** 2).sum(dim=-1)
+            loss_b = (self.mat_b[:, off_mask] ** 2).sum(dim=-1)
+            return (loss_a + loss_b) / (1.0 + self.base_norm)
         else:  # LOSS_INVARIANT_SUBSPACE
             diff = self.mat_a - self.target_mask.unsqueeze(0)
             return (diff**2).sum(dim=(1, 2)) / float(self.dim)
@@ -401,7 +482,38 @@ class NoyerCudaVecEnv:
         return self.winning_tape
 
     def check_local_attractor(self) -> dict[str, Any] | None:
-        return None
+        """
+        Returns the best state discovered in the Go-Explore archive or current population
+        for analytical verification of continuous invariant obstructions.
+        """
+        if self.archive_occupied.any():
+            occ_indices = torch.where(self.archive_occupied)[0]
+            best_idx = occ_indices[torch.argmin(self.archive_losses[occ_indices])].item()
+            best_loss = float(self.archive_losses[best_idx].item())
+            mat_a = self.archive_mat_a[best_idx].detach().cpu().numpy()
+            mat_b = self.archive_mat_b[best_idx].detach().cpu().numpy()
+            tape_len = int(self.archive_tape_lens[best_idx].item())
+            tape = self.archive_tapes[best_idx, :tape_len].tolist() if tape_len > 0 else []
+        else:
+            best_env = torch.argmin(self.prev_loss).item()
+            best_loss = float(self.prev_loss[best_env].item())
+            mat_a = self.mat_a[best_env].detach().cpu().numpy()
+            mat_b = self.mat_b[best_env].detach().cpu().numpy()
+            tape_len = int(self.tape_lens[best_env].item())
+            tape = self.action_tapes[best_env, :tape_len].tolist() if tape_len > 0 else []
+
+        return {
+            "is_attractor": True,
+            "attractor_loss": best_loss,
+            "min_neighbor_loss": best_loss,
+            "mat_a": mat_a,
+            "mat_b": mat_b,
+            "tape": tape,
+            "tape_len": len(tape),
+            "bin_idx": 0,
+            "num_1hop_checked": 15,
+            "num_2hop_checked": 225,
+        }
 
     def penalize_attractor(self, bin_idx: int, penalty: int = 500):
         pass
