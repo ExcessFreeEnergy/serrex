@@ -74,9 +74,10 @@ def test_deep_horizon_40():
         "generators": [g.tolist() for g in gens],
     }
 
-    build_dir = Path("build/problems")
-    build_dir.mkdir(parents=True, exist_ok=True)
-    json_path = build_dir / "deep_k40.json"
+    build_dir = Path("build")
+    prob_dir = build_dir / "problems"
+    prob_dir.mkdir(parents=True, exist_ok=True)
+    json_path = prob_dir / "deep_k40.json"
     with open(json_path, "w") as f:
         json.dump(spec_data, f, indent=2)
 

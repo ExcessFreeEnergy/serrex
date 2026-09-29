@@ -34,10 +34,15 @@ class NoyerVecEnv:
         # Locate libnoyer.so
         if so_path is None:
             pkg_root = Path(__file__).resolve().parent.parent.parent
-            so_candidate = pkg_root / "bin" / "libnoyer.so"
-            if not so_candidate.exists():
+            candidates = [
+                pkg_root / "lib" / "libnoyer.so",
+                pkg_root / "build" / "lib" / "libnoyer.so",
+                pkg_root / "bin" / "libnoyer.so",
+            ]
+            so_candidate = next((c for c in candidates if c.exists()), None)
+            if so_candidate is None:
                 raise FileNotFoundError(
-                    f"Could not find libnoyer.so at {so_candidate}. Run 'make' first."
+                    f"Could not find libnoyer.so at {candidates[0]}. Run 'make' first."
                 )
             so_path = str(so_candidate)
 

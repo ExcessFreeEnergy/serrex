@@ -5,35 +5,41 @@ LDFLAGS ?= -lm -fopenmp
 SRC_DIR = src
 INC_DIR = include
 BIN_DIR = bin
+LIB_DIR = lib
+OBJ_DIR = build/obj
 TEST_DIR = tests
+BENCH_DIR = bench
 
-OBJS = $(BIN_DIR)/engine.o $(BIN_DIR)/rewriter.o $(BIN_DIR)/noyer_vec.o
-LIB_SHARED = $(BIN_DIR)/libnoyer.so
+OBJS = $(OBJ_DIR)/engine.o $(OBJ_DIR)/rewriter.o $(OBJ_DIR)/noyer_vec.o
+LIB_SHARED = $(LIB_DIR)/libnoyer.so
 
 TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_lie_solvability \
             $(BIN_DIR)/test_symplectic_16 \
             $(BIN_DIR)/test_putnam_1986_b6
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BIN_DIR)/noyer_demo $(BIN_DIR)/bench_sps $(BIN_DIR)/bench_sps_16
+BENCH_BINS = $(BIN_DIR)/bench_sps \
+             $(BIN_DIR)/bench_sps_16
+
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS) $(BIN_DIR)/noyer_demo
 
 .PHONY: all clean test build_test_fixtures constellation lint lint-c lint-py
 
-all: $(BIN_DIR) $(ALL_TARGETS)
+all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
-$(BIN_DIR):
-	mkdir -p $(BIN_DIR)
+$(BIN_DIR) $(LIB_DIR) $(OBJ_DIR):
+	mkdir -p $@
 
-$(BIN_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h | $(BIN_DIR)
+$(OBJ_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/engine.c -o $@
 
-$(BIN_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(BIN_DIR)
+$(OBJ_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/rewriter.c -o $@
 
-$(BIN_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h | $(BIN_DIR)
+$(OBJ_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer_vec.c -o $@
 
-$(LIB_SHARED): $(OBJS) | $(BIN_DIR)
+$(LIB_SHARED): $(OBJS) | $(LIB_DIR)
 	$(CC) -shared $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/test_noyer_c: $(TEST_DIR)/test_noyer_c.c $(OBJS) | $(BIN_DIR)
@@ -51,11 +57,11 @@ $(BIN_DIR)/test_putnam_1986_b6: $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) | $(BI
 $(BIN_DIR)/noyer_demo: $(SRC_DIR)/demo.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(SRC_DIR)/demo.c $(OBJS) $(LDFLAGS) -o $@
 
-$(BIN_DIR)/bench_sps: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+$(BIN_DIR)/bench_sps: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(BENCH_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
 
-$(BIN_DIR)/bench_sps_16: $(TEST_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(TEST_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+$(BIN_DIR)/bench_sps_16: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(BENCH_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
 
 constellation: $(BIN_DIR)/seethestars
 
@@ -65,9 +71,9 @@ $(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellatio
 		-lraylib -lGL -lX11 -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
 
 build_test_fixtures:
-	@mkdir -p build/problems
-	@uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/problems/putnam_1986_b6.c
-	@uv run noyer compile problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/problems/jacobson_dim8.c
+	@mkdir -p build/problems build/gen build/certs
+	@uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/gen/putnam_1986_b6.c
+	@uv run noyer compile problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/gen/jacobson_dim8.c
 
 test: all build_test_fixtures $(TEST_BINS)
 	@echo "Running test_noyer_c..."
@@ -101,4 +107,4 @@ lint: lint-c lint-py
 	@echo "All lint checks passed successfully!"
 
 clean:
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) $(LIB_DIR) build/

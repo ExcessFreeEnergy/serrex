@@ -72,10 +72,12 @@ def solve_single_problem(
         )
         console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
 
+    certs_dir = build_dir / "certs" if build_dir.name != "certs" else build_dir
+    certs_dir.mkdir(parents=True, exist_ok=True)
     cert_out = (
         args.out
         if (hasattr(args, "out") and args.out and not is_batch)
-        else str(build_dir / f"{name}_certificate.json")
+        else str(certs_dir / f"{name}_certificate.json")
     )
 
     if not is_batch:
@@ -259,7 +261,11 @@ def bench_command(args):
     num_threads = args.threads
 
     bin_name = "bench_sps_16" if dim > 8 else "bench_sps"
-    bin_path = Path("bin") / bin_name
+    candidates = [
+        Path("bin") / bin_name,
+        Path("build") / "bin" / bin_name,
+    ]
+    bin_path = next((c for c in candidates if c.exists()), candidates[0])
     if not bin_path.exists():
         console.print(f"[yellow]Building {bin_name} binary...[/yellow]")
         subprocess.run(["make", f"bin/{bin_name}"], check=True)
@@ -384,7 +390,10 @@ def main():
         help="Directory for experiment run logs (default: 'experiments')",
     )
     solve_parser.add_argument(
-        "--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts"
+        "--build-dir",
+        type=str,
+        default="build",
+        help="Base build directory for artifacts (default: 'build')",
     )
     solve_parser.add_argument(
         "--out", type=str, default=None, help="Output certificate report JSON path (single problem)"
@@ -401,7 +410,10 @@ def main():
         help="Path(s) to JSON problem specifications or directories",
     )
     compile_parser.add_argument(
-        "--build-dir", type=str, default="build/problems", help="Build directory for .bin artifacts"
+        "--build-dir",
+        type=str,
+        default="build",
+        help="Base build directory for artifacts (default: 'build')",
     )
     compile_parser.add_argument(
         "--out", type=str, default=None, help="Explicit output .bin file path (single file mode)"

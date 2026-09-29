@@ -486,16 +486,16 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
 
 def compile_problem_spec(
     spec_input: str | Path | dict[str, Any],
-    build_dir: str | Path = "build/problems",
+    build_dir: str | Path = "build",
     out_bin: str | Path | None = None,
     out_c: str | Path | None = None,
 ) -> dict[str, Any]:
     """
-    Compiles a problem specification into .bin and .c artifacts in build_dir.
+    Compiles a problem specification into .bin (in build/problems) and .c (in build/gen) artifacts.
 
     Args:
         spec_input: Path to JSON specification file, or dict containing the specification.
-        build_dir: Directory where compiled .bin and .c files will be written.
+        build_dir: Base directory where artifacts will be written (default: 'build').
         out_bin: Optional explicit path for the generated .bin file.
         out_c: Optional explicit path for the generated .c file.
 
@@ -505,7 +505,10 @@ def compile_problem_spec(
     spec_data = load_json_spec(spec_input)
 
     build_path = Path(build_dir)
-    build_path.mkdir(parents=True, exist_ok=True)
+    prob_dir = build_path if build_path.name == "problems" else (build_path / "problems")
+    gen_dir = build_path if build_path.name == "gen" else (build_path / "gen")
+    prob_dir.mkdir(parents=True, exist_ok=True)
+    gen_dir.mkdir(parents=True, exist_ok=True)
 
     prob = compile_spec(spec_data)
     (
@@ -529,13 +532,13 @@ def compile_problem_spec(
         bin_path = Path(out_bin)
         bin_path.parent.mkdir(parents=True, exist_ok=True)
     else:
-        bin_path = build_path / f"{name}.bin"
+        bin_path = prob_dir / f"{name}.bin"
 
     if out_c is not None:
         c_path = Path(out_c)
         c_path.parent.mkdir(parents=True, exist_ok=True)
     else:
-        c_path = build_path / f"{name}.c"
+        c_path = gen_dir / f"{name}.c"
 
     bin_bytes = serialize_problem(
         problem_id,
@@ -559,7 +562,7 @@ def compile_problem_spec(
     # If input is a file path and its stem differs from spec name, write an alias copy
     if isinstance(spec_input, (str, Path)) and out_bin is None:
         stem = Path(spec_input).stem
-        alias_bin = build_path / f"{stem}.bin"
+        alias_bin = prob_dir / f"{stem}.bin"
         if alias_bin != bin_path:
             with open(alias_bin, "wb") as f:
                 f.write(bin_bytes)
@@ -585,7 +588,7 @@ def compile_problem_spec(
 
     if isinstance(spec_input, (str, Path)) and out_c is None:
         stem = Path(spec_input).stem
-        alias_c = build_path / f"{stem}.c"
+        alias_c = gen_dir / f"{stem}.c"
         if alias_c != c_path:
             with open(alias_c, "w") as f:
                 f.write(c_code)

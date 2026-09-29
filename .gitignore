@@ -11,6 +11,7 @@ __pycache__/
 *.so
 *.a
 bin/
+lib/
 build/
 
 # Mathematical problem generated artifacts (c, bin, models, certificates)

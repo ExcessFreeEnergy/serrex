@@ -47,6 +47,16 @@ noyer/
 │   ├── engine.h            # AVX2 matmul and group action dispatch
 │   ├── rewriter.h          # Online peephole rewrite tape manager
 │   └── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
+├── bin/                    # Standalone executables only (noyer_demo, bench_sps, test_*)
+├── lib/                    # Shared libraries (libnoyer.so)
+├── build/                  # Disposable compiler/pipeline workspace (.gitignore)
+│   ├── obj/                # Intermediate compilation units (engine.o, rewriter.o, noyer_vec.o)
+│   ├── gen/                # Generated C problem structs (*.c)
+│   ├── certs/              # Mathematical proof certificates (*_certificate.json)
+│   └── problems/           # Binary problem descriptors (*.bin)
+├── bench/                  # Vector throughput benchmarks (bench_sps.c)
+├── tests/                  # Functional unit and integration tests
+├── include/                # Public C headers (noyer.h, noyer_core.h, engine.h...)
 ├── src/                    # High-performance C kernels & Python solver package
 │   ├── engine.c            # AVX2/FMA 8x8 unrolled matmul and generic kernels
 │   ├── rewriter.c          # Stack-based peephole rewriter
@@ -57,13 +67,12 @@ noyer/
 │       ├── solver.py       # High-speed PPO instance solver & stagnation detector
 │       ├── compiler.py     # JSON problem compiler & C struct generator
 │       ├── verifier.py     # Double-precision certifier & refutation analyzer
-│       ├── env_bridge.py   # Zero-copy ctypes bridge to libnoyer.so
+│       ├── env_bridge.py   # Zero-copy ctypes bridge to lib/libnoyer.so
 │       ├── constellation.py# Native Constellation cache compiler & launcher
 │       └── tui.py          # Dynamic PufferLib 5.0 telemetry dashboard
 ├── problems/               # Canonical mathematical problem definitions (JSON)
 ├── vendor/                 # Self-contained third-party dependencies (Constellation)
 ├── resources/              # Desktop visualizer shaders, themes, and experiment cache
-├── tests/                  # Verification test suite (C & Python)
 └── Makefile                # Standalone compilation, test, and linting system
 ```
 
