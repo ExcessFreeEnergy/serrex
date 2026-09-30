@@ -86,12 +86,16 @@ def solve_single_problem(
         else str(certs_dir / f"{name}_certificate.json")
     )
 
+    backend_name = getattr(args, "backend", "auto")
+    is_gpu = backend_name == "cuda" or (backend_name == "auto" and torch.cuda.is_available())
+    display_envs = args.envs
+    if display_envs is None:
+        display_envs = 4096 if (is_gpu and dim >= 64) else (8192 if is_gpu else 1024)
+
     if not is_batch:
-        backend_name = getattr(args, "backend", "auto")
-        is_gpu = backend_name == "cuda" or (backend_name == "auto" and torch.cuda.is_available())
         backend_desc = "CUDA Tensor Core GPU" if is_gpu else "OpenMP CPU"
         console.print(
-            f"[2/3] Launching vectorized RL solver ({args.envs} parallel environments, Backend: {backend_desc}, Arch: {args.arch})..."
+            f"[2/3] Launching vectorized RL solver ({display_envs} parallel environments, Backend: {backend_desc}, Arch: {args.arch})..."
         )
 
     t0 = time.time()
@@ -348,10 +352,16 @@ def main():
         help="Total step budget per problem (default 10,000,000)",
     )
     solve_parser.add_argument(
-        "--envs", type=int, default=1024, help="Number of parallel environments (default 1024)"
+        "--envs",
+        type=int,
+        default=None,
+        help="Number of parallel environments (default: 8192 for CUDA, 4096 for d>=64, 1024 for C)",
     )
     solve_parser.add_argument(
-        "--horizon", type=int, default=32, help="Rollout horizon length (default 32)"
+        "--horizon",
+        type=int,
+        default=None,
+        help="Rollout horizon length (default: 16 for d>=64 on CUDA, 32 otherwise)",
     )
     solve_parser.add_argument("--threads", type=int, default=16, help="OpenMP threads (default 16)")
     solve_parser.add_argument(

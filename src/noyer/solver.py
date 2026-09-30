@@ -5,6 +5,7 @@ to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI
 accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -115,8 +116,8 @@ def solve_instance(
     bin_path: str,
     spec_data: dict[str, Any],
     total_timesteps: int = 10_000_000,
-    num_envs: int = 1024,
-    horizon: int = 32,
+    num_envs: int | None = None,
+    horizon: int | None = None,
     num_threads: int = 16,
     lr: float = 3e-4,
     arch: str = "resnet",
@@ -166,6 +167,10 @@ def solve_instance(
     else:
         device = torch.device(device_str)
 
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
     spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
 
     if backend == "auto":
@@ -185,6 +190,11 @@ def solve_instance(
             f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
             f"Anything with d > 16 must run on GPU using the CUDA backend."
         )
+
+    if num_envs is None:
+        num_envs = 4096 if (use_cuda_env and spec_dim >= 64) else (8192 if use_cuda_env else 1024)
+    if horizon is None:
+        horizon = 16 if (use_cuda_env and spec_dim >= 64) else 32
 
     if use_cuda_env:
         max_steps = spec_data.get("max_steps", 64) if spec_data else 64
@@ -208,16 +218,20 @@ def solve_instance(
     obs_dim = vec.obs_size
     num_actions = 15
 
+    effective_depth = 2 if (spec_dim >= 32 and depth > 2) else depth
     if arch.lower() == "mlp":
         policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
             device
         )
     else:
         policy = NoyerResNetPolicy(
-            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=depth
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=effective_depth
         ).to(device)
 
-    optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
+    batch_size = horizon * num_envs
+    # Scale learning rate with batch size to prevent parameter shock
+    base_lr = lr * min(1.0, math.sqrt(32768.0 / max(float(batch_size), 32768.0)))
+    optimizer = optim.AdamW(policy.parameters(), lr=base_lr, eps=1e-5, weight_decay=1e-4)
 
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
     problem_name = spec_data.get("name", "noyer_problem")
@@ -316,10 +330,6 @@ def solve_instance(
                     term_buf[t] = term.to(device, non_blocking=True)
                 global_step += num_envs
 
-                cur_min = vec.min_loss
-                if cur_min < best_loss:
-                    best_loss = cur_min
-
                 # Check for win condition
                 if any_win:
                     tape = vec.get_first_winning_tape()
@@ -329,6 +339,18 @@ def solve_instance(
                             winning_tape = tape
                             solved = True
                             break
+
+            cur_min = min(vec.min_loss, vec.archive_min_loss)
+            if cur_min < best_loss:
+                best_loss = cur_min
+
+            if not solved and cur_min < 1e-4:
+                attractor = vec.check_local_attractor()
+                if attractor and attractor.get("tape"):
+                    chk = verify_certificate(spec_data, attractor["tape"])
+                    if chk.get("solved"):
+                        winning_tape = attractor["tape"]
+                        solved = True
 
             rollout_time = time.time() - rollout_start
             if solved:
@@ -365,10 +387,17 @@ def solve_instance(
             # Normalize advantages
             b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
 
+            # Cosine decay schedule across training budget
+            progress = min(1.0, float(global_step) / float(max(total_timesteps, 1)))
+            current_lr = base_lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = current_lr
+
             # Training phase
             train_start = time.time()
-            batch_size = horizon * num_envs
-            minibatch_size = batch_size // 4
+            target_mb_size = 32768
+            num_minibatches = max(4, min(32, batch_size // target_mb_size))
+            minibatch_size = max(1, batch_size // num_minibatches)
             indices = np.arange(batch_size)
 
             p_loss_epoch = 0.0
@@ -415,7 +444,7 @@ def solve_instance(
             # Update metrics
             elapsed = time.time() - start_time
             sps = float(global_step / max(elapsed, 1e-6))
-            num_updates = ppo_epochs * 4
+            num_updates = ppo_epochs * num_minibatches
 
             tui_stats.update(
                 {
@@ -498,6 +527,16 @@ def solve_instance(
                         tui_stats["status_override"] = "BACKTRACKING"
                         if dashboard is not None:
                             dashboard.render(tui_stats, force=True)
+
+        # Final invariant check if budget ended without solution
+        if not solved and not refuted and enable_counterexample:
+            attractor = vec.check_local_attractor()
+            if attractor and attractor.get("is_attractor"):
+                obstruction_report = verify_counterexample_obstruction(spec_data, attractor)
+                if obstruction_report.get("refuted"):
+                    refuted = True
+                    refutation_report = obstruction_report
+                    tui_stats["status_override"] = "REFUTED (OBSTRUCTION)"
 
     finally:
         vec.close()

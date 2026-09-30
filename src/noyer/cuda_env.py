@@ -37,6 +37,7 @@ class NoyerCudaVecEnv:
         trunc_distance_penalty: float = 1.0,
         trunc_failure_cost: float = 2.0,
         trunc_loss_cap: float = 10.0,
+        compact_obs: bool | None = None,
     ):
         if device is None:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -65,8 +66,12 @@ class NoyerCudaVecEnv:
             self._init_default_problem(dim=dim, max_steps=max_steps)
 
         self.block_size = self.dim * self.dim
+        self.compact_obs = compact_obs if compact_obs is not None else (self.dim >= 32)
+        if self.compact_obs:
+            raw_obs = 4 * self.dim + 14
+        else:
+            raw_obs = 3 * self.block_size + 10
         # Align observation size to 8 floats (32 bytes)
-        raw_obs = 3 * self.block_size + 10
         self.obs_size = ((raw_obs + 7) // 8) * 8
 
         # Allocate GPU state matrices [num_envs, dim, dim]
@@ -76,6 +81,13 @@ class NoyerCudaVecEnv:
         self.mat_b = torch.empty(
             (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
         )
+        self.tmp_a = torch.empty(
+            (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
+        )
+        self.tmp_b = torch.empty(
+            (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
+        )
+        self.telem_buf = torch.zeros((self.num_envs, 10), device=self.device, dtype=torch.float32)
 
         # Observation, reward, terminal buffers directly in VRAM
         self.obs_buf = torch.zeros(
@@ -115,17 +127,19 @@ class NoyerCudaVecEnv:
             self.num_archive_bins, device=self.device, dtype=torch.int32
         )
 
-        # Pre-fill constant target mask in observation buffer
-        mask_flat = self.target_mask.view(-1)
-        self.obs_buf[:, 2 * self.block_size : 2 * self.block_size + self.block_size] = (
-            mask_flat.unsqueeze(0)
+        # Pre-fill constant target mask in observation buffer (only for full obs)
+        if not self.compact_obs:
+            mask_flat = self.target_mask.view(-1)
+            self.obs_buf[:, 2 * self.block_size : 2 * self.block_size + self.block_size] = (
+                mask_flat.unsqueeze(0)
+            )
+
+        # Precompute static loss masks on GPU
+        self.tril_mask = torch.tril(
+            torch.ones((self.dim, self.dim), device=self.device, dtype=torch.bool), diagonal=-1
         )
-
-        self.min_loss = 1.0
-        self.avg_loss = 1.0
-        self.archive_cells = 0
-        self.archive_min_loss = 1.0
-
+        self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
+        self.off_mask = ~torch.eye(self.dim, device=self.device, dtype=torch.bool)
         self.reset()
 
     def _load_problem_descriptor(self, bin_path: str):
@@ -285,51 +299,56 @@ class NoyerCudaVecEnv:
         self.prev_loss.copy_(initial_loss)
         self._write_observations(initial_loss, torch.zeros_like(initial_loss))
 
-        self.min_loss = float(initial_loss.min().item())
-        self.avg_loss = float(initial_loss.mean().item())
         return self.obs_buf
 
     def _compute_losses(self) -> torch.Tensor:
         if self.loss_mode == 0:  # LOSS_LIE_SOLVABILITY (Strictly lower-triangular norm)
-            tril_mask = torch.tril(
-                torch.ones((self.dim, self.dim), device=self.device, dtype=torch.bool), diagonal=-1
-            )
-            loss_a = (self.mat_a[:, tril_mask] ** 2).sum(dim=-1)
-            loss_b = (self.mat_b[:, tril_mask] ** 2).sum(dim=-1)
+            loss_a = (self.mat_a[:, self.tril_mask] ** 2).sum(dim=-1)
+            loss_b = (self.mat_b[:, self.tril_mask] ** 2).sum(dim=-1)
             return (loss_a + loss_b) / (1.0 + self.base_norm)
         elif self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
-            eye = torch.eye(self.dim, device=self.device).unsqueeze(0)
-            diff = self.mat_a - eye
+            diff = self.mat_a - self.eye_dim.unsqueeze(0)
             return (diff**2).sum(dim=(1, 2)) / float(self.dim)
         elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
-            eye_mask = torch.eye(self.dim, device=self.device, dtype=torch.bool)
-            off_mask = ~eye_mask
-            loss_a = (self.mat_a[:, off_mask] ** 2).sum(dim=-1)
-            loss_b = (self.mat_b[:, off_mask] ** 2).sum(dim=-1)
-            return (loss_a + loss_b) / (1.0 + self.base_norm)
+            tot_a = (self.mat_a**2).sum(dim=(-2, -1))
+            diag_a = (torch.diagonal(self.mat_a, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
+            tot_b = (self.mat_b**2).sum(dim=(-2, -1))
+            diag_b = (torch.diagonal(self.mat_b, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
+            return ((tot_a - diag_a) + (tot_b - diag_b)) / (1.0 + self.base_norm)
         else:  # LOSS_INVARIANT_SUBSPACE
             diff = self.mat_a - self.target_mask.unsqueeze(0)
             return (diff**2).sum(dim=(1, 2)) / float(self.dim)
 
     def _write_observations(self, current_loss: torch.Tensor, loss_delta: torch.Tensor):
-        # 1. State A
-        self.obs_buf[:, : self.block_size] = self.mat_a.view(self.num_envs, -1)
-        # 2. State B
-        self.obs_buf[:, self.block_size : 2 * self.block_size] = self.mat_b.view(self.num_envs, -1)
-        # 3. Telemetry (10 floats at 3 * block_size)
-        telem_idx = 3 * self.block_size
-        self.obs_buf[:, telem_idx + 0] = 0.0  # lambda
-        self.obs_buf[:, telem_idx + 1] = float(self.dim) / float(self.dim)
-        self.obs_buf[:, telem_idx + 2] = self.ticks.float() / float(self.max_steps)
-        self.obs_buf[:, telem_idx + 3] = (float(self.max_steps) - self.ticks.float()) / float(
-            self.max_steps
-        )
-        self.obs_buf[:, telem_idx + 4] = 0.0  # tape ratio
-        self.obs_buf[:, telem_idx + 5] = current_loss
-        self.obs_buf[:, telem_idx + 6] = loss_delta
-        self.obs_buf[:, telem_idx + 7] = 0.0  # success rate
-        self.obs_buf[:, telem_idx + 8] = 0.0  # last action
-        self.obs_buf[:, telem_idx + 9] = 0.0  # critical phase
+        self.telem_buf[:, 0] = 0.0  # lambda
+        self.telem_buf[:, 1] = 1.0  # dim / dim
+        self.telem_buf[:, 2] = self.ticks.float() / float(self.max_steps)
+        self.telem_buf[:, 3] = (float(self.max_steps) - self.ticks.float()) / float(self.max_steps)
+        self.telem_buf[:, 4] = 0.0  # tape ratio
+        self.telem_buf[:, 5] = current_loss
+        self.telem_buf[:, 6] = loss_delta
+        self.telem_buf[:, 7] = 0.0  # success rate
+        self.telem_buf[:, 8] = 0.0  # last action
+        self.telem_buf[:, 9] = 0.0  # critical phase
+
+        if self.compact_obs:
+            d = self.dim
+            self.obs_buf[:, :d] = torch.diagonal(self.mat_a, dim1=-2, dim2=-1)
+            self.obs_buf[:, d : 2 * d] = torch.diagonal(self.mat_b, dim1=-2, dim2=-1)
+            self.obs_buf[:, 2 * d : 3 * d] = torch.norm(self.mat_a, dim=-1)
+            self.obs_buf[:, 3 * d : 4 * d] = torch.norm(self.mat_a, dim=-2)
+            self.obs_buf[:, 4 * d] = torch.norm(self.mat_a, dim=(-2, -1))
+            self.obs_buf[:, 4 * d + 1] = torch.norm(self.mat_b, dim=(-2, -1))
+            self.obs_buf[:, 4 * d + 2] = current_loss
+            self.obs_buf[:, 4 * d + 3] = loss_delta
+            self.obs_buf[:, 4 * d + 4 : 4 * d + 14] = self.telem_buf
+        else:
+            self.obs_buf[:, : self.block_size] = self.mat_a.view(self.num_envs, -1)
+            self.obs_buf[:, self.block_size : 2 * self.block_size] = self.mat_b.view(
+                self.num_envs, -1
+            )
+            telem_idx = 3 * self.block_size
+            self.obs_buf[:, telem_idx : telem_idx + 10] = self.telem_buf
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """
@@ -351,10 +370,13 @@ class NoyerCudaVecEnv:
 
         # Apply group transformation
         if self.transform_type == 1:  # LEFT_MULT: S -> g @ S
-            self.mat_a = torch.bmm(g, self.mat_a)
+            torch.bmm(g, self.mat_a, out=self.tmp_a)
+            self.mat_a.copy_(self.tmp_a)
         else:  # CONJUGACY_PAIR: A -> g @ A @ g_inv, B -> g @ B @ g_inv
-            self.mat_a = torch.bmm(torch.bmm(g, self.mat_a), g_inv)
-            self.mat_b = torch.bmm(torch.bmm(g, self.mat_b), g_inv)
+            torch.bmm(g, self.mat_a, out=self.tmp_a)
+            torch.bmm(self.tmp_a, g_inv, out=self.mat_a)
+            torch.bmm(g, self.mat_b, out=self.tmp_b)
+            torch.bmm(self.tmp_b, g_inv, out=self.mat_b)
 
         # Compute loss on GPU
         current_loss = self._compute_losses()
@@ -402,35 +424,39 @@ class NoyerCudaVecEnv:
                 length = int(self.tape_lens[first_idx].item())
                 self.winning_tape = self.action_tapes[first_idx, :length].tolist()
 
-        # Reset tape lengths for terminated envs directly on GPU
-        self.tape_lens = torch.where(terminated, torch.zeros_like(self.tape_lens), self.tape_lens)
-
-        # Optimistic Go-Explore archive insertion for valid intermediate milestones
+        # Optimistic Go-Explore archive insertion for valid intermediate milestones (Vectorized on GPU)
         if self.enable_archive and getattr(self, "is_instance", 0) == 1:
             valid = (~diverged) & (current_loss > 0.0) & (current_loss < 100.0)
             if valid.any():
-                log_l = torch.log10(torch.clamp(current_loss[valid], min=1e-4, max=10.0))
+                valid_losses = current_loss[valid]
+                log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
                 bins = torch.clamp(
                     ((log_l + 4.0) / 5.0 * (self.num_archive_bins - 1)).long(),
                     0,
                     self.num_archive_bins - 1,
                 )
-                valid_indices = torch.where(valid)[0]
-                for idx, b in zip(valid_indices, bins, strict=False):
-                    l_val = current_loss[idx]
-                    if l_val < self.archive_losses[b]:
-                        self.archive_losses[b] = l_val
+                candidate_losses = torch.full(
+                    (self.num_archive_bins,), float("inf"), device=self.device, dtype=torch.float32
+                )
+                candidate_losses.scatter_reduce_(
+                    0, bins, valid_losses, reduce="amin", include_self=False
+                )
+                better_mask = candidate_losses < self.archive_losses
+                if better_mask.any():
+                    valid_indices = torch.where(valid)[0]
+                    better_bins = torch.where(better_mask)[0]
+                    for b in better_bins:
+                        match = (bins == b) & (valid_losses == candidate_losses[b])
+                        best_env = valid_indices[match][0]
+                        self.archive_losses[b] = candidate_losses[b]
                         self.archive_occupied[b] = True
-                        self.archive_mat_a[b] = self.mat_a[idx]
-                        self.archive_mat_b[b] = self.mat_b[idx]
-                        t_len = min(int(self.tape_lens[idx].item()), self.max_tape_len)
+                        self.archive_mat_a[b].copy_(self.mat_a[best_env])
+                        self.archive_mat_b[b].copy_(self.mat_b[best_env])
+                        t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
                         self.archive_tape_lens[b] = t_len
-                        self.archive_tapes[b, :t_len] = self.action_tapes[idx, :t_len]
-
-            self.archive_cells = int(self.archive_occupied.sum().item())
-            self.archive_min_loss = (
-                float(self.archive_losses.min().item()) if self.archive_cells > 0 else 1.0
-            )
+                        self.archive_tapes[b].copy_(self.action_tapes[best_env])
+                        if candidate_losses[b] < self.solve_threshold and self.winning_tape is None:
+                            self.winning_tape = self.action_tapes[best_env, :t_len].tolist()
 
         # Auto-reset terminated environments directly in GPU tensors
         if terminated.any():
@@ -473,10 +499,25 @@ class NoyerCudaVecEnv:
         self.prev_loss.copy_(current_loss)
         self._write_observations(current_loss, loss_delta)
 
-        self.min_loss = float(current_loss.min().item())
-        self.avg_loss = float(current_loss.mean().item())
-
         return self.obs_buf, self.rew_buf, self.term_buf, any_win
+
+    @property
+    def min_loss(self) -> float:
+        return float(self.prev_loss.min().item())
+
+    @property
+    def avg_loss(self) -> float:
+        return float(self.prev_loss.mean().item())
+
+    @property
+    def archive_cells(self) -> int:
+        return int(self.archive_occupied.sum().item())
+
+    @property
+    def archive_min_loss(self) -> float:
+        if self.archive_occupied.any():
+            return float(self.archive_losses[self.archive_occupied].min().item())
+        return float("inf")
 
     def get_first_winning_tape(self) -> list[int] | None:
         return self.winning_tape
