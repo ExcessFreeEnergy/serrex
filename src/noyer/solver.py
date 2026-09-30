@@ -166,6 +166,10 @@ def solve_instance(
     else:
         device = torch.device(device_str)
 
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
     spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
 
     if backend == "auto":
@@ -187,7 +191,7 @@ def solve_instance(
         )
 
     if num_envs is None:
-        num_envs = 2048 if (use_cuda_env and spec_dim >= 64) else (4096 if use_cuda_env else 1024)
+        num_envs = 4096 if (use_cuda_env and spec_dim >= 64) else (8192 if use_cuda_env else 1024)
     if horizon is None:
         horizon = 16 if (use_cuda_env and spec_dim >= 64) else 32
 
@@ -213,13 +217,14 @@ def solve_instance(
     obs_dim = vec.obs_size
     num_actions = 15
 
+    effective_depth = 2 if (spec_dim >= 32 and depth > 2) else depth
     if arch.lower() == "mlp":
         policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
             device
         )
     else:
         policy = NoyerResNetPolicy(
-            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=depth
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=effective_depth
         ).to(device)
 
     optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
@@ -321,10 +326,6 @@ def solve_instance(
                     term_buf[t] = term.to(device, non_blocking=True)
                 global_step += num_envs
 
-                cur_min = vec.min_loss
-                if cur_min < best_loss:
-                    best_loss = cur_min
-
                 # Check for win condition
                 if any_win:
                     tape = vec.get_first_winning_tape()
@@ -334,6 +335,10 @@ def solve_instance(
                             winning_tape = tape
                             solved = True
                             break
+
+            cur_min = vec.min_loss
+            if cur_min < best_loss:
+                best_loss = cur_min
 
             rollout_time = time.time() - rollout_start
             if solved:

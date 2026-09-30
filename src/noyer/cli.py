@@ -90,7 +90,7 @@ def solve_single_problem(
     is_gpu = backend_name == "cuda" or (backend_name == "auto" and torch.cuda.is_available())
     display_envs = args.envs
     if display_envs is None:
-        display_envs = 2048 if (is_gpu and dim >= 64) else (4096 if is_gpu else 1024)
+        display_envs = 4096 if (is_gpu and dim >= 64) else (8192 if is_gpu else 1024)
 
     if not is_batch:
         backend_desc = "CUDA Tensor Core GPU" if is_gpu else "OpenMP CPU"
@@ -355,7 +355,7 @@ def main():
         "--envs",
         type=int,
         default=None,
-        help="Number of parallel environments (default: 4096 for CUDA, 2048 for d>=64, 1024 for C)",
+        help="Number of parallel environments (default: 8192 for CUDA, 4096 for d>=64, 1024 for C)",
     )
     solve_parser.add_argument(
         "--horizon",
