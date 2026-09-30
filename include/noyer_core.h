@@ -33,6 +33,7 @@ _Static_assert(NOYER_DIM % 2 == 0, "NOYER_DIM must be an even integer");
 #define LOG_REWARD_EPS                 1e-12f
 #define DEFAULT_STEP_PENALTY           0.01f
 #define NUM_LOOKAHEAD                  15
+#define DEFAULT_GEO_WEIGHT             0.05f
 
 // 32-byte AVX alignment macro
 #define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY + NUM_LOOKAHEAD)

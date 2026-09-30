@@ -25,6 +25,7 @@ class NoyerVecEnv:
         enable_archive: bool = True,
         archive_reset_prob: float = 0.80,
         scaffolding_ratio: float = 0.0,
+        geo_weight: float = 0.05,
     ):
         self.num_envs = num_envs
         self.bin_path = str(bin_path)
@@ -32,6 +33,7 @@ class NoyerVecEnv:
         self.enable_archive = enable_archive
         self.archive_reset_prob = archive_reset_prob
         self.scaffolding_ratio = float(scaffolding_ratio)
+        self.geo_weight = float(geo_weight)
 
         # Locate libnoyer.so
         if so_path is None:
@@ -67,6 +69,9 @@ class NoyerVecEnv:
             self._lib.noyer_vec_set_scaffolding_ratio(
                 self._vec, ctypes.c_float(self.scaffolding_ratio)
             )
+
+        if self.geo_weight >= 0.0:
+            self._lib.noyer_vec_set_geo_weight(self._vec, ctypes.c_float(self.geo_weight))
 
         self.obs_size = self._lib.noyer_vec_get_obs_size(self._vec)
         self.dim = self._lib.noyer_vec_get_dim(self._vec)
@@ -167,6 +172,9 @@ class NoyerVecEnv:
 
         self._lib.noyer_vec_set_scaffolding_ratio.argtypes = [c_void_p, c_float]
         self._lib.noyer_vec_set_scaffolding_ratio.restype = None
+
+        self._lib.noyer_vec_set_geo_weight.argtypes = [c_void_p, c_float]
+        self._lib.noyer_vec_set_geo_weight.restype = None
 
     def _bind_buffers(self):
         """Creates zero-copy NumPy arrays mapped to the C buffers."""

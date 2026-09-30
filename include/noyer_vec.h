@@ -64,6 +64,7 @@ int noyer_vec_check_local_attractor(
 
 void noyer_vec_penalize_attractor(NoyerVec* vec, int bin_idx, int penalty);
 void noyer_vec_set_scaffolding_ratio(NoyerVec* vec, float ratio);
+void noyer_vec_set_geo_weight(NoyerVec* vec, float weight);
 
 #ifdef __cplusplus
 }

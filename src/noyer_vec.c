@@ -290,4 +290,11 @@ void noyer_vec_set_scaffolding_ratio(NoyerVec* vec, float ratio) {
     }
 }
 
+void noyer_vec_set_geo_weight(NoyerVec* vec, float weight) {
+    if (!vec || !vec->envs) return;
+    for (int i = 0; i < vec->num_envs; i++) {
+        vec->envs[i].geo_weight = weight;
+    }
+}
+
 

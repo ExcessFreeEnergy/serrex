@@ -137,6 +137,7 @@ def solve_instance(
     scaffolding_ratio: float = 0.0,
     max_dilation: float = 10.0,
     enable_lookahead: bool = True,
+    geo_weight: float = 0.05,
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -164,6 +165,7 @@ def solve_instance(
         scaffolding_ratio: Fraction of environments initialized via reverse scaffolding near ground state.
         max_dilation: Maximum Frobenius norm dilation ratio before board jam termination.
         enable_lookahead: Whether to enable 1-step candidate afterstate lookahead.
+        geo_weight: Riemannian / Cartan geodesic distance loss weight lambda_geo.
 
     Returns:
         Verification report dictionary.
@@ -214,6 +216,7 @@ def solve_instance(
             scaffolding_ratio=scaffolding_ratio,
             max_dilation=max_dilation,
             enable_lookahead=enable_lookahead,
+            geo_weight=geo_weight,
         )
     else:
         # Initialize high-speed C vector environment with Go-Explore archive
@@ -224,6 +227,7 @@ def solve_instance(
             enable_archive=enable_archive,
             archive_reset_prob=archive_reset_prob,
             scaffolding_ratio=scaffolding_ratio,
+            geo_weight=geo_weight,
         )
     obs_dim = vec.obs_size
     num_actions = 15

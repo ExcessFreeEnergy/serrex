@@ -40,6 +40,7 @@ class NoyerCudaVecEnv:
         scaffolding_ratio: float = 0.0,
         max_dilation: float = 10.0,
         enable_lookahead: bool = True,
+        geo_weight: float = 0.05,
         compact_obs: bool | None = None,
     ):
         if device is None:
@@ -62,6 +63,7 @@ class NoyerCudaVecEnv:
         self.scaffolding_ratio = float(scaffolding_ratio)
         self.max_dilation = float(max_dilation)
         self.enable_lookahead = bool(enable_lookahead)
+        self.geo_weight = float(geo_weight)
         self.is_scaffolding = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
 
         # Parse problem definition from spec_data, binary descriptor, or synthesize default
@@ -360,17 +362,20 @@ class NoyerCudaVecEnv:
         return self.obs_buf
 
     def _compute_losses(
-        self, mat_a: torch.Tensor | None = None, mat_b: torch.Tensor | None = None
-    ) -> torch.Tensor:
+        self,
+        mat_a: torch.Tensor | None = None,
+        mat_b: torch.Tensor | None = None,
+        return_defect: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         a = self.mat_a if mat_a is None else mat_a
         b = self.mat_b if mat_b is None else mat_b
         if self.loss_mode == 0:  # LOSS_LIE_SOLVABILITY (Strictly lower-triangular norm)
             loss_a = (a[:, self.tril_mask] ** 2).sum(dim=-1)
             loss_b = (b[:, self.tril_mask] ** 2).sum(dim=-1)
-            return torch.clamp_min((loss_a + loss_b) / (1.0 + self.base_norm), 0.0)
+            defect = torch.clamp_min((loss_a + loss_b) / (1.0 + self.base_norm), 0.0)
         elif self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
             diff = a - self.eye_dim.unsqueeze(0)
-            return torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
+            defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
         elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
             tot_a = (a**2).sum(dim=(-2, -1))
             diag_a = (torch.diagonal(a, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
@@ -378,14 +383,27 @@ class NoyerCudaVecEnv:
             diag_b = (torch.diagonal(b, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
             off_a = torch.clamp_min(tot_a - diag_a, 0.0)
             off_b = torch.clamp_min(tot_b - diag_b, 0.0)
-            return (off_a + off_b) / (1.0 + self.base_norm)
+            defect = (off_a + off_b) / (1.0 + self.base_norm)
         else:  # LOSS_INVARIANT_SUBSPACE
             diff = a - self.target_mask.unsqueeze(0)
-            return torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
+            defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
+
+        # In-Loop Riemannian / Cartan Geodesic Loss Feedback (Polar Proxy: 0.25 * ||M^T M - I||_F^2)
+        if self.geo_weight > 0.0 and (self.transform_type == 1 or self.loss_mode == 1):
+            mt_m = torch.bmm(a.transpose(-2, -1), a)
+            diff_geo = mt_m - self.eye_dim.unsqueeze(0)
+            geo_dist_sq = 0.25 * ((diff_geo**2).sum(dim=(-2, -1)))
+            total_loss = defect + self.geo_weight * geo_dist_sq
+        else:
+            total_loss = defect
+
+        if return_defect:
+            return total_loss, defect
+        return total_loss
 
     def evaluate_candidate_afterstates(
-        self, current_loss: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self, current_loss: torch.Tensor, return_defect: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor] | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Batched evaluation of all 15 candidate afterstates S'_k = G_k S G_k^{-1} on GPU.
         Computes candidate losses L_k and scale-invariant log-ratio candidate deltas:
@@ -393,6 +411,7 @@ class NoyerCudaVecEnv:
         Returns:
             cand_losses: Tensor of shape (num_envs, 15)
             cand_deltas: Tensor of shape (num_envs, 15) in well-conditioned range [-10.0, +10.0]
+            cand_defects (optional): Tensor of shape (num_envs, 15) if return_defect=True
         """
         g_expand = (
             self.generators.unsqueeze(0)
@@ -422,14 +441,22 @@ class NoyerCudaVecEnv:
             cand_a = torch.bmm(torch.bmm(g_expand, a_expand), g_inv_expand)
             cand_b = torch.bmm(torch.bmm(g_expand, b_expand), g_inv_expand)
 
-        flat_losses = self._compute_losses(cand_a, cand_b)
-        cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
+        if return_defect:
+            flat_losses, flat_defects = self._compute_losses(cand_a, cand_b, return_defect=True)
+            cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
+            cand_defects = flat_defects.view(self.num_envs, self.num_opcodes)
+        else:
+            flat_losses = self._compute_losses(cand_a, cand_b)
+            cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
+            cand_defects = None
 
         eps = 1e-12
         log_curr = torch.log(torch.clamp_min(current_loss, 0.0).unsqueeze(-1) + eps)
         log_cand = torch.log(torch.clamp_min(cand_losses, 0.0) + eps)
         cand_deltas = torch.clamp(log_curr - log_cand, -10.0, 10.0)
 
+        if return_defect:
+            return cand_losses, cand_deltas, cand_defects
         return cand_losses, cand_deltas
 
     def _write_observations(
@@ -501,7 +528,7 @@ class NoyerCudaVecEnv:
             torch.bmm(self.tmp_b, g_inv, out=self.mat_b)
 
         # Compute loss on GPU
-        current_loss = self._compute_losses()
+        current_loss, defect_loss = self._compute_losses(return_defect=True)
         diverged = torch.isnan(current_loss) | (current_loss > 100.0) | (current_loss < 0.0)
 
         # Algebraic Boundary Guard (Board Jam)
@@ -509,17 +536,18 @@ class NoyerCudaVecEnv:
         ref_norm = self.base_norm if self.base_norm > 1e-6 else float(self.dim)
         board_jam = (~diverged) & (f_norm > (self.max_dilation**2 * ref_norm))
 
-        solved = (~diverged) & (~board_jam) & (current_loss < self.solve_threshold)
+        solved = (~diverged) & (~board_jam) & (defect_loss < self.solve_threshold)
         truncated = (~diverged) & (~board_jam) & (~solved) & (self.ticks >= self.max_steps)
         terminated = diverged | board_jam | solved | truncated
 
         # Scale-invariant log-ratio candidate lookahead
-        cand_losses = None
         cand_deltas = None
         cand_min_act = None
         if self.enable_lookahead:
-            cand_losses, cand_deltas = self.evaluate_candidate_afterstates(current_loss)
-            cand_min_loss, cand_min_act = cand_losses.min(dim=-1)
+            _cand_losses, cand_deltas, cand_defects = self.evaluate_candidate_afterstates(
+                current_loss, return_defect=True
+            )
+            cand_min_loss, cand_min_act = cand_defects.min(dim=-1)
             can_bypass = (
                 (~diverged)
                 & (~board_jam)
@@ -566,9 +594,7 @@ class NoyerCudaVecEnv:
             # If lookahead bypass triggered on an environment that was not already solved,
             # append the bypass winning generator to its action tape so certificate replays to machine zero
             if self.enable_lookahead and can_bypass.any() and cand_min_act is not None:
-                bypass_mask = (
-                    legitimate_solved & (current_loss >= self.solve_threshold) & can_bypass
-                )
+                bypass_mask = legitimate_solved & (defect_loss >= self.solve_threshold) & can_bypass
                 if bypass_mask.any():
                     b_indices = torch.where(bypass_mask)[0]
                     for b_idx in b_indices:
@@ -591,11 +617,11 @@ class NoyerCudaVecEnv:
                 (~diverged)
                 & (~board_jam)
                 & (~self.is_scaffolding)
-                & (current_loss > 0.0)
-                & (current_loss < 100.0)
+                & (defect_loss > 0.0)
+                & (defect_loss < 100.0)
             )
             if valid.any():
-                valid_losses = current_loss[valid]
+                valid_losses = defect_loss[valid]
                 log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
                 bins = torch.clamp(
                     ((log_l + 4.0) / 5.0 * (self.num_archive_bins - 1)).long(),

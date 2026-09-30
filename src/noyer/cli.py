@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from noyer.compiler import compile_problem_spec
+from noyer.preflight import format_preflight_panel, preflight_check
 from noyer.solver import solve_instance
 
 console = Console()
@@ -78,6 +79,23 @@ def solve_single_problem(
                 f"      GPU Native Descriptor (Dim {dim} > 16; executed exclusively via CUDA Tensor Cores)"
             )
 
+    # Pre-Flight Geodesic Bound Validation
+    req_steps = args.horizon if (args.horizon is not None) else int(meta.get("max_steps", 64))
+    preflight_info = preflight_check(meta, requested_max_steps=req_steps)
+    auto_scale = getattr(args, "auto_scale_horizon", True)
+    if auto_scale:
+        effective_max_steps = preflight_info["effective_max_steps"]
+        meta["max_steps"] = effective_max_steps
+        problem_horizon = (
+            max(args.horizon, effective_max_steps) if args.horizon is not None else None
+        )
+    else:
+        effective_max_steps = req_steps
+        problem_horizon = args.horizon
+
+    if not is_batch and not getattr(args, "quiet", False):
+        console.print(format_preflight_panel(preflight_info))
+
     certs_dir = build_dir / "certs" if build_dir.name != "certs" else build_dir
     certs_dir.mkdir(parents=True, exist_ok=True)
     cert_out = (
@@ -105,7 +123,7 @@ def solve_single_problem(
             spec_data=meta,
             total_timesteps=args.timesteps,
             num_envs=args.envs,
-            horizon=args.horizon,
+            horizon=problem_horizon,
             num_threads=args.threads,
             arch=args.arch,
             depth=args.depth,
@@ -124,6 +142,7 @@ def solve_single_problem(
             scaffolding_ratio=getattr(args, "scaffolding_ratio", 0.0),
             max_dilation=getattr(args, "max_dilation", 10.0),
             enable_lookahead=getattr(args, "lookahead", True),
+            geo_weight=getattr(args, "geo_weight", 0.05),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -135,6 +154,12 @@ def solve_single_problem(
     report["active_dim"] = dim
     report["loss_mode"] = loss_mode_name
     report["spec_stem"] = spec_path.stem
+    report["preflight"] = preflight_info
+
+    if cert_out and Path(cert_out).exists():
+        from noyer.verifier import save_certificate_report
+
+        save_certificate_report(report, cert_out)
 
     if not is_batch:
         console.print("[3/3] Mathematical verification complete.")
@@ -417,6 +442,18 @@ def main():
         type=float,
         default=10.0,
         help="Maximum Frobenius dilation ratio before board jam termination (default: 10.0)",
+    )
+    solve_parser.add_argument(
+        "--geo-weight",
+        type=float,
+        default=0.05,
+        help="Riemannian / Cartan geodesic distance loss weight lambda_geo (default: 0.05)",
+    )
+    solve_parser.add_argument(
+        "--auto-scale-horizon",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically scale --horizon / --max-steps based on preflight geodesic lower bound k_min (default: enabled)",
     )
     solve_parser.add_argument(
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"

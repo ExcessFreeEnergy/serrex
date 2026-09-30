@@ -192,6 +192,7 @@ struct Env {
     float trunc_distance_penalty;
     float trunc_failure_cost;
     float trunc_loss_cap;
+    float geo_weight;
 
     Client* client;
 };
@@ -280,13 +281,15 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
                 d,
                 env->transform_type
             );
-            float cand_l = compute_loss(
+            float cand_l = compute_total_loss(
                 env->loss_mode,
                 cand_a,
                 cand_b,
                 env->problem->target_mask,
                 d,
-                env->base_norm
+                env->base_norm,
+                env->geo_weight,
+                env->transform_type
             );
             cand_deltas[k] = compute_log_candidate_delta(current_loss, cand_l);
         }
@@ -353,13 +356,15 @@ static inline void reset_instance_env(Noyer* env) {
             );
         }
         env->agent_tape_len = 0;
-        env->prev_loss = compute_loss(
+        env->prev_loss = compute_total_loss(
             env->loss_mode,
             env->mat_a,
             env->mat_b,
             env->problem->target_mask,
             env->dim,
-            env->base_norm
+            env->base_norm,
+            env->geo_weight,
+            env->transform_type
         );
     } else {
         // Check if Go-Explore stepping-stone archive is active and populated
@@ -385,13 +390,15 @@ static inline void reset_instance_env(Noyer* env) {
             memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
             memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
             env->agent_tape_len = 0;
-            env->prev_loss = compute_loss(
+            env->prev_loss = compute_total_loss(
                 env->loss_mode,
                 env->mat_a,
                 env->mat_b,
                 env->problem->target_mask,
                 env->dim,
-                env->base_norm
+                env->base_norm,
+                env->geo_weight,
+                env->transform_type
             );
         }
     }
@@ -468,13 +475,15 @@ static inline void c_reset(Noyer* env) {
     );
 
     // Initial loss
-    env->prev_loss = compute_loss(
+    env->prev_loss = compute_total_loss(
         env->loss_mode,
         env->mat_a,
         env->mat_b,
-        env->problem->target_mask,
+        env->problem ? env->problem->target_mask : NULL,
         env->dim,
-        env->base_norm
+        env->base_norm,
+        env->geo_weight,
+        env->transform_type
     );
 
     // Sync buffer pointers once at reset
@@ -515,7 +524,7 @@ static inline void c_step(Noyer* env) {
     );
 
     // 1. Evaluate loss and terminal conditions
-    float current_loss = compute_loss(
+    float defect_loss = compute_loss(
         env->loss_mode,
         env->mat_a,
         env->mat_b,
@@ -523,11 +532,21 @@ static inline void c_step(Noyer* env) {
         env->dim,
         env->base_norm
     );
+    float current_loss = compute_total_loss(
+        env->loss_mode,
+        env->mat_a,
+        env->mat_b,
+        env->problem->target_mask,
+        env->dim,
+        env->base_norm,
+        env->geo_weight,
+        env->transform_type
+    );
 
     // Hardened IEEE-754 range test
-    bool diverged = !(current_loss >= 0.0f && current_loss <= 100.0f);
+    bool diverged = !(defect_loss >= 0.0f && defect_loss <= 100.0f) || !(current_loss >= 0.0f && current_loss <= 1000.0f);
     bool board_jam = (!diverged) && is_manifold_dilated(env->mat_a, env->dim, env->base_norm);
-    bool solved = (!diverged) && (!board_jam) && (current_loss < env->solve_threshold);
+    bool solved = (!diverged) && (!board_jam) && (defect_loss < env->solve_threshold);
 
     // Deterministic 1-step lookahead bypass: if any generator hits machine zero in instance solving, take it!
     if (!diverged && !board_jam && !solved && !env->is_scaffolding && env->problem && env->problem->is_instance) {
@@ -545,7 +564,7 @@ static inline void c_step(Noyer* env) {
                 d,
                 env->transform_type
             );
-            float cand_l = compute_loss(
+            float cand_defect = compute_loss(
                 env->loss_mode,
                 cand_a,
                 cand_b,
@@ -553,7 +572,7 @@ static inline void c_step(Noyer* env) {
                 d,
                 env->base_norm
             );
-            if (cand_l < env->solve_threshold) {
+            if (cand_defect < env->solve_threshold) {
                 peephole_push(
                     env->agent_tape,
                     &env->agent_tape_len,
@@ -577,7 +596,7 @@ static inline void c_step(Noyer* env) {
             env->archive,
             env->mat_a,
             env->mat_b,
-            current_loss,
+            defect_loss,
             env->agent_tape,
             (uint16_t)env->agent_tape_len,
             env->dim,
@@ -811,6 +830,7 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->trunc_distance_penalty = DEFAULT_TRUNC_DISTANCE_PENALTY;
     env->trunc_failure_cost = DEFAULT_TRUNC_FAILURE_COST;
     env->trunc_loss_cap = DEFAULT_TRUNC_LOSS_CAP;
+    env->geo_weight = DEFAULT_GEO_WEIGHT;
     env->scaffolding_ratio = 0.0f;
     env->is_scaffolding = false;
     env->client = NULL;

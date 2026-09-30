@@ -150,6 +150,36 @@ static inline float compute_loss(int loss_mode, const float* mat_a, const float*
     }
 }
 
+// Fast second-order Cartan geodesic distance proxy: (1/4) * ||M^T * M - I||_F^2
+static inline float cartan_geodesic_proxy_sq(const float* m, int dim) {
+    float sum_sq = 0.0f;
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            float mt_m = 0.0f;
+            for (int k = 0; k < dim; k++) {
+                mt_m += m[k * dim + i] * m[k * dim + j];
+            }
+            float diff = (i == j) ? (mt_m - 1.0f) : mt_m;
+            sum_sq += diff * diff;
+        }
+    }
+    return 0.25f * sum_sq;
+}
+
+// Total optimization loss combining algebraic defect and Riemannian geodesic regularization:
+// L_total = L_defect + lambda_geo * d_proxy^2
+static inline float compute_total_loss(int loss_mode, const float* mat_a, const float* mat_b, const float* target_mask, int dim, float base_norm, float geo_weight, int transform_type) {
+    float defect = compute_loss(loss_mode, mat_a, mat_b, target_mask, dim, base_norm);
+    if (geo_weight <= 0.0f) {
+        return defect;
+    }
+    float geo_sq = 0.0f;
+    if (transform_type == TRANSFORM_LEFT_MULT || loss_mode == LOSS_SYMPLECTIC_IDENTITY) {
+        geo_sq = cartan_geodesic_proxy_sq(mat_a, dim);
+    }
+    return defect + geo_weight * geo_sq;
+}
+
 // Scale-invariant log-ratio progress reward helper:
 // R = ln((L(S_t) + eps) / (L(S_{t+1}) + eps)) - c_step
 static inline float compute_log_ratio_reward(float prev_loss, float current_loss, float step_penalty) {
