@@ -33,7 +33,7 @@ class NoyerCudaVecEnv:
         archive_reset_prob: float = 0.80,
         shaping_weight: float = 2.0,
         step_penalty: float = 0.005,
-        solve_threshold: float = 1e-3,
+        solve_threshold: float = 1e-4,
         trunc_distance_penalty: float = 1.0,
         trunc_failure_cost: float = 2.0,
         trunc_loss_cap: float = 10.0,

@@ -62,7 +62,15 @@ def verify_certificate(
     loss_mode = spec.get("loss_mode", "LOSS_SYMPLECTIC_IDENTITY")
 
     # Load matrices in double precision (np.float64) to eliminate roundoff error
-    gens = [np.array(g, dtype=np.float64) for g in spec["generators"]]
+    if "generators" in spec:
+        gens = [np.array(g, dtype=np.float64) for g in spec["generators"]]
+    else:
+        from noyer.compiler import build_solvable_isa, build_symplectic_isa
+
+        if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+            gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
+        else:
+            gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
     a0 = np.array(spec.get("canonical_a", np.eye(dim)), dtype=np.float64)
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
     target = np.array(spec.get("target_mask", np.eye(dim)), dtype=np.float64)

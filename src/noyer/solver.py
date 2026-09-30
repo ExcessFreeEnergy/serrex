@@ -250,7 +250,6 @@ def solve_instance(
     refuted = False
     refutation_report = None
     last_min_loss = vec.archive_min_loss
-    last_cells = vec.archive_cells
     stagnation_epochs = 0
     min_stagnation_steps = 100_000
 
@@ -325,9 +324,11 @@ def solve_instance(
                 if any_win:
                     tape = vec.get_first_winning_tape()
                     if tape is not None:
-                        winning_tape = tape
-                        solved = True
-                        break
+                        chk = verify_certificate(spec_data, tape)
+                        if chk.get("solved"):
+                            winning_tape = tape
+                            solved = True
+                            break
 
             rollout_time = time.time() - rollout_start
             if solved:
@@ -461,18 +462,11 @@ def solve_instance(
                 exp_series["loss/entropy"].append(f"{ent_epoch / num_updates:.4f}")
                 exp_series["SPS"].append(f"{sps:.1f}")
 
-            # Dual Stagnation Detection: Loss AND Breadth
+            # Stagnation Detection
             cur_archive_min = vec.archive_min_loss
-            cur_cells = vec.archive_cells
 
             if cur_archive_min < last_min_loss - 1e-5:
                 last_min_loss = cur_archive_min
-                last_cells = cur_cells
-                stagnation_epochs = 0
-                tui_stats["status_override"] = None
-            elif cur_cells > last_cells:
-                # Horizontal breadth exploration is active! Search is alive!
-                last_cells = cur_cells
                 stagnation_epochs = 0
                 tui_stats["status_override"] = None
             else:
