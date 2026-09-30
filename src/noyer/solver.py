@@ -5,6 +5,7 @@ to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI
 accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -227,7 +228,10 @@ def solve_instance(
             obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=effective_depth
         ).to(device)
 
-    optimizer = optim.AdamW(policy.parameters(), lr=lr, eps=1e-5, weight_decay=1e-4)
+    batch_size = horizon * num_envs
+    # Scale learning rate with batch size to prevent parameter shock
+    base_lr = lr * min(1.0, math.sqrt(32768.0 / max(float(batch_size), 32768.0)))
+    optimizer = optim.AdamW(policy.parameters(), lr=base_lr, eps=1e-5, weight_decay=1e-4)
 
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
     problem_name = spec_data.get("name", "noyer_problem")
@@ -375,10 +379,17 @@ def solve_instance(
             # Normalize advantages
             b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
 
+            # Cosine decay schedule across training budget
+            progress = min(1.0, float(global_step) / float(max(total_timesteps, 1)))
+            current_lr = base_lr * (0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = current_lr
+
             # Training phase
             train_start = time.time()
-            batch_size = horizon * num_envs
-            minibatch_size = batch_size // 4
+            target_mb_size = 32768
+            num_minibatches = max(4, min(32, batch_size // target_mb_size))
+            minibatch_size = max(1, batch_size // num_minibatches)
             indices = np.arange(batch_size)
 
             p_loss_epoch = 0.0
@@ -425,7 +436,7 @@ def solve_instance(
             # Update metrics
             elapsed = time.time() - start_time
             sps = float(global_step / max(elapsed, 1e-6))
-            num_updates = ppo_epochs * 4
+            num_updates = ppo_epochs * num_minibatches
 
             tui_stats.update(
                 {
@@ -508,6 +519,16 @@ def solve_instance(
                         tui_stats["status_override"] = "BACKTRACKING"
                         if dashboard is not None:
                             dashboard.render(tui_stats, force=True)
+
+        # Final invariant check if budget ended without solution
+        if not solved and not refuted and enable_counterexample:
+            attractor = vec.check_local_attractor()
+            if attractor and attractor.get("is_attractor"):
+                obstruction_report = verify_counterexample_obstruction(spec_data, attractor)
+                if obstruction_report.get("refuted"):
+                    refuted = True
+                    refutation_report = obstruction_report
+                    tui_stats["status_override"] = "REFUTED (OBSTRUCTION)"
 
     finally:
         vec.close()

@@ -269,6 +269,56 @@ def verify_counterexample_obstruction(
                 "Two diagonalizable matrices can be simultaneously diagonalized if and only if they commute. Hence simultaneous diagonalization is impossible."
             )
 
+        elif "matrix_sums" in spec.get("name", "") and float(np.min(np.real(eigs_a))) < -1e-4:
+            min_real = float(np.min(np.real(eigs_a)))
+            refuted = True
+            obstruction_type = "NEGATIVE_SPECTRUM_OBSTRUCTION"
+            analytical_min_loss = abs(min_real) / base_norm
+            proof_lines.append(
+                f"Sum matrix A+B possesses strictly negative real eigenvalue: lambda = {min_real:.6f} < 0."
+            )
+            proof_lines.append(
+                "Similarity transformations preserve eigenvalues identically. "
+                "Thus positive-definiteness / positive spectrum is violated across the entire orbit."
+            )
+
+        elif "rank_additivity" in spec.get("name", ""):
+            real_parts = np.real(eigs_a)
+            dist_idempotent = float(np.max([min(abs(r - 0.0), abs(r - 1.0)) for r in real_parts]))
+            if dist_idempotent > 1e-2:
+                refuted = True
+                obstruction_type = "NON_IDEMPOTENT_PROJECTION_OBSTRUCTION"
+                analytical_min_loss = dist_idempotent / base_norm
+                proof_lines.append(
+                    f"Sum of projections has non-idempotent eigenvalue: distance from {{0, 1}} is {dist_idempotent:.6f} > 0."
+                )
+                proof_lines.append(
+                    "Projection idempotence P^2 = P requires spectrum in {0, 1}. Non-orthogonal intersection prevents additive rank."
+                )
+
+        else:
+            # Check for Nilpotent / Defective Matrix Obstruction
+            a_pow = a0.copy()
+            norm_a = float(np.linalg.norm(a0))
+            if norm_a > 1e-4:
+                for p in range(2, dim + 1):
+                    a_pow = a_pow @ a0
+                    if np.linalg.norm(a_pow) < 1e-5 * norm_a:
+                        refuted = True
+                        obstruction_type = "NILPOTENT_DEFECTIVE_OBSTRUCTION"
+                        analytical_min_loss = norm_a / base_norm
+                        proof_lines.append(
+                            f"Candidate matrix A is non-zero nilpotent (A^{p} = 0, ||A||_F = {norm_a:.6f} != 0)."
+                        )
+                        proof_lines.append(
+                            "By the Jordan canonical form theorem, a non-zero nilpotent matrix has non-trivial "
+                            "Jordan nilpotent blocks and cannot be diagonalized over any field."
+                        )
+                        proof_lines.append(
+                            "Off-diagonal elements cannot vanish under similarity transformations."
+                        )
+                        break
+
     # Archetype 1: Lie Solvability / Borel Triangulation
     elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
         comm = a0 @ b0 - b0 @ a0
@@ -276,7 +326,26 @@ def verify_counterexample_obstruction(
         max_c_eig = float(np.max(np.abs(c_eigs)))
         c_tr2 = float(np.abs(np.trace(comm @ comm)))
 
-        if max_c_eig > 1e-4 or c_tr2 > 1e-4:
+        eigs_a = np.linalg.eigvals(a0)
+        max_imag = float(np.max(np.abs(np.imag(eigs_a))))
+
+        if max_imag > 1e-4:
+            refuted = True
+            obstruction_type = "COMPLEX_SPECTRUM_OBSTRUCTION"
+            analytical_min_loss = max_imag / base_norm
+            eig_str = ", ".join(f"{z.real:+.4f}{z.imag:+.4f}i" for z in eigs_a)
+            proof_lines.append(
+                f"Candidate matrix A has non-real complex conjugate eigenvalues: [{eig_str}]."
+            )
+            proof_lines.append(
+                "By Lie's Theorem and the Jordan-Chevalley decomposition, upper-triangularization over R "
+                "requires all eigenvalues to be real."
+            )
+            proof_lines.append(
+                "Because non-real eigenvalues force irreducible 2x2 rotation blocks over R, "
+                "strictly lower-triangular elements cannot vanish under real Lie group transformations."
+            )
+        elif max_c_eig > 1e-4 or c_tr2 > 1e-4:
             refuted = True
             obstruction_type = "NON_SOLVABLE_LIE_ALGEBRA_OBSTRUCTION"
             analytical_min_loss = max_c_eig / base_norm
