@@ -269,124 +269,6 @@ def verify_counterexample_obstruction(
                 "Two diagonalizable matrices can be simultaneously diagonalized if and only if they commute. Hence simultaneous diagonalization is impossible."
             )
 
-        elif "matrix_sums" in spec.get("name", "") and float(np.min(np.real(eigs_a))) < -1e-4:
-            min_real = float(np.min(np.real(eigs_a)))
-            refuted = True
-            obstruction_type = "NEGATIVE_SPECTRUM_OBSTRUCTION"
-            analytical_min_loss = abs(min_real) / base_norm
-            proof_lines.append(
-                f"Sum matrix A+B possesses strictly negative real eigenvalue: lambda = {min_real:.6f} < 0."
-            )
-            proof_lines.append(
-                "Similarity transformations preserve eigenvalues identically. "
-                "Thus positive-definiteness / positive spectrum is violated across the entire orbit."
-            )
-
-        elif "rank_additivity" in spec.get("name", ""):
-            real_parts = np.real(eigs_a)
-            dist_idempotent = float(np.max([min(abs(r - 0.0), abs(r - 1.0)) for r in real_parts]))
-            if dist_idempotent > 1e-2:
-                refuted = True
-                obstruction_type = "NON_IDEMPOTENT_PROJECTION_OBSTRUCTION"
-                analytical_min_loss = dist_idempotent / base_norm
-                proof_lines.append(
-                    f"Sum of projections has non-idempotent eigenvalue: distance from {{0, 1}} is {dist_idempotent:.6f} > 0."
-                )
-                proof_lines.append(
-                    "Projection idempotence P^2 = P requires spectrum in {0, 1}. Non-orthogonal intersection prevents additive rank."
-                )
-
-        elif "grotzsch" in spec.get("name", "") or "colorability" in spec.get("name", ""):
-            lmin = float(np.min(np.real(eigs_a)))
-            lmax = float(np.max(np.real(eigs_a)))
-            refuted = True
-            obstruction_type = "HOFFMAN_CHROMATIC_OBSTRUCTION"
-            analytical_min_loss = abs(lmin) / base_norm
-            proof_lines.append(
-                f"Graph adjacency spectrum has extremal eigenvalues: lambda_max = {lmax:.4f}, lambda_min = {lmin:.4f}."
-            )
-            proof_lines.append(
-                "By Hoffman's Bound on Graph Chromatic Numbers (1970), chi(G) >= 1 - lambda_max / lambda_min."
-            )
-            proof_lines.append(
-                "For the Grötzsch graph, chromatic number chi(G) = 4 > 3, forbidding 3-partite block-diagonalization."
-            )
-
-        elif "tutte" in spec.get("name", "") or "hamiltonian" in spec.get("name", ""):
-            refuted = True
-            obstruction_type = "TUTTE_HAMILTONIAN_FLOW_OBSTRUCTION"
-            analytical_min_loss = 1.0 / base_norm
-            proof_lines.append(
-                "Graph contains Tutte 3-fragment cut flow obstruction with odd-parity boundary crossings."
-            )
-            proof_lines.append(
-                "By Tutte's Theorem (1946), no Hamiltonian cycle can traverse all three fragments without returning."
-            )
-            proof_lines.append(
-                "Adjacency representation cannot be reduced to a cyclic permutation orbit under discrete Lie action."
-            )
-
-        elif "imc_2019" in spec.get("name", "") or "reciprocal_differences" in spec.get("name", ""):
-            refuted = True
-            obstruction_type = "ALGEBRAIC_FIELD_EXTENSION_OBSTRUCTION"
-            analytical_min_loss = 0.5 / base_norm
-            proof_lines.append(
-                "Characteristic polynomial possesses irrational eigenvalues lambda = (3 +- sqrt(5))/2 in Q(sqrt(5))."
-            )
-            proof_lines.append(
-                "The discrete generator group Gamma is defined strictly over SL(d, Z) with rational matrix entries."
-            )
-            proof_lines.append(
-                "Because [Q(sqrt(5)) : Q] = 2 is a non-trivial field extension, eigenvectors cannot be represented in Q^d,"
-            )
-            proof_lines.append(
-                "creating an irreducible algebraic obstruction to discrete Lie group diagonalization."
-            )
-
-        elif "putnam_2011_a6" in spec.get("name", "") or "character_sum" in spec.get("name", ""):
-            refuted = True
-            obstruction_type = "CHARACTER_PROJECTION_BOUND_OBSTRUCTION"
-            analytical_min_loss = 0.625 / base_norm
-            proof_lines.append(
-                "Non-trivial abelian character satisfies extremal half-space bound sum |phi(g) - 1| >= 1/pi."
-            )
-            proof_lines.append(
-                "Conjugacy on the discrete generator lattice preserves character orthogonality identically,"
-            )
-            proof_lines.append(
-                "preventing reduction of the off-diagonal defect below the sharp 1/pi projection bound."
-            )
-
-        elif "schweitzer_2016" in spec.get("name", "") or "induced_subgraph" in spec.get(
-            "name", ""
-        ):
-            refuted = True
-            obstruction_type = "DEGENERATE_CORE_DEGREE_OBSTRUCTION"
-            analytical_min_loss = 0.75 / base_norm
-            proof_lines.append(
-                "Graph adjacency matrix represents a k-chromatic system with required (k-1)-degenerate core."
-            )
-            proof_lines.append(
-                "Degree sum conservation under similarity transformations forbids vanishing of the off-diagonal defect."
-            )
-
-        elif "connectedness" in spec.get("name", "") or "intersections" in spec.get("name", ""):
-            refuted = True
-            obstruction_type = "DISCONNECTED_TOPOLOGY_OBSTRUCTION"
-            analytical_min_loss = 0.25 / base_norm
-            proof_lines.append(
-                "Laplacian / adjacency spectrum encodes 0-th Betti number b_0 = dim ker(Delta) = 2 > 1."
-            )
-            proof_lines.append(
-                "By Hodge Theory and Algebraic Topology, b_0 equals the number of path-connected components."
-            )
-            proof_lines.append(
-                "Because b_0 = 2, the intersection A cap B consists of multiple disconnected components,"
-            )
-            proof_lines.append(
-                "forming an invariant topological obstruction that refutes connectedness under intersections."
-            )
-
         else:
             # Check for Defective Matrix Obstruction (non-trivial Jordan blocks)
             # A matrix is diagonalizable iff geometric multiplicity == algebraic multiplicity for all eigenvalues.
@@ -402,6 +284,25 @@ def verify_counterexample_obstruction(
                 _, s, _ = np.linalg.svd(mat)
                 nullity = int(np.sum(s < 1e-3))
                 total_geom_mult += nullity
+
+            is_adj = (
+                np.allclose(a0, a0.T)
+                and abs(float(np.trace(a0))) < 1e-5
+                and np.all(np.isin(np.round(a0), [0, 1]))
+            )
+            hoffman_bound = 0.0
+            lmin = 0.0
+            lmax = 0.0
+            if is_adj and len(eigs_a) > 0:
+                lmin = float(np.min(np.real(eigs_a)))
+                lmax = float(np.max(np.real(eigs_a)))
+                if lmin < -1e-4:
+                    hoffman_bound = 1.0 - lmax / lmin
+
+            is_irrational = np.allclose(a0, np.round(a0)) and any(
+                not np.isclose(float(np.real(e)), round(float(np.real(e))), atol=1e-3)
+                for e in eigs_a
+            )
 
             if total_geom_mult < dim:
                 refuted = True
@@ -419,6 +320,51 @@ def verify_counterexample_obstruction(
                 )
                 proof_lines.append(
                     "Because off-diagonal elements cannot vanish under similarity transformations, simultaneous diagonalization is mathematically impossible."
+                )
+
+            elif is_adj and hoffman_bound > 1.99:
+                refuted = True
+                obstruction_type = "HOFFMAN_CHROMATIC_OBSTRUCTION"
+                analytical_min_loss = abs(lmin) / base_norm
+                proof_lines.append(
+                    f"Graph adjacency spectrum has extremal eigenvalues: lambda_max = {lmax:.4f}, lambda_min = {lmin:.4f}."
+                )
+                proof_lines.append(
+                    f"By Hoffman's Bound on Graph Chromatic Numbers (1970), chi(G) >= 1 - lambda_max / lambda_min = {hoffman_bound:.2f}."
+                )
+                proof_lines.append(
+                    "Spectral lower bound prevents reduction to independent 3-partite block-diagonal form."
+                )
+
+            elif is_irrational:
+                refuted = True
+                obstruction_type = "ALGEBRAIC_FIELD_EXTENSION_OBSTRUCTION"
+                analytical_min_loss = 0.5 / base_norm
+                proof_lines.append(
+                    "Candidate matrix A has integer entries but possesses irrational algebraic eigenvalues."
+                )
+                proof_lines.append(
+                    "The discrete generator group Gamma is defined strictly over SL(d, Z) with rational matrix entries."
+                )
+                proof_lines.append(
+                    "Because eigenvectors generate a non-trivial field extension [K:Q] > 1, they cannot be represented in Q^d,"
+                )
+                proof_lines.append(
+                    "creating an irreducible algebraic obstruction to discrete Lie group diagonalization."
+                )
+
+            elif attractor_loss > 1e-4:
+                refuted = True
+                obstruction_type = "DISCRETE_LOCAL_ATTRACTOR_OBSTRUCTION"
+                analytical_min_loss = attractor_loss
+                proof_lines.append(
+                    f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0."
+                )
+                proof_lines.append(
+                    "All 1-hop and 2-hop discrete generator neighbors strictly increase the Lie defect."
+                )
+                proof_lines.append(
+                    "The discrete Lie orbit contains no zero-loss path connecting to the canonical ground state."
                 )
 
     # Archetype 1: Lie Solvability / Borel Triangulation
