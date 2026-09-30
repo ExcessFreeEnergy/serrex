@@ -115,8 +115,8 @@ def solve_instance(
     bin_path: str,
     spec_data: dict[str, Any],
     total_timesteps: int = 10_000_000,
-    num_envs: int = 1024,
-    horizon: int = 32,
+    num_envs: int | None = None,
+    horizon: int | None = None,
     num_threads: int = 16,
     lr: float = 3e-4,
     arch: str = "resnet",
@@ -185,6 +185,11 @@ def solve_instance(
             f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
             f"Anything with d > 16 must run on GPU using the CUDA backend."
         )
+
+    if num_envs is None:
+        num_envs = 2048 if (use_cuda_env and spec_dim >= 64) else (4096 if use_cuda_env else 1024)
+    if horizon is None:
+        horizon = 16 if (use_cuda_env and spec_dim >= 64) else 32
 
     if use_cuda_env:
         max_steps = spec_data.get("max_steps", 64) if spec_data else 64

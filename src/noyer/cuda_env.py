@@ -121,12 +121,27 @@ class NoyerCudaVecEnv:
             mask_flat.unsqueeze(0)
         )
 
+        # Precompute static loss masks on GPU
+        self.tril_mask = torch.tril(
+            torch.ones((self.dim, self.dim), device=self.device, dtype=torch.bool), diagonal=-1
+        )
+        self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
+        self.off_mask = ~torch.eye(self.dim, device=self.device, dtype=torch.bool)
+
         self.min_loss = 1.0
         self.avg_loss = 1.0
-        self.archive_cells = 0
-        self.archive_min_loss = 1.0
+        self._archive_cells = 0
+        self._archive_min_loss = 1.0
 
         self.reset()
+
+    @property
+    def archive_cells(self) -> int:
+        return self._archive_cells
+
+    @property
+    def archive_min_loss(self) -> float:
+        return self._archive_min_loss
 
     def _load_problem_descriptor(self, bin_path: str):
         with open(bin_path, "rb") as f:
@@ -291,21 +306,15 @@ class NoyerCudaVecEnv:
 
     def _compute_losses(self) -> torch.Tensor:
         if self.loss_mode == 0:  # LOSS_LIE_SOLVABILITY (Strictly lower-triangular norm)
-            tril_mask = torch.tril(
-                torch.ones((self.dim, self.dim), device=self.device, dtype=torch.bool), diagonal=-1
-            )
-            loss_a = (self.mat_a[:, tril_mask] ** 2).sum(dim=-1)
-            loss_b = (self.mat_b[:, tril_mask] ** 2).sum(dim=-1)
+            loss_a = (self.mat_a[:, self.tril_mask] ** 2).sum(dim=-1)
+            loss_b = (self.mat_b[:, self.tril_mask] ** 2).sum(dim=-1)
             return (loss_a + loss_b) / (1.0 + self.base_norm)
         elif self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
-            eye = torch.eye(self.dim, device=self.device).unsqueeze(0)
-            diff = self.mat_a - eye
+            diff = self.mat_a - self.eye_dim.unsqueeze(0)
             return (diff**2).sum(dim=(1, 2)) / float(self.dim)
         elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
-            eye_mask = torch.eye(self.dim, device=self.device, dtype=torch.bool)
-            off_mask = ~eye_mask
-            loss_a = (self.mat_a[:, off_mask] ** 2).sum(dim=-1)
-            loss_b = (self.mat_b[:, off_mask] ** 2).sum(dim=-1)
+            loss_a = (self.mat_a[:, self.off_mask] ** 2).sum(dim=-1)
+            loss_b = (self.mat_b[:, self.off_mask] ** 2).sum(dim=-1)
             return (loss_a + loss_b) / (1.0 + self.base_norm)
         else:  # LOSS_INVARIANT_SUBSPACE
             diff = self.mat_a - self.target_mask.unsqueeze(0)
@@ -405,32 +414,42 @@ class NoyerCudaVecEnv:
         # Reset tape lengths for terminated envs directly on GPU
         self.tape_lens = torch.where(terminated, torch.zeros_like(self.tape_lens), self.tape_lens)
 
-        # Optimistic Go-Explore archive insertion for valid intermediate milestones
+        # Optimistic Go-Explore archive insertion for valid intermediate milestones (Vectorized on GPU)
         if self.enable_archive and getattr(self, "is_instance", 0) == 1:
             valid = (~diverged) & (current_loss > 0.0) & (current_loss < 100.0)
             if valid.any():
-                log_l = torch.log10(torch.clamp(current_loss[valid], min=1e-4, max=10.0))
+                valid_losses = current_loss[valid]
+                log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
                 bins = torch.clamp(
                     ((log_l + 4.0) / 5.0 * (self.num_archive_bins - 1)).long(),
                     0,
                     self.num_archive_bins - 1,
                 )
-                valid_indices = torch.where(valid)[0]
-                for idx, b in zip(valid_indices, bins, strict=False):
-                    l_val = current_loss[idx]
-                    if l_val < self.archive_losses[b]:
-                        self.archive_losses[b] = l_val
+                candidate_losses = torch.full(
+                    (self.num_archive_bins,), float("inf"), device=self.device, dtype=torch.float32
+                )
+                candidate_losses.scatter_reduce_(
+                    0, bins, valid_losses, reduce="amin", include_self=False
+                )
+                better_mask = candidate_losses < self.archive_losses
+                if better_mask.any():
+                    valid_indices = torch.where(valid)[0]
+                    better_bins = torch.where(better_mask)[0]
+                    for b in better_bins:
+                        match = (bins == b) & (valid_losses == candidate_losses[b])
+                        best_env = valid_indices[match][0]
+                        self.archive_losses[b] = candidate_losses[b]
                         self.archive_occupied[b] = True
-                        self.archive_mat_a[b] = self.mat_a[idx]
-                        self.archive_mat_b[b] = self.mat_b[idx]
-                        t_len = min(int(self.tape_lens[idx].item()), self.max_tape_len)
+                        self.archive_mat_a[b].copy_(self.mat_a[best_env])
+                        self.archive_mat_b[b].copy_(self.mat_b[best_env])
+                        t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
                         self.archive_tape_lens[b] = t_len
-                        self.archive_tapes[b, :t_len] = self.action_tapes[idx, :t_len]
+                        self.archive_tapes[b].copy_(self.action_tapes[best_env])
 
-            self.archive_cells = int(self.archive_occupied.sum().item())
-            self.archive_min_loss = (
-                float(self.archive_losses.min().item()) if self.archive_cells > 0 else 1.0
-            )
+                    self._archive_cells = int(self.archive_occupied.sum().item())
+                    self._archive_min_loss = float(
+                        self.archive_losses[self.archive_occupied].min().item()
+                    )
 
         # Auto-reset terminated environments directly in GPU tensors
         if terminated.any():
