@@ -37,6 +37,9 @@ class NoyerCudaVecEnv:
         trunc_distance_penalty: float = 1.0,
         trunc_failure_cost: float = 2.0,
         trunc_loss_cap: float = 10.0,
+        scaffolding_ratio: float = 0.0,
+        max_dilation: float = 10.0,
+        enable_lookahead: bool = True,
         compact_obs: bool | None = None,
     ):
         if device is None:
@@ -56,6 +59,10 @@ class NoyerCudaVecEnv:
         self.trunc_distance_penalty = float(trunc_distance_penalty)
         self.trunc_failure_cost = float(trunc_failure_cost)
         self.trunc_loss_cap = float(trunc_loss_cap)
+        self.scaffolding_ratio = float(scaffolding_ratio)
+        self.max_dilation = float(max_dilation)
+        self.enable_lookahead = bool(enable_lookahead)
+        self.is_scaffolding = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
 
         # Parse problem definition from spec_data, binary descriptor, or synthesize default
         if spec_data is not None:
@@ -67,10 +74,11 @@ class NoyerCudaVecEnv:
 
         self.block_size = self.dim * self.dim
         self.compact_obs = compact_obs if compact_obs is not None else (self.dim >= 32)
+        lookahead_feat_dim = 15 if self.enable_lookahead else 0
         if self.compact_obs:
-            raw_obs = 4 * self.dim + 14
+            raw_obs = 4 * self.dim + 14 + lookahead_feat_dim
         else:
-            raw_obs = 3 * self.block_size + 10
+            raw_obs = 3 * self.block_size + 10 + lookahead_feat_dim
         # Align observation size to 8 floats (32 bytes)
         self.obs_size = ((raw_obs + 7) // 8) * 8
 
@@ -286,7 +294,7 @@ class NoyerCudaVecEnv:
         self.gen_invs = self.generators.clone()
 
     def reset(self) -> torch.Tensor:
-        """Resets all environments to the canonical ground state."""
+        """Resets all environments to the canonical ground state or scaffolded state."""
         self.mat_a.copy_(self.init_state_a.unsqueeze(0).expand(self.num_envs, -1, -1))
         self.mat_b.copy_(self.init_state_b.unsqueeze(0).expand(self.num_envs, -1, -1))
         self.ticks.zero_()
@@ -294,32 +302,142 @@ class NoyerCudaVecEnv:
         self.action_tapes.zero_()
         self.tape_lens.zero_()
         self.winning_tape = None
+        self.is_scaffolding.zero_()
+
+        # Scaffolding reset for instance solving (The g2048.h Pattern)
+        if self.scaffolding_ratio > 0.0 and getattr(self, "is_instance", 0) == 1:
+            r = torch.rand(self.num_envs, device=self.device)
+            scaff_mask = r < self.scaffolding_ratio
+            if scaff_mask.any():
+                self.is_scaffolding[scaff_mask] = True
+                scaff_count = int(scaff_mask.sum().item())
+                if self.transform_type == 1:
+                    target_a = self.eye_dim.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                    target_b = self.eye_dim.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                else:
+                    target_a = self.init_state_a.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                    target_b = self.init_state_b.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+
+                m_steps = torch.randint(2, 7, (scaff_count,), device=self.device)
+                max_m = int(m_steps.max().item())
+                cur_a = target_a
+                cur_b = target_b
+                for s in range(max_m):
+                    active_step = s < m_steps
+                    if active_step.any():
+                        rand_acts = torch.randint(
+                            1, self.num_opcodes, (scaff_count,), device=self.device
+                        )
+                        g = self.generators[rand_acts]
+                        g_inv = self.gen_invs[rand_acts]
+                        if self.transform_type == 1:
+                            new_a = torch.bmm(g, cur_a)
+                            cur_a = torch.where(
+                                active_step.unsqueeze(-1).unsqueeze(-1), new_a, cur_a
+                            )
+                        else:
+                            new_a = torch.bmm(torch.bmm(g, cur_a), g_inv)
+                            new_b = torch.bmm(torch.bmm(g, cur_b), g_inv)
+                            cur_a = torch.where(
+                                active_step.unsqueeze(-1).unsqueeze(-1), new_a, cur_a
+                            )
+                            cur_b = torch.where(
+                                active_step.unsqueeze(-1).unsqueeze(-1), new_b, cur_b
+                            )
+
+                self.mat_a[scaff_mask] = cur_a
+                self.mat_b[scaff_mask] = cur_b
 
         initial_loss = self._compute_losses()
         self.prev_loss.copy_(initial_loss)
-        self._write_observations(initial_loss, torch.zeros_like(initial_loss))
+
+        cand_deltas = None
+        if self.enable_lookahead:
+            _, cand_deltas = self.evaluate_candidate_afterstates(initial_loss)
+
+        self._write_observations(initial_loss, torch.zeros_like(initial_loss), cand_deltas)
 
         return self.obs_buf
 
-    def _compute_losses(self) -> torch.Tensor:
+    def _compute_losses(
+        self, mat_a: torch.Tensor | None = None, mat_b: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        a = self.mat_a if mat_a is None else mat_a
+        b = self.mat_b if mat_b is None else mat_b
         if self.loss_mode == 0:  # LOSS_LIE_SOLVABILITY (Strictly lower-triangular norm)
-            loss_a = (self.mat_a[:, self.tril_mask] ** 2).sum(dim=-1)
-            loss_b = (self.mat_b[:, self.tril_mask] ** 2).sum(dim=-1)
-            return (loss_a + loss_b) / (1.0 + self.base_norm)
+            loss_a = (a[:, self.tril_mask] ** 2).sum(dim=-1)
+            loss_b = (b[:, self.tril_mask] ** 2).sum(dim=-1)
+            return torch.clamp_min((loss_a + loss_b) / (1.0 + self.base_norm), 0.0)
         elif self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
-            diff = self.mat_a - self.eye_dim.unsqueeze(0)
-            return (diff**2).sum(dim=(1, 2)) / float(self.dim)
+            diff = a - self.eye_dim.unsqueeze(0)
+            return torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
         elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
-            tot_a = (self.mat_a**2).sum(dim=(-2, -1))
-            diag_a = (torch.diagonal(self.mat_a, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
-            tot_b = (self.mat_b**2).sum(dim=(-2, -1))
-            diag_b = (torch.diagonal(self.mat_b, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
-            return ((tot_a - diag_a) + (tot_b - diag_b)) / (1.0 + self.base_norm)
+            tot_a = (a**2).sum(dim=(-2, -1))
+            diag_a = (torch.diagonal(a, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
+            tot_b = (b**2).sum(dim=(-2, -1))
+            diag_b = (torch.diagonal(b, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
+            off_a = torch.clamp_min(tot_a - diag_a, 0.0)
+            off_b = torch.clamp_min(tot_b - diag_b, 0.0)
+            return (off_a + off_b) / (1.0 + self.base_norm)
         else:  # LOSS_INVARIANT_SUBSPACE
-            diff = self.mat_a - self.target_mask.unsqueeze(0)
-            return (diff**2).sum(dim=(1, 2)) / float(self.dim)
+            diff = a - self.target_mask.unsqueeze(0)
+            return torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
 
-    def _write_observations(self, current_loss: torch.Tensor, loss_delta: torch.Tensor):
+    def evaluate_candidate_afterstates(
+        self, current_loss: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Batched evaluation of all 15 candidate afterstates S'_k = G_k S G_k^{-1} on GPU.
+        Computes candidate losses L_k and scale-invariant log-ratio candidate deltas:
+            delta_k = ln((L(S_t) + eps) / (L_k + eps))
+        Returns:
+            cand_losses: Tensor of shape (num_envs, 15)
+            cand_deltas: Tensor of shape (num_envs, 15) in well-conditioned range [-10.0, +10.0]
+        """
+        g_expand = (
+            self.generators.unsqueeze(0)
+            .expand(self.num_envs, -1, -1, -1)
+            .reshape(-1, self.dim, self.dim)
+        )
+        a_expand = (
+            self.mat_a.unsqueeze(1)
+            .expand(-1, self.num_opcodes, -1, -1)
+            .reshape(-1, self.dim, self.dim)
+        )
+
+        if self.transform_type == 1:  # LEFT_MULT: G @ S
+            cand_a = torch.bmm(g_expand, a_expand)
+            cand_b = cand_a
+        else:  # CONJUGACY_PAIR: G @ A @ G_inv
+            g_inv_expand = (
+                self.gen_invs.unsqueeze(0)
+                .expand(self.num_envs, -1, -1, -1)
+                .reshape(-1, self.dim, self.dim)
+            )
+            b_expand = (
+                self.mat_b.unsqueeze(1)
+                .expand(-1, self.num_opcodes, -1, -1)
+                .reshape(-1, self.dim, self.dim)
+            )
+            cand_a = torch.bmm(torch.bmm(g_expand, a_expand), g_inv_expand)
+            cand_b = torch.bmm(torch.bmm(g_expand, b_expand), g_inv_expand)
+
+        flat_losses = self._compute_losses(cand_a, cand_b)
+        cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
+
+        eps = 1e-12
+        log_curr = torch.log(torch.clamp_min(current_loss, 0.0).unsqueeze(-1) + eps)
+        log_cand = torch.log(torch.clamp_min(cand_losses, 0.0) + eps)
+        cand_deltas = torch.clamp(log_curr - log_cand, -10.0, 10.0)
+
+        return cand_losses, cand_deltas
+
+    def _write_observations(
+        self,
+        current_loss: torch.Tensor,
+        loss_delta: torch.Tensor,
+        cand_deltas: torch.Tensor | None = None,
+    ):
         self.telem_buf[:, 0] = 0.0  # lambda
         self.telem_buf[:, 1] = 1.0  # dim / dim
         self.telem_buf[:, 2] = self.ticks.float() / float(self.max_steps)
@@ -342,6 +460,8 @@ class NoyerCudaVecEnv:
             self.obs_buf[:, 4 * d + 2] = current_loss
             self.obs_buf[:, 4 * d + 3] = loss_delta
             self.obs_buf[:, 4 * d + 4 : 4 * d + 14] = self.telem_buf
+            if self.enable_lookahead and cand_deltas is not None:
+                self.obs_buf[:, 4 * d + 14 : 4 * d + 29] = cand_deltas
         else:
             self.obs_buf[:, : self.block_size] = self.mat_a.view(self.num_envs, -1)
             self.obs_buf[:, self.block_size : 2 * self.block_size] = self.mat_b.view(
@@ -349,6 +469,8 @@ class NoyerCudaVecEnv:
             )
             telem_idx = 3 * self.block_size
             self.obs_buf[:, telem_idx : telem_idx + 10] = self.telem_buf
+            if self.enable_lookahead and cand_deltas is not None:
+                self.obs_buf[:, telem_idx + 10 : telem_idx + 25] = cand_deltas
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """
@@ -381,17 +503,40 @@ class NoyerCudaVecEnv:
         # Compute loss on GPU
         current_loss = self._compute_losses()
         diverged = torch.isnan(current_loss) | (current_loss > 100.0) | (current_loss < 0.0)
-        solved = (~diverged) & (current_loss < self.solve_threshold)
-        truncated = (~diverged) & (~solved) & (self.ticks >= self.max_steps)
-        terminated = diverged | solved | truncated
 
-        loss_delta = torch.where(
-            diverged, torch.zeros_like(current_loss), self.prev_loss - current_loss
-        )
+        # Algebraic Boundary Guard (Board Jam)
+        f_norm = torch.sum(self.mat_a**2, dim=(-2, -1))
+        ref_norm = self.base_norm if self.base_norm > 1e-6 else float(self.dim)
+        board_jam = (~diverged) & (f_norm > (self.max_dilation**2 * ref_norm))
 
-        # Rewards
-        step_rew = self.shaping_weight * loss_delta - self.step_penalty
+        solved = (~diverged) & (~board_jam) & (current_loss < self.solve_threshold)
+        truncated = (~diverged) & (~board_jam) & (~solved) & (self.ticks >= self.max_steps)
+        terminated = diverged | board_jam | solved | truncated
+
+        # Scale-invariant log-ratio candidate lookahead
+        cand_losses = None
+        cand_deltas = None
+        cand_min_act = None
+        if self.enable_lookahead:
+            cand_losses, cand_deltas = self.evaluate_candidate_afterstates(current_loss)
+            cand_min_loss, cand_min_act = cand_losses.min(dim=-1)
+            can_bypass = (
+                (~diverged)
+                & (~board_jam)
+                & (cand_min_loss < self.solve_threshold)
+                & (~self.is_scaffolding)
+            )
+            if can_bypass.any():
+                solved = solved | can_bypass
+                terminated = terminated | can_bypass
+
+        # Scale-Invariant Log-Ratio Progress Reward: R = ln((L_t + eps) / (L_{t+1} + eps)) - c_step
+        eps = 1e-12
+        loss_ratio = (self.prev_loss + eps) / (current_loss + eps)
+        step_rew = torch.log(loss_ratio) - self.step_penalty
+
         step_rew = torch.where(diverged, torch.full_like(step_rew, -10.0), step_rew)
+        step_rew = torch.where(board_jam, torch.full_like(step_rew, -1.0), step_rew)
         step_rew = torch.where(solved, step_rew + 100.0, step_rew)
         step_rew = torch.where(
             truncated,
@@ -413,10 +558,26 @@ class NoyerCudaVecEnv:
         self.action_tapes.scatter_(1, tape_indices, actions.to(torch.uint8).unsqueeze(1))
         self.tape_lens += valid_lens.int()
 
-        # Check for win condition
+        # Check for win condition - STRICTLY GATED BY THE g2048.h GUARD:
+        # Only legitimate non-scaffolding environments are permitted to trigger a true problem solve!
+        legitimate_solved = solved & (~self.is_scaffolding)
         any_win = 0
-        if solved.any():
-            win_indices = torch.where(solved)[0]
+        if legitimate_solved.any():
+            # If lookahead bypass triggered on an environment that was not already solved,
+            # append the bypass winning generator to its action tape so certificate replays to machine zero
+            if self.enable_lookahead and can_bypass.any() and cand_min_act is not None:
+                bypass_mask = (
+                    legitimate_solved & (current_loss >= self.solve_threshold) & can_bypass
+                )
+                if bypass_mask.any():
+                    b_indices = torch.where(bypass_mask)[0]
+                    for b_idx in b_indices:
+                        b_pos = int(self.tape_lens[b_idx].item())
+                        if b_pos < self.max_tape_len:
+                            self.action_tapes[b_idx, b_pos] = cand_min_act[b_idx].to(torch.uint8)
+                            self.tape_lens[b_idx] += 1
+
+            win_indices = torch.where(legitimate_solved)[0]
             any_win = 1
             self.win_buf[win_indices] = 1
             if self.winning_tape is None:
@@ -424,9 +585,15 @@ class NoyerCudaVecEnv:
                 length = int(self.tape_lens[first_idx].item())
                 self.winning_tape = self.action_tapes[first_idx, :length].tolist()
 
-        # Optimistic Go-Explore archive insertion for valid intermediate milestones (Vectorized on GPU)
+        # Optimistic Go-Explore archive insertion (non-scaffolding legitimate runs only)
         if self.enable_archive and getattr(self, "is_instance", 0) == 1:
-            valid = (~diverged) & (current_loss > 0.0) & (current_loss < 100.0)
+            valid = (
+                (~diverged)
+                & (~board_jam)
+                & (~self.is_scaffolding)
+                & (current_loss > 0.0)
+                & (current_loss < 100.0)
+            )
             if valid.any():
                 valid_losses = current_loss[valid]
                 log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
@@ -462,6 +629,7 @@ class NoyerCudaVecEnv:
         if terminated.any():
             term_indices = torch.where(terminated)[0]
             num_term = len(term_indices)
+            self.is_scaffolding[term_indices] = False
 
             # Default canonical resets
             new_a = self.init_state_a.unsqueeze(0).expand(num_term, -1, -1).clone()
@@ -471,14 +639,66 @@ class NoyerCudaVecEnv:
             )
             new_lens = torch.zeros(num_term, device=self.device, dtype=torch.int32)
 
-            # Sample stepping stones from Go-Explore archive if populated
+            # Scaffolding reset for instance solving (The g2048.h Pattern)
+            if self.scaffolding_ratio > 0.0 and getattr(self, "is_instance", 0) == 1:
+                r_scaff = torch.rand(num_term, device=self.device) < self.scaffolding_ratio
+                if r_scaff.any():
+                    scaff_sub = term_indices[r_scaff]
+                    self.is_scaffolding[scaff_sub] = True
+                    scaff_count = int(r_scaff.sum().item())
+                    if self.transform_type == 1:
+                        target_a = self.eye_dim.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                        target_b = self.eye_dim.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                    else:
+                        target_a = (
+                            self.init_state_a.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                        )
+                        target_b = (
+                            self.init_state_b.unsqueeze(0).expand(scaff_count, -1, -1).clone()
+                        )
+
+                    m_steps = torch.randint(2, 7, (scaff_count,), device=self.device)
+                    max_m = int(m_steps.max().item())
+                    cur_a = target_a
+                    cur_b = target_b
+                    for s in range(max_m):
+                        active_step = s < m_steps
+                        if active_step.any():
+                            rand_acts = torch.randint(
+                                1, self.num_opcodes, (scaff_count,), device=self.device
+                            )
+                            g = self.generators[rand_acts]
+                            g_inv = self.gen_invs[rand_acts]
+                            if self.transform_type == 1:
+                                new_scaff_a = torch.bmm(g, cur_a)
+                                cur_a = torch.where(
+                                    active_step.unsqueeze(-1).unsqueeze(-1), new_scaff_a, cur_a
+                                )
+                            else:
+                                new_scaff_a = torch.bmm(torch.bmm(g, cur_a), g_inv)
+                                new_scaff_b = torch.bmm(torch.bmm(g, cur_b), g_inv)
+                                cur_a = torch.where(
+                                    active_step.unsqueeze(-1).unsqueeze(-1), new_scaff_a, cur_a
+                                )
+                                cur_b = torch.where(
+                                    active_step.unsqueeze(-1).unsqueeze(-1), new_scaff_b, cur_b
+                                )
+
+                    new_a[r_scaff] = cur_a
+                    new_b[r_scaff] = cur_b
+
+            # Sample stepping stones from Go-Explore archive if populated (non-scaffolding only)
+            non_scaff = ~self.is_scaffolding[term_indices]
             if (
                 self.enable_archive
                 and getattr(self, "is_instance", 0) == 1
                 and self.archive_occupied.any()
+                and non_scaff.any()
             ):
                 occ_bins = torch.where(self.archive_occupied)[0]
-                use_stone = torch.rand(num_term, device=self.device) < self.archive_reset_prob
+                use_stone = (
+                    torch.rand(num_term, device=self.device) < self.archive_reset_prob
+                ) & non_scaff
                 if use_stone.any():
                     num_stones = int(use_stone.sum().item())
                     stone_picks = occ_bins[
@@ -494,19 +714,28 @@ class NoyerCudaVecEnv:
             self.action_tapes[term_indices] = new_tapes
             self.tape_lens[term_indices] = new_lens
             self.ticks[term_indices] = 0
-            current_loss[term_indices] = self.base_norm / float(self.dim)
+            current_loss[term_indices] = self._compute_losses(new_a, new_b)
 
+        loss_delta = torch.where(
+            diverged, torch.zeros_like(current_loss), self.prev_loss - current_loss
+        )
         self.prev_loss.copy_(current_loss)
-        self._write_observations(current_loss, loss_delta)
+        self._write_observations(current_loss, loss_delta, cand_deltas)
 
         return self.obs_buf, self.rew_buf, self.term_buf, any_win
 
     @property
     def min_loss(self) -> float:
+        legit = ~self.is_scaffolding
+        if legit.any():
+            return float(self.prev_loss[legit].min().item())
         return float(self.prev_loss.min().item())
 
     @property
     def avg_loss(self) -> float:
+        legit = ~self.is_scaffolding
+        if legit.any():
+            return float(self.prev_loss[legit].mean().item())
         return float(self.prev_loss.mean().item())
 
     @property

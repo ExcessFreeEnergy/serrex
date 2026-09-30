@@ -121,6 +121,9 @@ def solve_single_problem(
             experiment_name=getattr(args, "experiment", None),
             logdir=getattr(args, "logdir", "experiments"),
             backend=getattr(args, "backend", "auto"),
+            scaffolding_ratio=getattr(args, "scaffolding_ratio", 0.0),
+            max_dilation=getattr(args, "max_dilation", 10.0),
+            enable_lookahead=getattr(args, "lookahead", True),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -396,6 +399,24 @@ def main():
         "--no-counterexample",
         action="store_true",
         help="Disable automatic counterexample certification mode",
+    )
+    solve_parser.add_argument(
+        "--lookahead",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable 1-step candidate afterstate lookahead (default: enabled)",
+    )
+    solve_parser.add_argument(
+        "--scaffolding-ratio",
+        type=float,
+        default=0.0,
+        help="Fraction of environments initialized via reverse scaffolding near ground state (default: 0.0)",
+    )
+    solve_parser.add_argument(
+        "--max-dilation",
+        type=float,
+        default=10.0,
+        help="Maximum Frobenius dilation ratio before board jam termination (default: 10.0)",
     )
     solve_parser.add_argument(
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"

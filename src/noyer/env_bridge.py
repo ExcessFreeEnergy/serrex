@@ -24,12 +24,14 @@ class NoyerVecEnv:
         so_path: str | None = None,
         enable_archive: bool = True,
         archive_reset_prob: float = 0.80,
+        scaffolding_ratio: float = 0.0,
     ):
         self.num_envs = num_envs
         self.bin_path = str(bin_path)
         self.num_threads = num_threads
         self.enable_archive = enable_archive
         self.archive_reset_prob = archive_reset_prob
+        self.scaffolding_ratio = float(scaffolding_ratio)
 
         # Locate libnoyer.so
         if so_path is None:
@@ -60,6 +62,11 @@ class NoyerVecEnv:
         )
         if not self._vec:
             raise RuntimeError(f"Failed to create NoyerVec environment with {bin_path}")
+
+        if self.scaffolding_ratio > 0.0:
+            self._lib.noyer_vec_set_scaffolding_ratio(
+                self._vec, ctypes.c_float(self.scaffolding_ratio)
+            )
 
         self.obs_size = self._lib.noyer_vec_get_obs_size(self._vec)
         self.dim = self._lib.noyer_vec_get_dim(self._vec)
@@ -157,6 +164,9 @@ class NoyerVecEnv:
 
         self._lib.noyer_vec_penalize_attractor.argtypes = [c_void_p, c_int, c_int]
         self._lib.noyer_vec_penalize_attractor.restype = None
+
+        self._lib.noyer_vec_set_scaffolding_ratio.argtypes = [c_void_p, c_float]
+        self._lib.noyer_vec_set_scaffolding_ratio.restype = None
 
     def _bind_buffers(self):
         """Creates zero-copy NumPy arrays mapped to the C buffers."""

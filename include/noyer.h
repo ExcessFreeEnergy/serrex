@@ -177,6 +177,10 @@ struct Env {
     bool was_solved;
     int last_action;
 
+    // Scaffolding curriculum (The g2048.h pattern)
+    float scaffolding_ratio;
+    bool is_scaffolding;
+
     // Shared Go-Explore Stepping-Stone Archive (optional, NULL if disabled)
     GoExploreArchive* archive;
 
@@ -259,6 +263,36 @@ static inline void write_observation(Noyer* env, float current_loss, float loss_
         : 0.0f;
     telem[TELEM_LAST_ACTION]     = (float)env->last_action / (float)NUM_OPCODES;
     telem[TELEM_CRITICAL_PHASE]  = (env->episode_lambda >= 0.5f) ? 1.0f : 0.0f;
+
+    // Scale-invariant log-ratio candidate lookahead features (15 floats)
+    float* cand_deltas = env->observations + 3 * block_size + NUM_TELEMETRY;
+    if (env->problem) {
+        float cand_a[MAX_COEFFS];
+        float cand_b[MAX_COEFFS];
+        for (int k = 0; k < NUM_OPCODES; k++) {
+            memcpy(cand_a, env->mat_a, d * d * sizeof(float));
+            memcpy(cand_b, env->mat_b, d * d * sizeof(float));
+            apply_group_action(
+                cand_a,
+                cand_b,
+                env->problem->generators[k],
+                env->problem->generators[env->problem->inverse_table[k]],
+                d,
+                env->transform_type
+            );
+            float cand_l = compute_loss(
+                env->loss_mode,
+                cand_a,
+                cand_b,
+                env->problem->target_mask,
+                d,
+                env->base_norm
+            );
+            cand_deltas[k] = compute_log_candidate_delta(current_loss, cand_l);
+        }
+    } else {
+        memset(cand_deltas, 0, NUM_OPCODES * sizeof(float));
+    }
 }
 
 // Full observation vector writer (zeroes buffer and writes static target mask, called on reset)
@@ -285,28 +319,39 @@ static inline void reset_instance_env(Noyer* env) {
     int d = env->dim;
     const ArchiveCell* stone = NULL;
 
-    // Check if Go-Explore stepping-stone archive is active and populated
-    if (env->archive && env->archive->enabled && env->archive->num_occupied > 0) {
+    // Scaffolding check (The g2048.h Pattern)
+    env->is_scaffolding = false;
+    if (env->scaffolding_ratio > 0.0f) {
         env->rng = (env->rng * 1664525u) + 1013904223u;
-        float r = (float)(env->rng >> 8) / 16777216.0f;
-        if (r < env->archive->archive_reset_prob) {
-            stone = go_explore_sample_stepping_stone(env->archive, &env->rng);
+        float r_scaff = (float)(env->rng >> 8) / 16777216.0f;
+        if (r_scaff < env->scaffolding_ratio) {
+            env->is_scaffolding = true;
         }
     }
 
-    if (stone != NULL) {
-        // Inherit state and lineage tape from stepping stone
-        memcpy(env->mat_a, stone->mat_a, d * d * sizeof(float));
-        memcpy(env->mat_b, stone->mat_b, d * d * sizeof(float));
-        env->agent_tape_len = (int)stone->tape_len;
-        if (stone->tape_len > 0) {
-            memcpy(env->agent_tape, stone->tape, stone->tape_len * sizeof(uint8_t));
+    if (env->is_scaffolding) {
+        // Reverse Scaffolding: start from target ground state and apply m random steps (m in [2, 6])
+        if (env->problem && env->transform_type == TRANSFORM_CONJUGACY_PAIR) {
+            memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
+            memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+        } else {
+            mat_identity_f(env->mat_a, d);
+            mat_identity_f(env->mat_b, d);
         }
-        env->prev_loss = stone->loss;
-    } else {
-        // Reset to canonical problem S0
-        memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
-        memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+        env->rng = (env->rng * 1664525u) + 1013904223u;
+        int m = 2 + (int)((env->rng >> 16) % 5); // 2 to 6 steps
+        for (int step = 0; step < m; step++) {
+            env->rng = (env->rng * 1664525u) + 1013904223u;
+            int act = 1 + (int)((env->rng >> 16) % (NUM_OPCODES - 1));
+            apply_group_action(
+                env->mat_a,
+                env->mat_b,
+                env->problem->generators[act],
+                env->problem->generators[env->problem->inverse_table[act]],
+                env->dim,
+                env->transform_type
+            );
+        }
         env->agent_tape_len = 0;
         env->prev_loss = compute_loss(
             env->loss_mode,
@@ -316,6 +361,39 @@ static inline void reset_instance_env(Noyer* env) {
             env->dim,
             env->base_norm
         );
+    } else {
+        // Check if Go-Explore stepping-stone archive is active and populated
+        if (env->archive && env->archive->enabled && env->archive->num_occupied > 0) {
+            env->rng = (env->rng * 1664525u) + 1013904223u;
+            float r = (float)(env->rng >> 8) / 16777216.0f;
+            if (r < env->archive->archive_reset_prob) {
+                stone = go_explore_sample_stepping_stone(env->archive, &env->rng);
+            }
+        }
+
+        if (stone != NULL) {
+            // Inherit state and lineage tape from stepping stone
+            memcpy(env->mat_a, stone->mat_a, d * d * sizeof(float));
+            memcpy(env->mat_b, stone->mat_b, d * d * sizeof(float));
+            env->agent_tape_len = (int)stone->tape_len;
+            if (stone->tape_len > 0) {
+                memcpy(env->agent_tape, stone->tape, stone->tape_len * sizeof(uint8_t));
+            }
+            env->prev_loss = stone->loss;
+        } else {
+            // Reset to canonical problem S0
+            memcpy(env->mat_a, env->problem->state_a, d * d * sizeof(float));
+            memcpy(env->mat_b, env->problem->state_b, d * d * sizeof(float));
+            env->agent_tape_len = 0;
+            env->prev_loss = compute_loss(
+                env->loss_mode,
+                env->mat_a,
+                env->mat_b,
+                env->problem->target_mask,
+                env->dim,
+                env->base_norm
+            );
+        }
     }
 
     sync_agent_buffers(env);
@@ -333,6 +411,7 @@ static inline void c_reset(Noyer* env) {
     env->episode_return = 0.0f;
     env->agent_tape_len = 0;
     env->last_action = OP_NOOP;
+    env->is_scaffolding = false;
 
     // Shallow replay mixture (anti-catastrophic forgetting)
     float scramble_lambda = env->lambda;
@@ -447,13 +526,53 @@ static inline void c_step(Noyer* env) {
 
     // Hardened IEEE-754 range test
     bool diverged = !(current_loss >= 0.0f && current_loss <= 100.0f);
-    bool solved = (!diverged) && (current_loss < env->solve_threshold);
-    bool tape_overflow = (env->agent_tape_len >= MAX_TAPE_LEN);
-    bool truncated = (!diverged) && (!solved) && (env->tick >= env->max_steps || tape_overflow);
-    bool terminated = (diverged || solved || truncated);
+    bool board_jam = (!diverged) && is_manifold_dilated(env->mat_a, env->dim, env->base_norm);
+    bool solved = (!diverged) && (!board_jam) && (current_loss < env->solve_threshold);
 
-    // Optimistic archive insertion
-    if (!diverged && env->archive && env->archive->enabled && env->problem && env->problem->is_instance) {
+    // Deterministic 1-step lookahead bypass: if any generator hits machine zero in instance solving, take it!
+    if (!diverged && !board_jam && !solved && !env->is_scaffolding && env->problem && env->problem->is_instance) {
+        float cand_a[MAX_COEFFS];
+        float cand_b[MAX_COEFFS];
+        int d = env->dim;
+        for (int k = 0; k < NUM_OPCODES; k++) {
+            memcpy(cand_a, env->mat_a, d * d * sizeof(float));
+            memcpy(cand_b, env->mat_b, d * d * sizeof(float));
+            apply_group_action(
+                cand_a,
+                cand_b,
+                env->problem->generators[k],
+                env->problem->generators[env->problem->inverse_table[k]],
+                d,
+                env->transform_type
+            );
+            float cand_l = compute_loss(
+                env->loss_mode,
+                cand_a,
+                cand_b,
+                env->problem->target_mask,
+                d,
+                env->base_norm
+            );
+            if (cand_l < env->solve_threshold) {
+                peephole_push(
+                    env->agent_tape,
+                    &env->agent_tape_len,
+                    sizeof(env->agent_tape),
+                    (uint8_t)k,
+                    env->problem->inverse_table
+                );
+                solved = true;
+                break;
+            }
+        }
+    }
+
+    bool tape_overflow = (env->agent_tape_len >= MAX_TAPE_LEN);
+    bool truncated = (!diverged) && (!board_jam) && (!solved) && (env->tick >= env->max_steps || tape_overflow);
+    bool terminated = (diverged || board_jam || solved || truncated);
+
+    // Optimistic archive insertion (only legitimate non-scaffolding runs)
+    if (!diverged && !board_jam && !env->is_scaffolding && env->archive && env->archive->enabled && env->problem && env->problem->is_instance) {
         go_explore_try_insert(
             env->archive,
             env->mat_a,
@@ -473,8 +592,11 @@ static inline void c_step(Noyer* env) {
     if (diverged) {
         step_rew = -10.0f;
         env->terminals[0] = 1.0f;
+    } else if (board_jam) {
+        step_rew = BOARD_JAM_PENALTY;
+        env->terminals[0] = 1.0f;
     } else {
-        step_rew = env->shaping_weight * loss_delta - env->step_penalty;
+        step_rew = compute_log_ratio_reward(env->prev_loss, current_loss, env->step_penalty);
         if (solved) {
             step_rew += 100.0f; // Terminal solve jackpot
             env->terminals[0] = 1.0f;
@@ -492,20 +614,23 @@ static inline void c_step(Noyer* env) {
 
     // 3. Unified terminal handling, logging, and auto-reset
     if (terminated) {
-        env->log.score += (solved ? 1.0f : 0.0f);
-        env->log.episode_return += env->episode_return;
-        env->log.episode_length += (float)env->tick;
-        env->log.perf += (solved ? 1.0f : 0.0f) * (1.0f - (float)env->tick / (float)env->max_steps);
-        env->log.lambda_param += env->episode_lambda;
-        env->log.obstruction_norm += diverged ? 100.0f : current_loss;
-        env->log.success_rate += (solved ? 1.0f : 0.0f);
-        if (env->episode_lambda >= 0.5f && !solved) {
-            env->log.critical_phase_hit += 1.0f;
+        // Scaffolding Guard (g2048.h): Scaffolding runs will distort stats, so skip logging problem success
+        if (!env->is_scaffolding) {
+            env->log.score += (solved ? 1.0f : 0.0f);
+            env->log.episode_return += env->episode_return;
+            env->log.episode_length += (float)env->tick;
+            env->log.perf += (solved ? 1.0f : 0.0f) * (1.0f - (float)env->tick / (float)env->max_steps);
+            env->log.lambda_param += env->episode_lambda;
+            env->log.obstruction_norm += diverged ? 100.0f : current_loss;
+            env->log.success_rate += (solved ? 1.0f : 0.0f);
+            if (env->episode_lambda >= 0.5f && !solved) {
+                env->log.critical_phase_hit += 1.0f;
+            }
+            env->log.steps_saved += (float)(env->max_steps - env->tick);
+            env->log.n += 1.0f;
         }
-        env->log.steps_saved += (float)(env->max_steps - env->tick);
-        env->log.n += 1.0f;
 
-        if (!env->is_replay) {
+        if (!env->is_replay && !env->is_scaffolding) {
             update_adr_curriculum(
                 &env->lambda,
                 &env->curriculum_count,
@@ -518,7 +643,8 @@ static inline void c_step(Noyer* env) {
             );
         }
 
-        if (solved) {
+        // CRITICAL GUARD: Only legitimate non-scaffolding solves can certify!
+        if (solved && !env->is_scaffolding) {
             env->was_solved = true;
             env->last_winning_tape_len = env->agent_tape_len;
             if (env->agent_tape_len > 0) {
@@ -685,6 +811,8 @@ static inline void init_noyer_env(Noyer* env, int benchmark, int dim, int max_st
     env->trunc_distance_penalty = DEFAULT_TRUNC_DISTANCE_PENALTY;
     env->trunc_failure_cost = DEFAULT_TRUNC_FAILURE_COST;
     env->trunc_loss_cap = DEFAULT_TRUNC_LOSS_CAP;
+    env->scaffolding_ratio = 0.0f;
+    env->is_scaffolding = false;
     env->client = NULL;
     env->archive = NULL;
     memset(&env->log, 0, sizeof(Log));
@@ -723,6 +851,7 @@ static inline void puf_init(Env* env, Dict* kwargs) {
     float replay_prob = (float)dict_get_default(kwargs, "replay_prob", 0.20);
     float replay_min_lambda = (float)dict_get_default(kwargs, "replay_min_lambda", 0.10);
     float replay_max_lambda = (float)dict_get_default(kwargs, "replay_max_lambda", 0.40);
+    float scaffolding_ratio = (float)dict_get_default(kwargs, "scaffolding_ratio", 0.0);
 
     init_noyer_env(env, benchmark, dim, max_steps, lambda_init, step_penalty, shaping_weight);
     env->trunc_loss_cap = trunc_loss_cap;
@@ -732,6 +861,7 @@ static inline void puf_init(Env* env, Dict* kwargs) {
     env->replay_prob = replay_prob;
     env->replay_min_lambda = replay_min_lambda;
     env->replay_max_lambda = replay_max_lambda;
+    env->scaffolding_ratio = scaffolding_ratio;
 }
 
 static inline void puf_reset(Env* env) {

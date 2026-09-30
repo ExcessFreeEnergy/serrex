@@ -134,6 +134,9 @@ def solve_instance(
     experiment_name: str | None = None,
     logdir: str = "experiments",
     backend: str = "auto",
+    scaffolding_ratio: float = 0.0,
+    max_dilation: float = 10.0,
+    enable_lookahead: bool = True,
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -158,6 +161,9 @@ def solve_instance(
         experiment_name: Experiment name for Constellation logging.
         logdir: Directory for experiment run logs.
         backend: "auto" (default: cuda if available, else c), "cuda", or "c".
+        scaffolding_ratio: Fraction of environments initialized via reverse scaffolding near ground state.
+        max_dilation: Maximum Frobenius norm dilation ratio before board jam termination.
+        enable_lookahead: Whether to enable 1-step candidate afterstate lookahead.
 
     Returns:
         Verification report dictionary.
@@ -205,6 +211,9 @@ def solve_instance(
             device=device,
             dim=spec_dim,
             max_steps=max_steps,
+            scaffolding_ratio=scaffolding_ratio,
+            max_dilation=max_dilation,
+            enable_lookahead=enable_lookahead,
         )
     else:
         # Initialize high-speed C vector environment with Go-Explore archive
@@ -214,6 +223,7 @@ def solve_instance(
             num_threads=num_threads,
             enable_archive=enable_archive,
             archive_reset_prob=archive_reset_prob,
+            scaffolding_ratio=scaffolding_ratio,
         )
     obs_dim = vec.obs_size
     num_actions = 15

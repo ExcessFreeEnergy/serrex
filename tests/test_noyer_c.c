@@ -136,7 +136,7 @@ static void test_avx_alignment(void) {
     int test_dims[] = {2, 4, 6, 8, 10, 12, 14, 16};
     for (int idx = 0; idx < 8; idx++) {
         int d = test_dims[idx];
-        int raw = 3 * d * d + NUM_TELEMETRY;
+        int raw = 3 * d * d + NUM_TELEMETRY + NUM_LOOKAHEAD;
         int pad = (8 - (raw % 8)) % 8;
         int total = raw + pad;
         assert(total % 8 == 0);

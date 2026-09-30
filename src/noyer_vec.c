@@ -134,17 +134,21 @@ void noyer_vec_reset(NoyerVec* vec) {
 
     double sum_loss = 0.0;
     float min_loss = 1e9f;
+    int legit_count = 0;
 
-    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss)
+    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss) reduction(+:legit_count)
     for (int i = 0; i < vec->num_envs; i++) {
         c_reset(&vec->envs[i]);
-        float l = vec->envs[i].prev_loss;
-        sum_loss += (double)l;
-        if (l < min_loss) min_loss = l;
+        if (!vec->envs[i].is_scaffolding) {
+            float l = vec->envs[i].prev_loss;
+            sum_loss += (double)l;
+            if (l < min_loss) min_loss = l;
+            legit_count++;
+        }
     }
 
-    vec->min_loss = min_loss;
-    vec->avg_loss = (float)(sum_loss / (double)vec->num_envs);
+    vec->min_loss = (legit_count > 0) ? min_loss : 1.0f;
+    vec->avg_loss = (legit_count > 0) ? (float)(sum_loss / (double)legit_count) : 1.0f;
 }
 
 int noyer_vec_step(NoyerVec* vec) {
@@ -153,11 +157,12 @@ int noyer_vec_step(NoyerVec* vec) {
     int any_win = 0;
     double sum_loss = 0.0;
     float min_loss = 1e9f;
+    int legit_count = 0;
 
     // Reset step-specific win flags
     memset(vec->win_buf, 0, vec->num_envs * sizeof(uint8_t));
 
-    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss) reduction(|:any_win)
+    #pragma omp parallel for schedule(static) reduction(+:sum_loss) reduction(min:min_loss) reduction(|:any_win) reduction(+:legit_count)
     for (int i = 0; i < vec->num_envs; i++) {
         Noyer* env = &vec->envs[i];
 
@@ -168,12 +173,15 @@ int noyer_vec_step(NoyerVec* vec) {
 
         c_step(env);
 
-        float cur_loss = env->prev_loss;
-        sum_loss += (double)cur_loss;
-        if (cur_loss < min_loss) min_loss = cur_loss;
+        if (!env->is_scaffolding) {
+            float cur_loss = env->prev_loss;
+            sum_loss += (double)cur_loss;
+            if (cur_loss < min_loss) min_loss = cur_loss;
+            legit_count++;
+        }
 
-        // Trap 1: Safely capture winning tape preserved inside env before c_reset
-        if (env->was_solved) {
+        // Trap 1: Safely capture winning tape preserved inside env before c_reset (The g2048.h Guard)
+        if (env->was_solved && !env->is_scaffolding) {
             vec->win_buf[i] = 1;
             vec->win_tape_lens[i] = env->last_winning_tape_len;
             if (env->last_winning_tape_len > 0) {
@@ -184,8 +192,8 @@ int noyer_vec_step(NoyerVec* vec) {
         }
     }
 
-    vec->min_loss = min_loss;
-    vec->avg_loss = (float)(sum_loss / (double)vec->num_envs);
+    vec->min_loss = (legit_count > 0) ? min_loss : 1.0f;
+    vec->avg_loss = (legit_count > 0) ? (float)(sum_loss / (double)legit_count) : 1.0f;
 
     return any_win;
 }
@@ -274,4 +282,12 @@ void noyer_vec_penalize_attractor(NoyerVec* vec, int bin_idx, int penalty) {
     if (!vec || penalty <= 0) return;
     go_explore_penalize_cell(&vec->archive, bin_idx, (uint32_t)penalty);
 }
+
+void noyer_vec_set_scaffolding_ratio(NoyerVec* vec, float ratio) {
+    if (!vec || !vec->envs) return;
+    for (int i = 0; i < vec->num_envs; i++) {
+        vec->envs[i].scaffolding_ratio = ratio;
+    }
+}
+
 

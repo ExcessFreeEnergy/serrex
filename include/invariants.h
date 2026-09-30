@@ -150,4 +150,27 @@ static inline float compute_loss(int loss_mode, const float* mat_a, const float*
     }
 }
 
+// Scale-invariant log-ratio progress reward helper:
+// R = ln((L(S_t) + eps) / (L(S_{t+1}) + eps)) - c_step
+static inline float compute_log_ratio_reward(float prev_loss, float current_loss, float step_penalty) {
+    float num = (prev_loss > 0.0f ? prev_loss : 0.0f) + LOG_REWARD_EPS;
+    float den = (current_loss > 0.0f ? current_loss : 0.0f) + LOG_REWARD_EPS;
+    return logf(num / den) - step_penalty;
+}
+
+// Scale-invariant candidate log-ratio delta helper:
+// delta_k = ln((L(S_t) + eps) / (L_k + eps))
+static inline float compute_log_candidate_delta(float current_loss, float cand_loss) {
+    float num = (current_loss > 0.0f ? current_loss : 0.0f) + LOG_REWARD_EPS;
+    float den = (cand_loss > 0.0f ? cand_loss : 0.0f) + LOG_REWARD_EPS;
+    return logf(num / den);
+}
+
+// Algebraic manifold dilation checker: ||M||_F^2 / ||M_0||_F^2 > MAX_DILATION_RATIO^2
+static inline bool is_manifold_dilated(const float* mat, int dim, float base_norm) {
+    float f_norm = frobenius_norm_sq(mat, dim);
+    float ref_norm = (base_norm > 1e-6f ? base_norm : (float)dim);
+    return f_norm > (MAX_DILATION_RATIO * MAX_DILATION_RATIO * ref_norm);
+}
+
 #endif // NOYER_INVARIANTS_H

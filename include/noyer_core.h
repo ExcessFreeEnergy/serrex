@@ -27,8 +27,15 @@ _Static_assert(NOYER_DIM % 2 == 0, "NOYER_DIM must be an even integer");
 #define DEFAULT_TRUNC_FAILURE_COST     5.0f
 #define DEFAULT_TRUNC_LOSS_CAP         5.0f
 
+// Algebraic boundary & scale-invariant reward constants
+#define MAX_DILATION_RATIO             10.0f
+#define BOARD_JAM_PENALTY              (-1.0f)
+#define LOG_REWARD_EPS                 1e-12f
+#define DEFAULT_STEP_PENALTY           0.01f
+#define NUM_LOOKAHEAD                  15
+
 // 32-byte AVX alignment macro
-#define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY)
+#define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY + NUM_LOOKAHEAD)
 #define OBS_PADDING ((8 - (RAW_OBS_SIZE % 8)) % 8)
 #define OBS_SIZE (RAW_OBS_SIZE + OBS_PADDING)
 
