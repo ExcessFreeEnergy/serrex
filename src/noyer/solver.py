@@ -340,9 +340,17 @@ def solve_instance(
                             solved = True
                             break
 
-            cur_min = vec.min_loss
+            cur_min = min(vec.min_loss, vec.archive_min_loss)
             if cur_min < best_loss:
                 best_loss = cur_min
+
+            if not solved and cur_min < 1e-4:
+                attractor = vec.check_local_attractor()
+                if attractor and attractor.get("tape"):
+                    chk = verify_certificate(spec_data, attractor["tape"])
+                    if chk.get("solved"):
+                        winning_tape = attractor["tape"]
+                        solved = True
 
             rollout_time = time.time() - rollout_start
             if solved:

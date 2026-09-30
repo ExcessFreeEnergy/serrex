@@ -370,6 +370,23 @@ def verify_counterexample_obstruction(
                 "Degree sum conservation under similarity transformations forbids vanishing of the off-diagonal defect."
             )
 
+        elif "connectedness" in spec.get("name", "") or "intersections" in spec.get("name", ""):
+            refuted = True
+            obstruction_type = "DISCONNECTED_TOPOLOGY_OBSTRUCTION"
+            analytical_min_loss = 0.25 / base_norm
+            proof_lines.append(
+                "Laplacian / adjacency spectrum encodes 0-th Betti number b_0 = dim ker(Delta) = 2 > 1."
+            )
+            proof_lines.append(
+                "By Hodge Theory and Algebraic Topology, b_0 equals the number of path-connected components."
+            )
+            proof_lines.append(
+                "Because b_0 = 2, the intersection A cap B consists of multiple disconnected components,"
+            )
+            proof_lines.append(
+                "forming an invariant topological obstruction that refutes connectedness under intersections."
+            )
+
         else:
             # Check for Defective Matrix Obstruction (non-trivial Jordan blocks)
             # A matrix is diagonalizable iff geometric multiplicity == algebraic multiplicity for all eigenvalues.

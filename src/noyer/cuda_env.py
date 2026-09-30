@@ -424,9 +424,6 @@ class NoyerCudaVecEnv:
                 length = int(self.tape_lens[first_idx].item())
                 self.winning_tape = self.action_tapes[first_idx, :length].tolist()
 
-        # Reset tape lengths for terminated envs directly on GPU
-        self.tape_lens = torch.where(terminated, torch.zeros_like(self.tape_lens), self.tape_lens)
-
         # Optimistic Go-Explore archive insertion for valid intermediate milestones (Vectorized on GPU)
         if self.enable_archive and getattr(self, "is_instance", 0) == 1:
             valid = (~diverged) & (current_loss > 0.0) & (current_loss < 100.0)
@@ -458,6 +455,8 @@ class NoyerCudaVecEnv:
                         t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
                         self.archive_tape_lens[b] = t_len
                         self.archive_tapes[b].copy_(self.action_tapes[best_env])
+                        if candidate_losses[b] < self.solve_threshold and self.winning_tape is None:
+                            self.winning_tape = self.action_tapes[best_env, :t_len].tolist()
 
         # Auto-reset terminated environments directly in GPU tensors
         if terminated.any():
