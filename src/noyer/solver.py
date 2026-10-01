@@ -26,16 +26,29 @@ from noyer.verifier import (
 )
 
 
+class RMSNorm(nn.Module):
+    """Root Mean Square Normalization for high-throughput single-reduction normalization."""
+
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        norm_x = x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        return self.scale * norm_x
+
+
 class ResidualBlock(nn.Module):
-    """Pre-LayerNorm residual block with SiLU activations for deep algebraic representations."""
+    """Pre-RMSNorm residual block with SiLU activations for deep algebraic representations."""
 
     def __init__(self, hidden_dim: int):
         super().__init__()
         self.net = nn.Sequential(
-            nn.LayerNorm(hidden_dim),
+            RMSNorm(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
+            RMSNorm(hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
         )
@@ -54,7 +67,7 @@ class NoyerResNetPolicy(nn.Module):
             nn.SiLU(),
         )
         self.blocks = nn.ModuleList([ResidualBlock(hidden_dim) for _ in range(depth)])
-        self.final_norm = nn.LayerNorm(hidden_dim)
+        self.final_norm = RMSNorm(hidden_dim)
         self.actor = nn.Linear(hidden_dim, num_actions)
         self.critic = nn.Linear(hidden_dim, 1)
 
@@ -67,10 +80,13 @@ class NoyerResNetPolicy(nn.Module):
     def get_action_and_value(self, obs: torch.Tensor, action: torch.Tensor | None = None):
         features = self._forward_trunk(obs)
         logits = self.actor(features)
-        dist = torch.distributions.Categorical(logits=logits)
+        log_probs = torch.log_softmax(logits, dim=-1)
         if action is None:
-            action = dist.sample()
-        return action, dist.log_prob(action), dist.entropy(), self.critic(features).squeeze(-1)
+            probs = torch.softmax(logits, dim=-1)
+            action = torch.multinomial(probs, num_samples=1).squeeze(-1)
+        selected_log_prob = log_probs.gather(-1, action.unsqueeze(-1)).squeeze(-1)
+        entropy = -(torch.softmax(logits, dim=-1) * log_probs).sum(dim=-1)
+        return action, selected_log_prob, entropy, self.critic(features).squeeze(-1)
 
     def get_value(self, obs: torch.Tensor) -> torch.Tensor:
         features = self._forward_trunk(obs)
@@ -253,7 +269,12 @@ def solve_instance(
     obs_dim = vec.obs_size
     num_actions = 15
 
-    effective_depth = 2 if (spec_dim >= 32 and depth > 2) else depth
+    if spec_dim >= 32 and depth > 2:
+        effective_depth = 2
+    elif spec_dim <= 16 and depth == 8:
+        effective_depth = 6
+    else:
+        effective_depth = depth
     if arch.lower() == "mlp":
         policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
             device

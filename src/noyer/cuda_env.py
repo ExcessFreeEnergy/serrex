@@ -151,6 +151,43 @@ class NoyerCudaVecEnv:
         )
         self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
         self.off_mask = ~torch.eye(self.dim, device=self.device, dtype=torch.bool)
+
+        # Pre-allocated lookahead workspace (avoids allocating ~500MB VRAM every step)
+        if self.enable_lookahead:
+            self.lookahead_batch = self.num_envs * self.num_opcodes
+            self.lookahead_g = (
+                self.generators.unsqueeze(0)
+                .expand(self.num_envs, -1, -1, -1)
+                .reshape(-1, self.dim, self.dim)
+                .contiguous()
+            )
+            self.lookahead_cand_a = torch.empty(
+                (self.lookahead_batch, self.dim, self.dim),
+                device=self.device,
+                dtype=torch.float32,
+            )
+            if self.transform_type == 0:
+                self.lookahead_g_inv = (
+                    self.gen_invs.unsqueeze(0)
+                    .expand(self.num_envs, -1, -1, -1)
+                    .reshape(-1, self.dim, self.dim)
+                    .contiguous()
+                )
+                self.lookahead_cand_b = torch.empty(
+                    (self.lookahead_batch, self.dim, self.dim),
+                    device=self.device,
+                    dtype=torch.float32,
+                )
+                self.lookahead_tmp = torch.empty(
+                    (self.lookahead_batch, self.dim, self.dim),
+                    device=self.device,
+                    dtype=torch.float32,
+                )
+            else:
+                self.lookahead_cand_b = self.lookahead_cand_a
+                self.lookahead_g_inv = None
+                self.lookahead_tmp = None
+
         self.reset()
 
     def _load_problem_descriptor(self, bin_path: str):
@@ -419,11 +456,6 @@ class NoyerCudaVecEnv:
             cand_deltas: Tensor of shape (num_envs, 15) in well-conditioned range [-10.0, +10.0]
             cand_defects (optional): Tensor of shape (num_envs, 15) if return_defect=True
         """
-        g_expand = (
-            self.generators.unsqueeze(0)
-            .expand(self.num_envs, -1, -1, -1)
-            .reshape(-1, self.dim, self.dim)
-        )
         a_expand = (
             self.mat_a.unsqueeze(1)
             .expand(-1, self.num_opcodes, -1, -1)
@@ -431,21 +463,28 @@ class NoyerCudaVecEnv:
         )
 
         if self.transform_type == 1:  # LEFT_MULT: G @ S
-            cand_a = torch.bmm(g_expand, a_expand)
+            if hasattr(self, "lookahead_cand_a"):
+                torch.bmm(self.lookahead_g, a_expand, out=self.lookahead_cand_a)
+                cand_a = self.lookahead_cand_a
+            else:
+                cand_a = torch.bmm(self.lookahead_g, a_expand)
             cand_b = cand_a
         else:  # CONJUGACY_PAIR: G @ A @ G_inv
-            g_inv_expand = (
-                self.gen_invs.unsqueeze(0)
-                .expand(self.num_envs, -1, -1, -1)
-                .reshape(-1, self.dim, self.dim)
-            )
             b_expand = (
                 self.mat_b.unsqueeze(1)
                 .expand(-1, self.num_opcodes, -1, -1)
                 .reshape(-1, self.dim, self.dim)
             )
-            cand_a = torch.bmm(torch.bmm(g_expand, a_expand), g_inv_expand)
-            cand_b = torch.bmm(torch.bmm(g_expand, b_expand), g_inv_expand)
+            if hasattr(self, "lookahead_cand_a"):
+                torch.bmm(self.lookahead_g, a_expand, out=self.lookahead_tmp)
+                torch.bmm(self.lookahead_tmp, self.lookahead_g_inv, out=self.lookahead_cand_a)
+                torch.bmm(self.lookahead_g, b_expand, out=self.lookahead_tmp)
+                torch.bmm(self.lookahead_tmp, self.lookahead_g_inv, out=self.lookahead_cand_b)
+                cand_a = self.lookahead_cand_a
+                cand_b = self.lookahead_cand_b
+            else:
+                cand_a = torch.bmm(torch.bmm(self.lookahead_g, a_expand), self.lookahead_g_inv)
+                cand_b = torch.bmm(torch.bmm(self.lookahead_g, b_expand), self.lookahead_g_inv)
 
         if return_defect:
             flat_losses, flat_defects = self._compute_losses(cand_a, cand_b, return_defect=True)
@@ -544,20 +583,28 @@ class NoyerCudaVecEnv:
         # Scale-invariant log-ratio candidate lookahead
         cand_deltas = None
         cand_min_act = None
+        can_bypass = None
         if self.enable_lookahead:
-            _cand_losses, cand_deltas, cand_defects = self.evaluate_candidate_afterstates(
-                current_loss, return_defect=True
-            )
-            cand_min_loss, cand_min_act = cand_defects.min(dim=-1)
-            can_bypass = (
-                (~diverged)
-                & (~board_jam)
-                & (cand_min_loss < self.solve_threshold)
-                & (~self.is_scaffolding)
-            )
-            if can_bypass.any():
-                solved = solved | can_bypass
-                terminated = terminated | can_bypass
+            # Only evaluate defects and bypass check if any environment is close enough to solve (< 0.80)
+            need_bypass = current_loss.min() < 0.80
+            if need_bypass:
+                _cand_losses, cand_deltas, cand_defects = self.evaluate_candidate_afterstates(
+                    current_loss, return_defect=True
+                )
+                cand_min_loss, cand_min_act = cand_defects.min(dim=-1)
+                can_bypass = (
+                    (~diverged)
+                    & (~board_jam)
+                    & (cand_min_loss < self.solve_threshold)
+                    & (~self.is_scaffolding)
+                )
+                if can_bypass.any():
+                    solved = solved | can_bypass
+                    terminated = terminated | can_bypass
+            else:
+                _cand_losses, cand_deltas = self.evaluate_candidate_afterstates(
+                    current_loss, return_defect=False
+                )
 
         # Scale-Invariant Log-Ratio Progress Reward: R = ln((L_t + eps) / (L_{t+1} + eps)) - c_step
         eps = 1e-12
@@ -578,7 +625,7 @@ class NoyerCudaVecEnv:
         )
 
         self.rew_buf.copy_(step_rew)
-        self.term_buf.copy_(terminated.float())
+        self.term_buf.copy_(terminated)
         self.win_buf.zero_()
 
         # Update action tapes on GPU (zero CPU synchronization)
@@ -594,7 +641,12 @@ class NoyerCudaVecEnv:
         if legitimate_solved.any():
             # If lookahead bypass triggered on an environment that was not already solved,
             # append the bypass winning generator to its action tape so certificate replays to machine zero
-            if self.enable_lookahead and can_bypass.any() and cand_min_act is not None:
+            if (
+                self.enable_lookahead
+                and can_bypass is not None
+                and can_bypass.any()
+                and cand_min_act is not None
+            ):
                 bypass_mask = legitimate_solved & (defect_loss >= self.solve_threshold) & can_bypass
                 if bypass_mask.any():
                     b_indices = torch.where(bypass_mask)[0]
