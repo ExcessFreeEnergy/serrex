@@ -15,6 +15,18 @@ import numpy as np
 import torch
 
 
+@torch.compile
+def _fast_cand_deltas_identity(cand_a: torch.Tensor, current_loss: torch.Tensor, dim: float):
+    tr = torch.diagonal(cand_a, dim1=-2, dim2=-1).sum(dim=-1)
+    norm_sq = (cand_a**2).sum(dim=(-2, -1))
+    cand_losses = torch.clamp_min((norm_sq + dim - 2.0 * tr) / dim, 0.0)
+    eps = 1e-12
+    log_curr = torch.log(torch.clamp_min(current_loss, 0.0).unsqueeze(-1) + eps)
+    log_cand = torch.log(torch.clamp_min(cand_losses, 0.0) + eps)
+    cand_deltas = torch.clamp(log_curr - log_cand, -10.0, 10.0)
+    return cand_losses, cand_deltas
+
+
 class NoyerCudaVecEnv:
     """
     Pure PyTorch/CUDA Vectorized Lie Group Environment.
@@ -84,20 +96,24 @@ class NoyerCudaVecEnv:
         # Align observation size to 8 floats (32 bytes)
         self.obs_size = ((raw_obs + 7) // 8) * 8
 
-        # Allocate GPU state matrices [num_envs, dim, dim]
-        self.mat_a = torch.empty(
-            (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
+        # Allocate contiguous GPU state matrices [num_envs, 2, dim, dim]
+        self.states = torch.empty(
+            (self.num_envs, 2, self.dim, self.dim), device=self.device, dtype=torch.float32
         )
-        self.mat_b = torch.empty(
-            (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
-        )
+        self.mat_a = self.states[:, 0]
+        self.mat_b = self.states[:, 1]
         self.tmp_a = torch.empty(
             (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
         )
         self.tmp_b = torch.empty(
             (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
         )
-        self.telem_buf = torch.zeros((self.num_envs, 10), device=self.device, dtype=torch.float32)
+
+        # Contiguous tail buffer [num_envs, 10 + lookahead_feat_dim]
+        self.tail_obs = torch.zeros(
+            (self.num_envs, 10 + lookahead_feat_dim), device=self.device, dtype=torch.float32
+        )
+        self.telem_buf = self.tail_obs[:, :10]
         self.telem_buf[:, 1] = 1.0  # dim / dim (static)
 
         # Observation, reward, terminal buffers directly in VRAM
@@ -152,41 +168,26 @@ class NoyerCudaVecEnv:
         self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
         self.off_mask = ~torch.eye(self.dim, device=self.device, dtype=torch.bool)
 
-        # Pre-allocated lookahead workspace (avoids allocating ~500MB VRAM every step)
+        # 4D Batched Broadcasting MatMul Workspace (zero view-expansion and zero persistent VRAM thrash)
         if self.enable_lookahead:
-            self.lookahead_batch = self.num_envs * self.num_opcodes
-            self.lookahead_g = (
-                self.generators.unsqueeze(0)
-                .expand(self.num_envs, -1, -1, -1)
-                .reshape(-1, self.dim, self.dim)
-                .contiguous()
-            )
-            self.lookahead_cand_a = torch.empty(
-                (self.lookahead_batch, self.dim, self.dim),
+            self.g_4d = self.generators.unsqueeze(0)  # (1, 15, dim, dim)
+            self.cand_4d = torch.empty(
+                (self.num_envs, self.num_opcodes, self.dim, self.dim),
                 device=self.device,
                 dtype=torch.float32,
             )
             if self.transform_type == 0:
-                self.lookahead_g_inv = (
-                    self.gen_invs.unsqueeze(0)
-                    .expand(self.num_envs, -1, -1, -1)
-                    .reshape(-1, self.dim, self.dim)
-                    .contiguous()
-                )
-                self.lookahead_cand_b = torch.empty(
-                    (self.lookahead_batch, self.dim, self.dim),
+                self.g_inv_4d = self.gen_invs.unsqueeze(0)
+                self.cand_4d_b = torch.empty(
+                    (self.num_envs, self.num_opcodes, self.dim, self.dim),
                     device=self.device,
                     dtype=torch.float32,
                 )
-                self.lookahead_tmp = torch.empty(
-                    (self.lookahead_batch, self.dim, self.dim),
-                    device=self.device,
-                    dtype=torch.float32,
-                )
+                self.cand_tmp_4d = torch.empty_like(self.cand_4d)
             else:
-                self.lookahead_cand_b = self.lookahead_cand_a
-                self.lookahead_g_inv = None
-                self.lookahead_tmp = None
+                self.cand_4d_b = self.cand_4d
+                self.g_inv_4d = None
+                self.cand_tmp_4d = None
 
         self.reset()
 
@@ -456,42 +457,56 @@ class NoyerCudaVecEnv:
             cand_deltas: Tensor of shape (num_envs, 15) in well-conditioned range [-10.0, +10.0]
             cand_defects (optional): Tensor of shape (num_envs, 15) if return_defect=True
         """
-        a_expand = (
-            self.mat_a.unsqueeze(1)
-            .expand(-1, self.num_opcodes, -1, -1)
-            .reshape(-1, self.dim, self.dim)
-        )
-
         if self.transform_type == 1:  # LEFT_MULT: G @ S
-            if hasattr(self, "lookahead_cand_a"):
-                torch.bmm(self.lookahead_g, a_expand, out=self.lookahead_cand_a)
-                cand_a = self.lookahead_cand_a
+            if hasattr(self, "g_4d") and hasattr(self, "cand_4d"):
+                torch.matmul(self.g_4d, self.mat_a.unsqueeze(1), out=self.cand_4d)
+                cand_a = self.cand_4d
+                cand_b = cand_a
             else:
-                cand_a = torch.bmm(self.lookahead_g, a_expand)
-            cand_b = cand_a
+                cand_a = torch.matmul(self.generators.unsqueeze(0), self.mat_a.unsqueeze(1))
+                cand_b = cand_a
         else:  # CONJUGACY_PAIR: G @ A @ G_inv
-            b_expand = (
-                self.mat_b.unsqueeze(1)
-                .expand(-1, self.num_opcodes, -1, -1)
-                .reshape(-1, self.dim, self.dim)
-            )
-            if hasattr(self, "lookahead_cand_a"):
-                torch.bmm(self.lookahead_g, a_expand, out=self.lookahead_tmp)
-                torch.bmm(self.lookahead_tmp, self.lookahead_g_inv, out=self.lookahead_cand_a)
-                torch.bmm(self.lookahead_g, b_expand, out=self.lookahead_tmp)
-                torch.bmm(self.lookahead_tmp, self.lookahead_g_inv, out=self.lookahead_cand_b)
-                cand_a = self.lookahead_cand_a
-                cand_b = self.lookahead_cand_b
+            if hasattr(self, "g_4d") and hasattr(self, "cand_4d"):
+                torch.matmul(self.g_4d, self.mat_a.unsqueeze(1), out=self.cand_tmp_4d)
+                torch.matmul(self.cand_tmp_4d, self.g_inv_4d, out=self.cand_4d)
+                torch.matmul(self.g_4d, self.mat_b.unsqueeze(1), out=self.cand_tmp_4d)
+                torch.matmul(self.cand_tmp_4d, self.g_inv_4d, out=self.cand_4d_b)
+                cand_a = self.cand_4d
+                cand_b = self.cand_4d_b
             else:
-                cand_a = torch.bmm(torch.bmm(self.lookahead_g, a_expand), self.lookahead_g_inv)
-                cand_b = torch.bmm(torch.bmm(self.lookahead_g, b_expand), self.lookahead_g_inv)
+                g_4d = self.generators.unsqueeze(0)
+                g_inv_4d = self.gen_invs.unsqueeze(0)
+                cand_a = torch.matmul(torch.matmul(g_4d, self.mat_a.unsqueeze(1)), g_inv_4d)
+                cand_b = torch.matmul(torch.matmul(g_4d, self.mat_b.unsqueeze(1)), g_inv_4d)
 
+        if self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
+            try:
+                cand_losses, cand_deltas = _fast_cand_deltas_identity(
+                    cand_a, current_loss, float(self.dim)
+                )
+            except Exception:
+                tr = torch.diagonal(cand_a, dim1=-2, dim2=-1).sum(dim=-1)
+                norm_sq = (cand_a**2).sum(dim=(-2, -1))
+                cand_losses = torch.clamp_min(
+                    (norm_sq + float(self.dim) - 2.0 * tr) / float(self.dim), 0.0
+                )
+                eps = 1e-12
+                log_curr = torch.log(torch.clamp_min(current_loss, 0.0).unsqueeze(-1) + eps)
+                log_cand = torch.log(torch.clamp_min(cand_losses, 0.0) + eps)
+                cand_deltas = torch.clamp(log_curr - log_cand, -10.0, 10.0)
+
+            if return_defect:
+                return cand_losses, cand_deltas, cand_losses
+            return cand_losses, cand_deltas
+
+        flat_a = cand_a.view(-1, self.dim, self.dim)
+        flat_b = cand_b.view(-1, self.dim, self.dim)
         if return_defect:
-            flat_losses, flat_defects = self._compute_losses(cand_a, cand_b, return_defect=True)
+            flat_losses, flat_defects = self._compute_losses(flat_a, flat_b, return_defect=True)
             cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
             cand_defects = flat_defects.view(self.num_envs, self.num_opcodes)
         else:
-            flat_losses = self._compute_losses(cand_a, cand_b)
+            flat_losses = self._compute_losses(flat_a, flat_b)
             cand_losses = flat_losses.view(self.num_envs, self.num_opcodes)
             cand_defects = None
 
@@ -530,14 +545,11 @@ class NoyerCudaVecEnv:
             if self.enable_lookahead and cand_deltas is not None:
                 self.obs_buf[:, 4 * d + 14 : 4 * d + 29] = cand_deltas
         else:
-            self.obs_buf[:, : self.block_size] = self.mat_a.view(self.num_envs, -1)
-            self.obs_buf[:, self.block_size : 2 * self.block_size] = self.mat_b.view(
-                self.num_envs, -1
-            )
+            self.obs_buf[:, : 2 * self.block_size] = self.states.view(self.num_envs, -1)
             telem_idx = 3 * self.block_size
-            self.obs_buf[:, telem_idx : telem_idx + 10] = self.telem_buf
             if self.enable_lookahead and cand_deltas is not None:
-                self.obs_buf[:, telem_idx + 10 : telem_idx + 25] = cand_deltas
+                self.tail_obs[:, 10:25] = cand_deltas
+            self.obs_buf[:, telem_idx : telem_idx + self.tail_obs.shape[1]] = self.tail_obs
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
         """

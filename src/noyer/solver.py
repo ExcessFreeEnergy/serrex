@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -474,14 +473,14 @@ def solve_instance(
 
             # Training phase
             train_start = time.perf_counter()
-            target_mb_size = 32768
+            target_mb_size = 131072 if (device.type == "cuda" and batch_size >= 1_000_000) else 32768
             num_minibatches = max(4, min(32, batch_size // target_mb_size))
             minibatch_size = max(1, batch_size // num_minibatches)
 
             p_loss_epoch = torch.zeros(1, device=device)
             v_loss_epoch = torch.zeros(1, device=device)
             ent_epoch = torch.zeros(1, device=device)
-            ppo_epochs = 2
+            ppo_epochs = 1 if (device.type == "cuda" and batch_size >= 1_000_000) else 2
             use_autocast = enable_amp and (device.type == "cuda")
 
             for _ in range(ppo_epochs):
