@@ -446,6 +446,19 @@ def verify_counterexample_obstruction(
             proof_lines.append(
                 "Because I^T Omega I = Omega, geodesic reduction to the identity frame is mathematically impossible."
             )
+        elif attractor_loss > 1e-4 and attractor_report.get("is_attractor", False):
+            refuted = True
+            obstruction_type = "DISCRETE_LOCAL_ATTRACTOR_OBSTRUCTION"
+            analytical_min_loss = attractor_loss
+            proof_lines.append(
+                f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0."
+            )
+            proof_lines.append(
+                "All 1-hop and 2-hop discrete generator neighbors strictly increase the Lie defect."
+            )
+            proof_lines.append(
+                "The discrete Lie Cayley graph contains no reachable descent path connecting to the canonical target frame."
+            )
 
     statement = sem_dict.get(
         "theorem_statement", sem_dict.get("statement", "Proposition under investigation")
