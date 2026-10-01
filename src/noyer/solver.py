@@ -306,6 +306,8 @@ def solve_instance(
             "env/score": [],
             "env/current_loss": [],
             "env/min_loss": [],
+            "env/archive_cells": [],
+            "env/archive_min": [],
             "loss/policy": [],
             "loss/value": [],
             "loss/entropy": [],
@@ -500,6 +502,8 @@ def solve_instance(
                 )
                 exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
                 exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["env/archive_cells"].append(vec.archive_cells)
+                exp_series["env/archive_min"].append(f"{vec.archive_min_loss:.6f}")
                 exp_series["loss/policy"].append(f"{p_loss_epoch / num_updates:.4f}")
                 exp_series["loss/value"].append(f"{v_loss_epoch / num_updates:.4f}")
                 exp_series["loss/entropy"].append(f"{ent_epoch / num_updates:.4f}")
@@ -565,6 +569,8 @@ def solve_instance(
                 )
                 exp_series["env/current_loss"].append(f"{vec.avg_loss:.6f}")
                 exp_series["env/min_loss"].append(f"{best_loss:.6f}")
+                exp_series["env/archive_cells"].append(vec.archive_cells)
+                exp_series["env/archive_min"].append(f"{vec.archive_min_loss:.6f}")
                 exp_series["loss/policy"].append("0.0000")
                 exp_series["loss/value"].append("0.0000")
                 exp_series["loss/entropy"].append("0.0000")
