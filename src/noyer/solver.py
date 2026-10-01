@@ -6,9 +6,12 @@ accumulates intermediate stepping stones via Go-Explore, and captures winning di
 """
 
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
 import torch.nn as nn
@@ -224,6 +227,8 @@ def solve_instance(
                 num_envs = 4096
             elif spec_dim >= 32:
                 num_envs = 16384
+            elif horizon is not None and horizon >= 96:
+                num_envs = 16384
             else:
                 num_envs = 32768
         else:
@@ -266,7 +271,7 @@ def solve_instance(
             geo_weight=geo_weight,
         )
     obs_dim = vec.obs_size
-    num_actions = 15
+    num_actions = getattr(vec, "num_opcodes", 15)
 
     if spec_dim >= 32 and depth > 2:
         effective_depth = 2
@@ -473,7 +478,11 @@ def solve_instance(
 
             # Training phase
             train_start = time.perf_counter()
-            target_mb_size = 131072 if (device.type == "cuda" and batch_size >= 1_000_000) else 32768
+            target_mb_size = (
+                32768
+                if effective_depth >= 12
+                else (131072 if (device.type == "cuda" and batch_size >= 1_000_000) else 32768)
+            )
             num_minibatches = max(4, min(32, batch_size // target_mb_size))
             minibatch_size = max(1, batch_size // num_minibatches)
 

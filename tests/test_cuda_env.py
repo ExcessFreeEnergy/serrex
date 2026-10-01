@@ -53,6 +53,28 @@ class TestNoyerCudaVecEnv(unittest.TestCase):
             obs, _rew, _term, _win = env.step(actions)
             self.assertTrue(torch.isfinite(obs).all())
 
+    def test_dynamic_generators_scaling(self):
+        """Test loading problem with K=19 generators (6_cnot_fedkin_synthesis_gap.json)."""
+        from noyer.compiler import compile_problem_spec
+
+        meta = compile_problem_spec("problems/6_cnot_fedkin_synthesis_gap.json", build_dir="build")
+        self.assertEqual(meta["num_opcodes"], 19)
+
+        num_envs = 256
+        env = NoyerCudaVecEnv(num_envs=num_envs, bin_path=meta["bin_path"], enable_lookahead=True)
+        self.assertEqual(env.num_opcodes, 19)
+        self.assertEqual(env.generators.shape[0], 19)
+
+        obs = env.reset()
+        self.assertEqual(obs.shape[0], num_envs)
+
+        # Step with actions up to opcode 18
+        actions = torch.randint(0, 19, (num_envs,), device=env.device)
+        next_obs, rew, _term, _win = env.step(actions)
+        self.assertEqual(next_obs.shape, obs.shape)
+        self.assertTrue(torch.isfinite(next_obs).all())
+        self.assertTrue(torch.isfinite(rew).all())
+
 
 if __name__ == "__main__":
     unittest.main()

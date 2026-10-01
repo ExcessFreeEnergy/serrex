@@ -216,14 +216,14 @@ def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarra
 def validate_algebra(dim: int, gens: list, inv_table: list):
     """Strict mathematical validation of dimension, invertibility, and non-singularity."""
     assert dim in [8, 16, 64], f"Supported dimensions are [8, 16, 64], got {dim}"
-    assert len(gens) == NUM_OPCODES, f"Expected {NUM_OPCODES} generators, got {len(gens)}"
-    assert len(inv_table) == NUM_OPCODES, (
-        f"Expected {NUM_OPCODES} inverse entries, got {len(inv_table)}"
+    num_opcodes = len(gens)
+    assert len(inv_table) == num_opcodes, (
+        f"Expected {num_opcodes} inverse entries, got {len(inv_table)}"
     )
 
-    for i in range(NUM_OPCODES):
+    for i in range(num_opcodes):
         inv_idx = inv_table[i]
-        assert 0 <= inv_idx < NUM_OPCODES, f"Invalid inverse index {inv_idx} for op {i}"
+        assert 0 <= inv_idx < num_opcodes, f"Invalid inverse index {inv_idx} for op {i}"
         assert inv_table[inv_idx] == i, f"Inverse table is not involutive: inv[{inv_idx}] != {i}"
 
         gi = gens[i]
@@ -253,8 +253,9 @@ def serialize_problem(
     base_norm: float,
     is_instance: int = 1,
 ) -> bytes:
-    """Serializes problem into 18,496-byte 64-byte aligned ABI buffer."""
+    """Serializes problem into 64-byte aligned ABI buffer (18,496 bytes for K=15)."""
     validate_algebra(dim, gens, inv_table)
+    num_opcodes = len(gens)
 
     header = struct.pack(
         "<IBBBBBBB5s",
@@ -263,13 +264,14 @@ def serialize_problem(
         transform_type,
         loss_mode,
         max_steps,
-        NUM_OPCODES,
+        num_opcodes,
         benchmark_id,
         is_instance,
         b"\x00" * 5,
     )
 
-    inv_bytes = bytes(inv_table) + b"\x00"
+    inv_pad_len = (16 - (num_opcodes % 16)) % 16
+    inv_bytes = bytes(inv_table) + b"\x00" * inv_pad_len
 
     sa_padded = np.zeros(MAX_COEFFS, dtype=np.float32)
     sa_padded[: dim * dim] = state_a.flatten()
@@ -287,7 +289,17 @@ def serialize_problem(
         gen_list.append(gp.tobytes())
     gen_bytes = b"".join(gen_list)
 
-    norm_and_pad = struct.pack("<f28s", base_norm, b"\x00" * 28)
+    curr_len = (
+        len(header)
+        + len(inv_bytes)
+        + len(sa_padded) * 4
+        + len(sb_padded) * 4
+        + len(tm_padded) * 4
+        + len(gen_bytes)
+        + 4
+    )
+    final_pad_len = (64 - (curr_len % 64)) % 64
+    norm_and_pad = struct.pack("<f", base_norm) + b"\x00" * final_pad_len
 
     buf = (
         header
@@ -299,7 +311,9 @@ def serialize_problem(
         + norm_and_pad
     )
 
-    assert len(buf) == 18496, f"Expected 18,496 bytes, got {len(buf)}"
+    if num_opcodes == 15:
+        assert len(buf) == 18496, f"Expected 18,496 bytes for 15 opcodes, got {len(buf)}"
+    assert len(buf) % 64 == 0, f"Expected 64-byte aligned buffer, got {len(buf)}"
     return buf
 
 
@@ -320,6 +334,7 @@ def export_to_c(
     var_name: str = "GLOBAL_PROBLEM",
 ) -> str:
     """Generates copy-pasteable static C struct definition."""
+    num_opcodes = len(gens)
 
     def fmt_array(arr, indent=8):
         lines = []
@@ -340,7 +355,7 @@ def export_to_c(
         f"    .transform_type = {transform_type},",
         f"    .loss_mode = {loss_mode},",
         f"    .max_steps = {max_steps},",
-        f"    .num_opcodes = {NUM_OPCODES},",
+        f"    .num_opcodes = {num_opcodes},",
         f"    .benchmark_id = {benchmark_id},",
         f"    .is_instance = {is_instance},",
         "    .reserved = {0},",
@@ -367,12 +382,12 @@ def export_to_c(
     lines.append("    },")
 
     lines.append("    .generators = {")
-    for op in range(NUM_OPCODES):
+    for op in range(num_opcodes):
         g_p = np.zeros(MAX_COEFFS, dtype=np.float32)
         g_p[: dim * dim] = gens[op].flatten()
         lines.append(f"        // OP_{op}")
         lines.append(fmt_array(g_p))
-        if op < NUM_OPCODES - 1:
+        if op < num_opcodes - 1:
             lines.append("        ,")
     lines.append("    },")
 
@@ -631,7 +646,7 @@ def compile_problem_spec(
         "canonical_b": state_b.tolist(),
         "target_mask": target_mask.tolist(),
         "generators": [g.tolist() for g in gens],
-        "num_opcodes": NUM_OPCODES,
+        "num_opcodes": len(gens),
         "size_bytes": size_bytes,
         "semantic_dictionary": spec_data.get("semantic_dictionary", {}),
     }

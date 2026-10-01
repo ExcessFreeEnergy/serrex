@@ -122,7 +122,7 @@ def solve_single_problem(
             bin_path=bin_path,
             spec_data=meta,
             total_timesteps=args.timesteps,
-            num_envs=args.envs,
+            num_envs=display_envs,
             horizon=problem_horizon,
             num_threads=args.threads,
             arch=args.arch,

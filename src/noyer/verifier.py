@@ -57,10 +57,8 @@ def verify_certificate(
     spec = load_json_spec(spec_data)
 
     dim = int(spec.get("active_dim", 8))
-    inv_table = spec.get("inverse_table", list(range(15)))
     transform_type = spec.get("transform_type", "TRANSFORM_LEFT_MULT")
     loss_mode = spec.get("loss_mode", "LOSS_SYMPLECTIC_IDENTITY")
-
     # Load matrices in double precision (np.float64) to eliminate roundoff error
     if "generators" in spec:
         gens = [np.array(g, dtype=np.float64) for g in spec["generators"]]
@@ -71,6 +69,7 @@ def verify_certificate(
             gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
         else:
             gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
+    inv_table = spec.get("inverse_table", list(range(len(gens))))
     a0 = np.array(spec.get("canonical_a", np.eye(dim)), dtype=np.float64)
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
     target = np.array(spec.get("target_mask", np.eye(dim)), dtype=np.float64)
@@ -476,8 +475,12 @@ def verify_counterexample_obstruction(
         "obstruction_type": obstruction_type,
         "attractor_loss": attractor_loss,
         "analytical_min_loss": analytical_min_loss,
-        "num_neighbors_checked": attractor_report.get("num_1hop_checked", 15)
-        + attractor_report.get("num_2hop_checked", 225),
+        "num_neighbors_checked": attractor_report.get(
+            "num_1hop_checked", len(spec.get("generators", [])) or 15
+        )
+        + attractor_report.get(
+            "num_2hop_checked", (len(spec.get("generators", [])) or 15) ** 2
+        ),
         "attractor_tape": attractor_tape,
         "attractor_tape_len": len(attractor_tape),
         "proof_lines": proof_lines,

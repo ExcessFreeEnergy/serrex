@@ -88,7 +88,7 @@ class NoyerCudaVecEnv:
 
         self.block_size = self.dim * self.dim
         self.compact_obs = compact_obs if compact_obs is not None else (self.dim >= 32)
-        lookahead_feat_dim = 15 if self.enable_lookahead else 0
+        lookahead_feat_dim = self.num_opcodes if self.enable_lookahead else 0
         if self.compact_obs:
             raw_obs = 4 * self.dim + 14 + lookahead_feat_dim
         else:
@@ -195,7 +195,7 @@ class NoyerCudaVecEnv:
         with open(bin_path, "rb") as f:
             data = f.read()
 
-        if len(data) < 18496:
+        if len(data) < 16:
             raise ValueError(f"Invalid ProblemDescriptor binary length: {len(data)}")
 
         header = struct.unpack("<IBBBBBBB5s", data[:16])
@@ -204,32 +204,34 @@ class NoyerCudaVecEnv:
         self.transform_type = header[2]  # 0: CONJUGACY_PAIR, 1: LEFT_MULT
         self.loss_mode = header[3]  # 0: LIE_SOLVABILITY, 1: SYMPLECTIC_IDENTITY
         self.max_steps = header[4]
-        self.num_opcodes = header[5]
+        self.num_opcodes = header[5] if header[5] > 0 else 15
         self.benchmark_id = header[6]
         self.is_instance = header[7]
 
-        # Inverse table (15 uint8s)
-        self.inv_table = torch.tensor(list(data[16:31]), device=self.device, dtype=torch.long)
+        # Dynamic offsets based on self.num_opcodes
+        inv_pad_len = (16 - (self.num_opcodes % 16)) % 16
+        inv_end = 16 + self.num_opcodes
+        self.inv_table = torch.tensor(list(data[16:inv_end]), device=self.device, dtype=torch.long)
 
-        # Offsets inside 18,496 byte struct
-        # state_a: 32..1056 (256 floats)
-        # state_b: 1056..2080 (256 floats)
-        # target_mask: 2080..3104 (256 floats)
-        # generators: 3104..18464 (15 * 256 floats)
-        # base_norm: 18464..18468 (float)
-        a_floats = np.frombuffer(data[32:1056], dtype=np.float32)[: self.dim * self.dim]
-        b_floats = np.frombuffer(data[1056:2080], dtype=np.float32)[: self.dim * self.dim]
-        mask_floats = np.frombuffer(data[2080:3104], dtype=np.float32)[: self.dim * self.dim]
-        gens_floats = np.frombuffer(data[3104:18464], dtype=np.float32).reshape(15, 256)[
-            :, : self.dim * self.dim
-        ]
-        self.base_norm = float(struct.unpack("<f", data[18464:18468])[0])
+        states_offset = inv_end + inv_pad_len
+        a_floats = np.frombuffer(data[states_offset : states_offset + 1024], dtype=np.float32)[: self.dim * self.dim]
+        b_floats = np.frombuffer(data[states_offset + 1024 : states_offset + 2048], dtype=np.float32)[: self.dim * self.dim]
+        mask_floats = np.frombuffer(data[states_offset + 2048 : states_offset + 3072], dtype=np.float32)[: self.dim * self.dim]
+
+        gens_offset = states_offset + 3072
+        gens_total = self.num_opcodes * 1024
+        gens_floats = np.frombuffer(data[gens_offset : gens_offset + gens_total], dtype=np.float32).reshape(
+            self.num_opcodes, 256
+        )[:, : self.dim * self.dim]
+
+        base_norm_offset = gens_offset + gens_total
+        self.base_norm = float(struct.unpack("<f", data[base_norm_offset : base_norm_offset + 4])[0])
 
         self.init_state_a = torch.tensor(a_floats, device=self.device).reshape(self.dim, self.dim)
         self.init_state_b = torch.tensor(b_floats, device=self.device).reshape(self.dim, self.dim)
         self.target_mask = torch.tensor(mask_floats, device=self.device).reshape(self.dim, self.dim)
         self.generators = torch.tensor(gens_floats, device=self.device).reshape(
-            15, self.dim, self.dim
+            self.num_opcodes, self.dim, self.dim
         )
 
         # Precompute inverses of generators on GPU
@@ -243,7 +245,15 @@ class NoyerCudaVecEnv:
         self.benchmark_id = int(spec_data.get("benchmark_id", 0))
         self.is_instance = int(spec_data.get("is_instance", 1 if "canonical_a" in spec_data else 0))
         self.max_steps = int(spec_data.get("max_steps", default_max_steps))
-        self.num_opcodes = 15
+
+        gens_raw = spec_data.get("generators", None)
+        inv_table_raw = spec_data.get("inverse_table", None)
+        if gens_raw:
+            self.num_opcodes = len(gens_raw)
+        elif inv_table_raw:
+            self.num_opcodes = len(inv_table_raw)
+        else:
+            self.num_opcodes = int(spec_data.get("num_opcodes", 15))
 
         tt = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
         self.transform_type = 0 if tt in ["TRANSFORM_CONJUGACY_PAIR", 0] else 1
@@ -283,12 +293,16 @@ class NoyerCudaVecEnv:
         if self.base_norm < 1e-4:
             self.base_norm = float(self.dim)
 
-        inv_table_raw = spec_data.get(
-            "inverse_table", [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
-        )
-        self.inv_table = torch.tensor(inv_table_raw, device=self.device, dtype=torch.long)
+        if inv_table_raw is not None:
+            self.inv_table = torch.tensor(inv_table_raw, device=self.device, dtype=torch.long)
+        else:
+            default_inv = (
+                [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
+                if self.transform_type == 0
+                else [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 11, 12, 14, 13]
+            )
+            self.inv_table = torch.tensor(default_inv, device=self.device, dtype=torch.long)
 
-        gens_raw = spec_data.get("generators", None)
         if gens_raw:
             padded_gens = [pad_mat(np.array(g, dtype=np.float32)) for g in gens_raw]
             self.generators = torch.tensor(
@@ -543,12 +557,12 @@ class NoyerCudaVecEnv:
             self.obs_buf[:, 4 * d + 3] = loss_delta
             self.obs_buf[:, 4 * d + 4 : 4 * d + 14] = self.telem_buf
             if self.enable_lookahead and cand_deltas is not None:
-                self.obs_buf[:, 4 * d + 14 : 4 * d + 29] = cand_deltas
+                self.obs_buf[:, 4 * d + 14 : 4 * d + 14 + self.num_opcodes] = cand_deltas
         else:
             self.obs_buf[:, : 2 * self.block_size] = self.states.view(self.num_envs, -1)
             telem_idx = 3 * self.block_size
             if self.enable_lookahead and cand_deltas is not None:
-                self.tail_obs[:, 10:25] = cand_deltas
+                self.tail_obs[:, 10 : 10 + self.num_opcodes] = cand_deltas
             self.obs_buf[:, telem_idx : telem_idx + self.tail_obs.shape[1]] = self.tail_obs
 
     def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
@@ -872,8 +886,8 @@ class NoyerCudaVecEnv:
             "tape": tape,
             "tape_len": len(tape),
             "bin_idx": 0,
-            "num_1hop_checked": 15,
-            "num_2hop_checked": 225,
+            "num_1hop_checked": self.num_opcodes,
+            "num_2hop_checked": self.num_opcodes * self.num_opcodes,
         }
 
     def penalize_attractor(self, bin_idx: int, penalty: int = 500):
