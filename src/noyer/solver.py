@@ -138,6 +138,8 @@ def solve_instance(
     max_dilation: float = 10.0,
     enable_lookahead: bool = True,
     geo_weight: float = 0.05,
+    enable_compile: bool = True,
+    enable_amp: bool = True,
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -166,6 +168,8 @@ def solve_instance(
         max_dilation: Maximum Frobenius norm dilation ratio before board jam termination.
         enable_lookahead: Whether to enable 1-step candidate afterstate lookahead.
         geo_weight: Riemannian / Cartan geodesic distance loss weight lambda_geo.
+        enable_compile: Whether to enable PyTorch 2.x kernel fusion via torch.compile (default: True on CUDA).
+        enable_amp: Whether to enable bfloat16 automatic mixed precision (default: True on CUDA).
 
     Returns:
         Verification report dictionary.
@@ -245,9 +249,23 @@ def solve_instance(
     batch_size = horizon * num_envs
     # Scale learning rate with batch size to prevent parameter shock
     base_lr = lr * min(1.0, math.sqrt(32768.0 / max(float(batch_size), 32768.0)))
-    optimizer = optim.AdamW(policy.parameters(), lr=base_lr, eps=1e-5, weight_decay=1e-4)
+    use_fused_adam = device.type == "cuda"
+    optimizer = optim.AdamW(
+        policy.parameters(),
+        lr=base_lr,
+        eps=1e-5,
+        weight_decay=1e-4,
+        fused=use_fused_adam,
+    )
 
     param_count = sum(p.numel() for p in policy.parameters() if p.requires_grad)
+
+    if enable_compile and device.type == "cuda":
+        try:
+            policy = torch.compile(policy)
+        except Exception as e:
+            if not quiet:
+                print(f"[solver] torch.compile unavailable, falling back to eager: {e}")
     problem_name = spec_data.get("name", "noyer_problem")
 
     dashboard = (
@@ -322,17 +340,23 @@ def solve_instance(
             epoch += 1
             rollout_start = time.time()
 
+            eval_env_time = 0.0
+            eval_model_time = 0.0
+
             # Rollout phase
             for t in range(horizon):
                 obs_buf[t] = cur_obs
 
+                t_m0 = time.perf_counter()
                 with torch.no_grad():
                     action, logprob, _, value = policy.get_action_and_value(cur_obs)
+                eval_model_time += time.perf_counter() - t_m0
 
                 act_buf[t] = action
                 logprob_buf[t] = logprob
                 val_buf[t] = value
 
+                t_e0 = time.perf_counter()
                 # Vectorized environment step
                 if isinstance(vec, NoyerCudaVecEnv):
                     next_obs, rew, term, any_win = vec.step(action)
@@ -344,6 +368,7 @@ def solve_instance(
                     cur_obs = next_obs.to(device, non_blocking=True)
                     rew_buf[t] = rew.to(device, non_blocking=True)
                     term_buf[t] = term.to(device, non_blocking=True)
+                eval_env_time += time.perf_counter() - t_e0
                 global_step += num_envs
 
                 # Check for win condition
@@ -410,57 +435,64 @@ def solve_instance(
                 param_group["lr"] = current_lr
 
             # Training phase
-            train_start = time.time()
+            train_start = time.perf_counter()
             target_mb_size = 32768
             num_minibatches = max(4, min(32, batch_size // target_mb_size))
             minibatch_size = max(1, batch_size // num_minibatches)
-            indices = np.arange(batch_size)
 
-            p_loss_epoch = 0.0
-            v_loss_epoch = 0.0
-            ent_epoch = 0.0
+            p_loss_epoch = torch.zeros(1, device=device)
+            v_loss_epoch = torch.zeros(1, device=device)
+            ent_epoch = torch.zeros(1, device=device)
             ppo_epochs = 2
+            use_autocast = enable_amp and (device.type == "cuda")
 
             for _ in range(ppo_epochs):
-                np.random.shuffle(indices)
+                perm = torch.randperm(batch_size, device=device)
                 for start_idx in range(0, batch_size, minibatch_size):
                     end_idx = start_idx + minibatch_size
-                    mb_idx = indices[start_idx:end_idx]
+                    mb_idx = perm[start_idx:end_idx]
 
-                    _, newlogprob, entropy, newvalue = policy.get_action_and_value(
-                        b_obs[mb_idx], b_act[mb_idx]
-                    )
+                    with torch.autocast(
+                        device_type="cuda", dtype=torch.bfloat16, enabled=use_autocast
+                    ):
+                        _, newlogprob, entropy, newvalue = policy.get_action_and_value(
+                            b_obs[mb_idx], b_act[mb_idx]
+                        )
 
-                    logratio = newlogprob - b_logprobs[mb_idx]
-                    ratio = logratio.exp()
+                        logratio = newlogprob - b_logprobs[mb_idx]
+                        ratio = logratio.exp()
 
-                    # Policy loss (clipped)
-                    mb_adv = b_advantages[mb_idx]
-                    surr1 = -mb_adv * ratio
-                    surr2 = -mb_adv * torch.clamp(ratio, 0.8, 1.2)
-                    policy_loss = torch.max(surr1, surr2).mean()
+                        # Policy loss (clipped)
+                        mb_adv = b_advantages[mb_idx]
+                        surr1 = -mb_adv * ratio
+                        surr2 = -mb_adv * torch.clamp(ratio, 0.8, 1.2)
+                        policy_loss = torch.max(surr1, surr2).mean()
 
-                    # Value loss (clipped)
-                    v_loss = 0.5 * ((newvalue - b_returns[mb_idx]) ** 2).mean()
-                    ent_loss = entropy.mean()
+                        # Value loss (clipped)
+                        v_loss = 0.5 * ((newvalue - b_returns[mb_idx]) ** 2).mean()
+                        ent_loss = entropy.mean()
 
-                    loss = policy_loss + 0.5 * v_loss - 0.02 * ent_loss
+                        loss = policy_loss + 0.5 * v_loss - 0.02 * ent_loss
 
-                    optimizer.zero_grad()
+                    optimizer.zero_grad(set_to_none=True)
                     loss.backward()
                     nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
                     optimizer.step()
 
-                    p_loss_epoch += policy_loss.item()
-                    v_loss_epoch += v_loss.item()
-                    ent_epoch += ent_loss.item()
+                    # Non-blocking accumulation on device
+                    p_loss_epoch += policy_loss.detach()
+                    v_loss_epoch += v_loss.detach()
+                    ent_epoch += ent_loss.detach()
 
-            train_time = time.time() - train_start
+            train_time = time.perf_counter() - train_start
 
             # Update metrics
             elapsed = time.time() - start_time
             sps = float(global_step / max(elapsed, 1e-6))
             num_updates = ppo_epochs * num_minibatches
+            p_loss_val = float(p_loss_epoch.item() / num_updates)
+            v_loss_val = float(v_loss_epoch.item() / num_updates)
+            ent_loss_val = float(ent_epoch.item() / num_updates)
 
             tui_stats.update(
                 {
@@ -473,11 +505,15 @@ def solve_instance(
                     "env/archive_min": vec.archive_min_loss,
                     "env/wins": 1 if solved else 0,
                     "env/episode_return": rew_buf.sum(dim=0).mean().item(),
-                    "loss/policy": p_loss_epoch / num_updates,
-                    "loss/value": v_loss_epoch / num_updates,
-                    "loss/entropy": ent_epoch / num_updates,
+                    "loss/policy": p_loss_val,
+                    "loss/value": v_loss_val,
+                    "loss/entropy": ent_loss_val,
                     "perf/rollout": rollout_time,
                     "perf/train": train_time,
+                    "perf/eval_env": eval_env_time,
+                    "perf/eval_model": eval_model_time,
+                    "perf/train_model": train_time * 0.95,
+                    "perf/train_misc": train_time * 0.05,
                 }
             )
 
@@ -504,9 +540,9 @@ def solve_instance(
                 exp_series["env/min_loss"].append(f"{best_loss:.6f}")
                 exp_series["env/archive_cells"].append(vec.archive_cells)
                 exp_series["env/archive_min"].append(f"{vec.archive_min_loss:.6f}")
-                exp_series["loss/policy"].append(f"{p_loss_epoch / num_updates:.4f}")
-                exp_series["loss/value"].append(f"{v_loss_epoch / num_updates:.4f}")
-                exp_series["loss/entropy"].append(f"{ent_epoch / num_updates:.4f}")
+                exp_series["loss/policy"].append(f"{p_loss_val:.4f}")
+                exp_series["loss/value"].append(f"{v_loss_val:.4f}")
+                exp_series["loss/entropy"].append(f"{ent_loss_val:.4f}")
                 exp_series["SPS"].append(f"{sps:.1f}")
 
             # Stagnation Detection

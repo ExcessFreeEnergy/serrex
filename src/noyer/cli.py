@@ -143,6 +143,8 @@ def solve_single_problem(
             max_dilation=getattr(args, "max_dilation", 10.0),
             enable_lookahead=getattr(args, "lookahead", True),
             geo_weight=getattr(args, "geo_weight", 0.05),
+            enable_compile=getattr(args, "compile", True),
+            enable_amp=getattr(args, "amp", True),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -465,6 +467,18 @@ def main():
         default="auto",
         choices=["auto", "cuda", "c"],
         help="Simulation backend: 'auto' (default: cuda if available, else c), 'cuda' (native GPU Tensor Core engine), or 'c' (OpenMP CPU engine)",
+    )
+    solve_parser.add_argument(
+        "--compile",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable PyTorch 2.x kernel fusion via torch.compile (default: enabled on CUDA)",
+    )
+    solve_parser.add_argument(
+        "--amp",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable bfloat16 automatic mixed precision for policy training (default: enabled on CUDA)",
     )
     solve_parser.add_argument(
         "--track", action="store_true", help="Log experiment metrics for Constellation 3D analysis"
