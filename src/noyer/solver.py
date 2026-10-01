@@ -204,9 +204,26 @@ def solve_instance(
         )
 
     if num_envs is None:
-        num_envs = 4096 if (use_cuda_env and spec_dim >= 64) else (8192 if use_cuda_env else 1024)
+        if use_cuda_env:
+            if spec_dim >= 64:
+                num_envs = 4096
+            elif spec_dim >= 32:
+                num_envs = 16384
+            else:
+                num_envs = 32768
+        else:
+            num_envs = 1024
+
     if horizon is None:
-        horizon = 16 if (use_cuda_env and spec_dim >= 64) else 32
+        if use_cuda_env:
+            if spec_dim >= 64:
+                horizon = 16
+            elif spec_dim >= 32:
+                horizon = 32
+            else:
+                horizon = 48
+        else:
+            horizon = 32
 
     if use_cuda_env:
         max_steps = spec_data.get("max_steps", 64) if spec_data else 64

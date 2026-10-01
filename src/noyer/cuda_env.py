@@ -98,6 +98,7 @@ class NoyerCudaVecEnv:
             (self.num_envs, self.dim, self.dim), device=self.device, dtype=torch.float32
         )
         self.telem_buf = torch.zeros((self.num_envs, 10), device=self.device, dtype=torch.float32)
+        self.telem_buf[:, 1] = 1.0  # dim / dim (static)
 
         # Observation, reward, terminal buffers directly in VRAM
         self.obs_buf = torch.zeros(
@@ -305,6 +306,8 @@ class NoyerCudaVecEnv:
         self.tape_lens.zero_()
         self.winning_tape = None
         self.is_scaffolding.zero_()
+        self.telem_buf.zero_()
+        self.telem_buf[:, 1] = 1.0
 
         # Scaffolding reset for instance solving (The g2048.h Pattern)
         if self.scaffolding_ratio > 0.0 and getattr(self, "is_instance", 0) == 1:
@@ -374,8 +377,11 @@ class NoyerCudaVecEnv:
             loss_b = (b[:, self.tril_mask] ** 2).sum(dim=-1)
             defect = torch.clamp_min((loss_a + loss_b) / (1.0 + self.base_norm), 0.0)
         elif self.loss_mode == 1:  # LOSS_SYMPLECTIC_IDENTITY
-            diff = a - self.eye_dim.unsqueeze(0)
-            defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
+            # High-performance algebraic trace formulation: ||A - I||_F^2 = ||A||_F^2 + d - 2*Tr(A)
+            # Avoids allocating massive intermediate difference tensors in VRAM
+            tr = torch.diagonal(a, dim1=-2, dim2=-1).sum(dim=-1)
+            norm_sq = (a**2).sum(dim=(-2, -1))
+            defect = torch.clamp_min((norm_sq + float(self.dim) - 2.0 * tr) / float(self.dim), 0.0)
         elif self.loss_mode == 3:  # LOSS_SPECTRAL_DIAGONAL (Off-diagonal Frobenius energy)
             tot_a = (a**2).sum(dim=(-2, -1))
             diag_a = (torch.diagonal(a, dim1=-2, dim2=-1) ** 2).sum(dim=-1)
@@ -465,16 +471,11 @@ class NoyerCudaVecEnv:
         loss_delta: torch.Tensor,
         cand_deltas: torch.Tensor | None = None,
     ):
-        self.telem_buf[:, 0] = 0.0  # lambda
-        self.telem_buf[:, 1] = 1.0  # dim / dim
-        self.telem_buf[:, 2] = self.ticks.float() / float(self.max_steps)
-        self.telem_buf[:, 3] = (float(self.max_steps) - self.ticks.float()) / float(self.max_steps)
-        self.telem_buf[:, 4] = 0.0  # tape ratio
+        t_frac = self.ticks.float() / float(self.max_steps)
+        self.telem_buf[:, 2] = t_frac
+        self.telem_buf[:, 3] = 1.0 - t_frac
         self.telem_buf[:, 5] = current_loss
         self.telem_buf[:, 6] = loss_delta
-        self.telem_buf[:, 7] = 0.0  # success rate
-        self.telem_buf[:, 8] = 0.0  # last action
-        self.telem_buf[:, 9] = 0.0  # critical phase
 
         if self.compact_obs:
             d = self.dim
