@@ -214,18 +214,26 @@ class NoyerCudaVecEnv:
         self.inv_table = torch.tensor(list(data[16:inv_end]), device=self.device, dtype=torch.long)
 
         states_offset = inv_end + inv_pad_len
-        a_floats = np.frombuffer(data[states_offset : states_offset + 1024], dtype=np.float32)[: self.dim * self.dim]
-        b_floats = np.frombuffer(data[states_offset + 1024 : states_offset + 2048], dtype=np.float32)[: self.dim * self.dim]
-        mask_floats = np.frombuffer(data[states_offset + 2048 : states_offset + 3072], dtype=np.float32)[: self.dim * self.dim]
+        a_floats = np.frombuffer(data[states_offset : states_offset + 1024], dtype=np.float32)[
+            : self.dim * self.dim
+        ]
+        b_floats = np.frombuffer(
+            data[states_offset + 1024 : states_offset + 2048], dtype=np.float32
+        )[: self.dim * self.dim]
+        mask_floats = np.frombuffer(
+            data[states_offset + 2048 : states_offset + 3072], dtype=np.float32
+        )[: self.dim * self.dim]
 
         gens_offset = states_offset + 3072
         gens_total = self.num_opcodes * 1024
-        gens_floats = np.frombuffer(data[gens_offset : gens_offset + gens_total], dtype=np.float32).reshape(
-            self.num_opcodes, 256
-        )[:, : self.dim * self.dim]
+        gens_floats = np.frombuffer(
+            data[gens_offset : gens_offset + gens_total], dtype=np.float32
+        ).reshape(self.num_opcodes, 256)[:, : self.dim * self.dim]
 
         base_norm_offset = gens_offset + gens_total
-        self.base_norm = float(struct.unpack("<f", data[base_norm_offset : base_norm_offset + 4])[0])
+        self.base_norm = float(
+            struct.unpack("<f", data[base_norm_offset : base_norm_offset + 4])[0]
+        )
 
         self.init_state_a = torch.tensor(a_floats, device=self.device).reshape(self.dim, self.dim)
         self.init_state_b = torch.tensor(b_floats, device=self.device).reshape(self.dim, self.dim)

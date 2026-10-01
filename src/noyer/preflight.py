@@ -138,7 +138,7 @@ def preflight_check(
     gen_cartan_max = max((compute_cartan_distance(g) for g in generators), default=0.0)
     if gen_cartan_max < 1e-4:
         eigs_s0 = np.linalg.eigvals(np.asarray(mat_s0, dtype=np.complex128))
-        d_cartan = float(np.sqrt(np.sum(np.angle(eigs_s0)**2)))
+        d_cartan = float(np.sqrt(np.sum(np.angle(eigs_s0) ** 2)))
 
     k_min = math.ceil(d_cartan / delta_max)
     k_min = max(1, k_min)

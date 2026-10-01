@@ -449,9 +449,7 @@ def verify_counterexample_obstruction(
             refuted = True
             obstruction_type = "DISCRETE_LOCAL_ATTRACTOR_OBSTRUCTION"
             analytical_min_loss = attractor_loss
-            proof_lines.append(
-                f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0."
-            )
+            proof_lines.append(f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0.")
             proof_lines.append(
                 "All 1-hop and 2-hop discrete generator neighbors strictly increase the Lie defect."
             )
@@ -478,9 +476,7 @@ def verify_counterexample_obstruction(
         "num_neighbors_checked": attractor_report.get(
             "num_1hop_checked", len(spec.get("generators", [])) or 15
         )
-        + attractor_report.get(
-            "num_2hop_checked", (len(spec.get("generators", [])) or 15) ** 2
-        ),
+        + attractor_report.get("num_2hop_checked", (len(spec.get("generators", [])) or 15) ** 2),
         "attractor_tape": attractor_tape,
         "attractor_tape_len": len(attractor_tape),
         "proof_lines": proof_lines,
