@@ -663,7 +663,9 @@ def solve_instance(
             exp_dir.mkdir(parents=True, exist_ok=True)
             run_file = exp_dir / f"run_{int(start_time)}_{problem_name}.ini"
             with open(run_file, "w") as f_run:
-                f_run.write(f"[base]\nenv_name = {problem_name}\nrun_id = run_{int(start_time)}\n")
+                f_run.write(
+                    f"[base]\nenv_name = {exp_label}\nexperiment_name = {exp_label}\nproblem_name = {problem_name}\nrun_id = run_{int(start_time)}\n"
+                )
                 f_run.write(f"active_dim = {spec_data.get('active_dim', 8)}\n")
                 f_run.write(f"loss_mode = {spec_data.get('loss_mode', 0)}\n\n")
                 f_run.write(f"[train]\nlearning_rate = {lr}\nhorizon = {horizon}\n")

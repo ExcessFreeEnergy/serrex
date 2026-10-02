@@ -100,7 +100,13 @@ def compile_constellation_cache(
         parsed = parse_run_ini(f)
         if not parsed:
             continue
-        env_name = str(parsed["scalars"].get("env_name", f.parent.name or "noyer_problem"))
+        # Use experiment folder name if structured in subdirectories (e.g. experiments/<exp_name>/),
+        # otherwise fallback to env_name scalar or file stem.
+        env_name = (
+            f.parent.name
+            if (f.parent.name and f.parent.name != "experiments")
+            else str(parsed["scalars"].get("env_name", f.stem))
+        )
         envs.setdefault(env_name, []).append(parsed)
 
     # Format JSON structure for visualizer

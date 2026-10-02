@@ -52,6 +52,7 @@ void CustomUpdateCamera(Camera *camera, float orbitSpeed) {
 #define SPACER 25
 #define TOGGLE_WIDTH 70
 #define DROPDOWN_WIDTH 125
+#define ENV_DROPDOWN_WIDTH 250
 
 #define LINEAR 0
 #define LOG 1
@@ -1147,8 +1148,8 @@ int main(void) {
         DrawTextEx(args1.font_small, "Env", (Vector2){x, y}, args1.axis_tick_font_size, 0, WHITE);
         x += MeasureTextEx(args1.font_small, "Env", args1.axis_tick_font_size, 0).x + SEP;
 
-        Rectangle fig_env_rect = {x, SEP, DROPDOWN_WIDTH, SETTINGS_HEIGHT};
-        x += DROPDOWN_WIDTH + SPACER;
+        Rectangle fig_env_rect = {x, SEP, ENV_DROPDOWN_WIDTH, SETTINGS_HEIGHT};
+        x += ENV_DROPDOWN_WIDTH + SPACER;
         if (GuiDropdownBox(fig_env_rect, env_options, &fig_env_idx, fig_env_active)){
             fig_env_active = !fig_env_active;
         }
