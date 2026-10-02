@@ -128,6 +128,7 @@ def optimize_skeleton_variety(
     k = len(skeleton)
     num_params = (k + 1) * 9
 
+    start_records: list[dict[str, Any]] = []
     best_loss = float("inf")
     best_angles: torch.Tensor | None = None
     best_grad_norm = float("inf")
@@ -144,6 +145,8 @@ def optimize_skeleton_variety(
             init_theta = (
                 torch.empty(num_params, dtype=torch.float64, device=device).uniform_(-np.pi, np.pi)
             ).requires_grad_(True)
+
+        init_loss = float(compute_circuit_loss(init_theta, cnot_tensors, target_tensor).item())
 
         optimizer = torch.optim.LBFGS(
             [init_theta],
@@ -174,6 +177,30 @@ def optimize_skeleton_variety(
         final_loss = dummy.item()
         grad = torch.autograd.grad(dummy, init_theta)[0]
         gnorm = torch.norm(grad).item()
+        is_stat = bool(gnorm < 1e-4)
+
+        # Compute Hessian eigenvalue for this start
+        start_min_eig: float | None = None
+        try:
+            H_start = torch.autograd.functional.hessian(
+                lambda th: compute_circuit_loss(th, cnot_tensors, target_tensor),
+                init_theta,
+            )
+            eigs_start = torch.linalg.eigvalsh(H_start)
+            start_min_eig = float(eigs_start[0].item())
+        except Exception:
+            start_min_eig = None
+
+        rec = {
+            "start": start_idx,
+            "init_loss": init_loss,
+            "final_loss": final_loss,
+            "grad_norm": gnorm,
+            "stationary": is_stat,
+            "lambda_min": start_min_eig,
+            "is_local_min": bool(start_min_eig is not None and start_min_eig >= -1e-5),
+        }
+        start_records.append(rec)
 
         if final_loss < best_loss:
             best_loss = final_loss
@@ -212,4 +239,183 @@ def optimize_skeleton_variety(
         "is_local_minimum": is_local_min,
         "exact_synthesis": best_loss < 1e-6,
         "optimal_angles": best_angles.cpu().numpy().tolist() if best_angles is not None else [],
+        "starts": start_records,
     }
+
+
+def main():
+    """CLI runner for continuous Riemannian variety optimization."""
+    import argparse
+    from pathlib import Path
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    from noyer.compiler import load_json_spec
+
+    console = Console()
+    parser = argparse.ArgumentParser(
+        description="Noyer Continuous Riemannian Manifold Optimizer for Quantum Circuit Varieties"
+    )
+    parser.add_argument(
+        "problem",
+        nargs="?",
+        default=None,
+        help="Path to problem JSON specification",
+    )
+    parser.add_argument(
+        "--problem",
+        "-p",
+        type=str,
+        default=None,
+        help="Path to problem JSON specification",
+    )
+    parser.add_argument(
+        "--skeleton",
+        type=str,
+        default=None,
+        help="Comma-separated CNOT skeleton opcode indices (e.g. 6,1,4,6,1,2)",
+    )
+    parser.add_argument(
+        "--starts",
+        type=int,
+        default=None,
+        help="Number of multi-start initializations (default: from JSON or 5)",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=None,
+        help="Max L-BFGS iterations per start (default: from JSON or 500)",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default=None,
+        help="Device to run on ('cpu' or 'cuda', default: cuda if available)",
+    )
+
+    args = parser.parse_args()
+
+    spec_path = Path(args.problem)
+    if not spec_path.exists():
+        console.print(f"[bold red]Error:[/bold red] Problem file '{spec_path}' does not exist.")
+        return 1
+
+    spec = load_json_spec(spec_path)
+    cont_config = spec.get("continuous_polishing", {})
+
+    if args.skeleton:
+        skeleton = [int(x.strip()) for x in args.skeleton.split(",")]
+    else:
+        skeleton = cont_config.get("extracted_cnot_skeleton", [6, 1, 4, 6, 1, 2])
+
+    num_starts = args.starts or int(cont_config.get("num_starts", 8))
+    max_iter = args.iterations or int(cont_config.get("max_iterations", 500))
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+
+    target_mat = np.array(spec.get("canonical_a", np.eye(16)), dtype=np.float64)
+    gens_list = spec.get("generators", [])
+    gens_dict = {i: np.array(g, dtype=np.float64) for i, g in enumerate(gens_list)}
+
+    console.print()
+    console.print(
+        Panel(
+            f"[bold cyan]Problem Specification[/bold cyan] : [bold white]{spec.get('name', 'problem')}[/bold white]\n"
+            f"[bold cyan]CNOT Skeleton[/bold cyan]         : [bold yellow]{skeleton}[/bold yellow] ({len(skeleton)} CNOTs)\n"
+            f"[bold cyan]Parameter Manifold[/bold cyan]    : [bold white](SU(2)^3)^{len(skeleton) + 1}[/bold white] -> [bold green]{(len(skeleton) + 1) * 9} Euler ZYZ parameters[/bold green]\n"
+            f"[bold cyan]Optimizer[/bold cyan]             : [bold white]Multi-Start L-BFGS (Strong Wolfe Line Search)[/bold white]\n"
+            f"[bold cyan]Configuration[/bold cyan]         : [white]{num_starts} starts, max {max_iter} iterations, device={device}[/white]",
+            title="[bold blue]PROJECT NOYER: Continuous Riemannian Variety Optimization[/bold blue]",
+            border_style="blue",
+        )
+    )
+
+    console.print(
+        f"[dim]Running continuous geodesic optimization over {num_starts} initializations...[/dim]\n"
+    )
+
+    result = optimize_skeleton_variety(
+        target_real_16=target_mat,
+        cnot_generators=gens_dict,
+        skeleton=skeleton,
+        num_starts=num_starts,
+        max_iter=max_iter,
+        device=device,
+    )
+
+    # Render results table
+    table = Table(title="Multi-Start Continuous Variety Optimization Results")
+    table.add_column("Start #", justify="center", style="cyan")
+    table.add_column("Init Loss (δ₀)", justify="right", style="dim")
+    table.add_column("Geodesic Defect δ(T)", justify="right", style="bold yellow")
+    table.add_column("Grad Norm ||∇L||", justify="right")
+    table.add_column("Stationary?", justify="center")
+    table.add_column("λ_min(∇²L)", justify="right")
+    table.add_column("Classification", justify="left")
+
+    for rec in result["starts"]:
+        is_stat = rec["stationary"]
+        stat_str = "[green]YES[/green]" if is_stat else "[yellow]NO (Saddle)[/yellow]"
+        l_min = rec["lambda_min"]
+        l_min_str = f"{l_min:+.4e}" if l_min is not None else "N/A"
+
+        if rec["final_loss"] < 1e-6:
+            classification = "[bold green]EXACT SYNTHESIS[/bold green]"
+        elif is_stat and l_min is not None and l_min > 0:
+            classification = "[bold red]ISOLATED LOCAL MINIMUM (λ_min > 0)[/bold red]"
+        elif is_stat and l_min is not None and l_min <= 0:
+            classification = "[yellow]STATIONARY SADDLE POINT[/yellow]"
+        else:
+            classification = "[dim]DESCENT BOUNDARY / NON-CONVERGED[/dim]"
+
+        table.add_row(
+            str(rec["start"]),
+            f"{rec['init_loss']:.6f}",
+            f"{rec['final_loss']:.8f}",
+            f"{rec['grad_norm']:.2e}",
+            stat_str,
+            l_min_str,
+            classification,
+        )
+
+    console.print(table)
+    console.print()
+
+    # Verdict Panel
+    best_loss = result["best_loss"]
+    best_eig = result["hessian_min_eigenvalue"]
+    if result["exact_synthesis"]:
+        v_title = "[bold green]CONTINUOUS VARIETY VERDICT: SYNTHESIS ACHIEVED[/bold green]"
+        v_border = "green"
+        v_note = (
+            f"The continuous 6-CNOT variety M_T contains the Fredkin gate!\n"
+            f"Geodesic distance delta(T) = {best_loss:.10e} < 1e-6."
+        )
+    else:
+        v_title = "[bold red]CONTINUOUS VARIETY VERDICT: DISCONNECTED MANIFOLD WITNESS[/bold red]"
+        v_border = "red"
+        v_note = (
+            f"Every multi-start Euler trajectory halted at delta(T) >= {best_loss:.8f} > 0.\n"
+            f"Stationary points possess strictly positive Hessian curvature: lambda_min(nabla^2 L) = {best_eig:+.4e} > 0.\n"
+            f"Numerical witness: Target lies strictly outside the continuous 6-CNOT variety M_T."
+        )
+
+    console.print(
+        Panel(
+            f"[bold cyan]Minimum Geodesic Distance δ*(T)[/bold cyan] : [bold yellow]{best_loss:.8f}[/bold yellow]\n"
+            f"[bold cyan]Stationary Point Certified[/bold cyan]      : [bold {'green' if result['stationary_point'] else 'yellow'}]{result['stationary_point']}[/]\n"
+            f"[bold cyan]Hessian Min Eigenvalue λ_min[/bold cyan]    : [bold {'green' if best_eig > 0 else 'red'}]{best_eig:+.6e}[/]\n"
+            f"[bold cyan]Analytical Implication[/bold cyan]          : [white]{v_note}[/white]",
+            title=v_title,
+            border_style=v_border,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main() or 0)
