@@ -689,10 +689,15 @@ def solve_instance(
         return refutation_report
 
     # Replay verification in double precision (np.float64)
+    if (winning_tape is None or len(winning_tape) == 0) and attractor and attractor.get("tape"):
+        winning_tape = attractor["tape"]
     if winning_tape is None:
         winning_tape = []
 
     report = verify_certificate(spec_data, winning_tape)
+    cnot_skeleton = [op for op in winning_tape if 1 <= op <= 6]
+    if cnot_skeleton:
+        report["extracted_cnot_skeleton"] = cnot_skeleton
 
     # Continuous Variety Polishing (if configured and discrete search was unresolved)
     cont_config = spec_data.get("continuous_polishing", {})

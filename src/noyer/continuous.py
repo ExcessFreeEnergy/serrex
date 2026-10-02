@@ -104,6 +104,7 @@ def optimize_skeleton_variety(
     max_iter: int = 300,
     lr: float = 1.0,
     device: str = "cpu",
+    progress_callback: Any = None,
 ) -> dict[str, Any]:
     """
     Runs multi-start Riemannian conjugate gradient / L-BFGS over candidate CNOT skeleton T
@@ -201,6 +202,8 @@ def optimize_skeleton_variety(
             "is_local_min": bool(start_min_eig is not None and start_min_eig >= -1e-5),
         }
         start_records.append(rec)
+        if progress_callback is not None:
+            progress_callback(rec, start_idx, num_starts)
 
         if final_loss < best_loss:
             best_loss = final_loss
@@ -266,7 +269,9 @@ def main():
     )
     parser.add_argument(
         "--problem",
+        "--spec",
         "-p",
+        dest="spec_file",
         type=str,
         default=None,
         help="Path to problem JSON specification",
@@ -278,13 +283,23 @@ def main():
         help="Comma-separated CNOT skeleton opcode indices (e.g. 6,1,4,6,1,2)",
     )
     parser.add_argument(
+        "--skeleton-from-cert",
+        type=str,
+        default=None,
+        help="Path to certificate JSON file to extract CNOT skeleton from",
+    )
+    parser.add_argument(
         "--starts",
+        "--multi-start",
+        dest="starts",
         type=int,
         default=None,
         help="Number of multi-start initializations (default: from JSON or 5)",
     )
     parser.add_argument(
         "--iterations",
+        "--max-iter",
+        dest="iterations",
         type=int,
         default=None,
         help="Max L-BFGS iterations per start (default: from JSON or 500)",
@@ -298,7 +313,14 @@ def main():
 
     args = parser.parse_args()
 
-    spec_path = Path(args.problem)
+    problem_arg = args.spec_file or args.problem
+    if not problem_arg:
+        console.print(
+            "[bold red]Error:[/bold red] Problem JSON specification path must be provided."
+        )
+        return 1
+
+    spec_path = Path(problem_arg)
     if not spec_path.exists():
         console.print(f"[bold red]Error:[/bold red] Problem file '{spec_path}' does not exist.")
         return 1
@@ -306,7 +328,64 @@ def main():
     spec = load_json_spec(spec_path)
     cont_config = spec.get("continuous_polishing", {})
 
-    if args.skeleton:
+    if args.skeleton_from_cert:
+        cert_p = Path(args.skeleton_from_cert)
+        if not cert_p.exists():
+            console.print(
+                f"[bold red]Error:[/bold red] Certificate file '{cert_p}' does not exist."
+            )
+            return 1
+        import json
+
+        with open(cert_p) as f_cert:
+            cert_data = json.load(f_cert)
+
+        raw_tape = (
+            cert_data.get("certificate_word")
+            or cert_data.get("candidate_word")
+            or cert_data.get("attractor_tape")
+            or cert_data.get("raw_tape")
+            or []
+        )
+        int_tape = []
+        for item in raw_tape:
+            if isinstance(item, int):
+                int_tape.append(item)
+            elif isinstance(item, str):
+                if item.startswith("G_"):
+                    try:
+                        int_tape.append(int(item[2:]))
+                    except ValueError:
+                        pass
+                elif item.isdigit():
+                    int_tape.append(int(item))
+
+        # Filter down to CNOT opcodes (1..6)
+        extracted = [op for op in int_tape if 1 <= op <= 6]
+        if not extracted and "extracted_cnot_skeleton" in cert_data:
+            extracted = cert_data["extracted_cnot_skeleton"]
+        elif not extracted and cont_config.get("extracted_cnot_skeleton"):
+            extracted = cont_config.get("extracted_cnot_skeleton")
+
+        skeleton = extracted
+        cnot_meanings = spec.get("semantic_dictionary", {}).get("generator_meanings", {})
+        console.print()
+        console.print(
+            Panel(
+                f"[bold cyan]Certificate Source[/bold cyan]  : [white]{cert_p}[/white]\n"
+                f"[bold cyan]Raw Tape Length[/bold cyan]     : [white]{len(raw_tape)} operations[/white]\n"
+                f"[bold cyan]Extracted Tape[/bold cyan]      : [dim]{int_tape}[/dim]\n"
+                f"[bold cyan]Filtered CNOTs[/bold cyan]      : [bold yellow]{skeleton}[/bold yellow] ([bold green]{len(skeleton)} CNOTs[/bold green])\n"
+                f"[bold cyan]CNOT Budget Check[/bold cyan]   : [bold {'green' if len(skeleton) <= 6 else 'red'}]{len(skeleton)} <= 6: {'PASSED (Valid 6-CNOT candidate)' if len(skeleton) <= 6 else 'FAILED (Exceeds budget)'}[/]\n"
+                + "\n".join(
+                    f"  • Stage {i + 1}: G_{op} -> {cnot_meanings.get(f'G_{op}', f'CNOT opcode {op}')}"
+                    for i, op in enumerate(skeleton)
+                ),
+                title="[bold green]CNOT Skeleton Extracted from Proof Certificate[/bold green]",
+                border_style="green",
+            )
+        )
+    elif args.skeleton:
         skeleton = [int(x.strip()) for x in args.skeleton.split(",")]
     else:
         skeleton = cont_config.get("extracted_cnot_skeleton", [6, 1, 4, 6, 1, 2])
@@ -332,6 +411,20 @@ def main():
         )
     )
 
+    def on_progress(rec: dict[str, Any], idx: int, total: int):
+        l_min = rec["lambda_min"]
+        l_min_str = f"{l_min:+.4e}" if l_min is not None else "N/A"
+        is_stat = rec["stationary"]
+        stat_color = "green" if is_stat else "yellow"
+        console.print(
+            f"  [dim]Start {idx + 1:2d}/{total:2d}:[/dim] "
+            f"Init: [dim]{rec['init_loss']:.4f}[/dim] -> "
+            f"Geodesic: [bold yellow]{rec['final_loss']:.6f}[/bold yellow] | "
+            f"||∇L||: {rec['grad_norm']:.2e} | "
+            f"Stationary: [{stat_color}]{is_stat}[/{stat_color}] | "
+            f"λ_min: {l_min_str}"
+        )
+
     console.print(
         f"[dim]Running continuous geodesic optimization over {num_starts} initializations...[/dim]\n"
     )
@@ -343,6 +436,7 @@ def main():
         num_starts=num_starts,
         max_iter=max_iter,
         device=device,
+        progress_callback=on_progress,
     )
 
     # Render results table
