@@ -105,6 +105,7 @@ def compile_constellation_cache(
 
     # Format JSON structure for visualizer
     json_data: dict[str, Any] = {}
+    json_series_data: dict[str, Any] = {}
 
     with open(ini_out, "w") as f_ini:
         f_ini.write("# PufferLib constellation cache v1\n")
@@ -143,9 +144,10 @@ def compile_constellation_cache(
                     run_entry[f"series/{mk}"] = mv
                 env_json_runs.append(run_entry)
 
-            json_data[env_name] = env_json_runs
+            json_series_data[env_name] = env_json_runs
 
-            # Write keys to INI
+            # Write keys to INI and constellation.c compatible JSON dictionary
+            env_constellation_hypers: dict[str, str] = {}
             if runs:
                 all_keys = set()
                 for r in runs:
@@ -157,15 +159,33 @@ def compile_constellation_cache(
                     vals = [str(r["scalars"].get(key, 0.0)) for r in runs]
                     f_ini.write(f"{key} = {','.join(vals)}\n")
 
+                    # Only emit numeric float series to experiments.json for 3D plotting
+                    is_numeric = True
+                    for v in vals:
+                        try:
+                            float(v)
+                        except ValueError:
+                            is_numeric = False
+                            break
+                    if is_numeric and vals:
+                        env_constellation_hypers[key] = ",".join(vals)
+
+            json_data[env_name] = env_constellation_hypers
+
     with open(json_out, "w") as f_json:
         json.dump(json_data, f_json, indent=2)
+
+    series_out = out_path / "experiments_series.json"
+    with open(series_out, "w") as f_series:
+        json.dump(json_series_data, f_series, indent=2)
 
     console.print(
         Panel(
             f"[bold green]Constellation Cache Compiled Successfully[/bold green]\n"
             f"Processed [bold cyan]{len(run_files)} runs[/bold cyan] across [bold cyan]{len(envs)} problem environments[/bold cyan].\n"
-            f"  - INI Cache : [magenta]{ini_out}[/magenta]\n"
-            f"  - JSON Cache: [magenta]{json_out}[/magenta]",
+            f"  - INI Cache   : [magenta]{ini_out}[/magenta]\n"
+            f"  - 3D JSON     : [magenta]{json_out}[/magenta]\n"
+            f"  - Series JSON : [magenta]{series_out}[/magenta]",
             border_style="green",
         )
     )
@@ -196,7 +216,12 @@ def launch_constellation_viewer(root_dir: Path | str = ".") -> int:
         return 0
 
     console.print(f"[bold cyan]Launching Constellation 3D visualizer: {bin_path}[/bold cyan]")
-    return subprocess.run([str(bin_path)], cwd=str(root)).returncode
+    res = subprocess.run([str(bin_path)], cwd=str(root))
+    if res.returncode != 0:
+        console.print(
+            f"[bold red]Constellation visualizer exited with non-zero status: {res.returncode}[/bold red]"
+        )
+    return res.returncode
 
 
 def main():

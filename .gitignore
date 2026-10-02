@@ -29,6 +29,7 @@ certificates/
 # System, temporary, and logs
 logs/
 experiments/
+resources/constellation/experiments_series.json
 *.log
 *.cache
 .DS_Store

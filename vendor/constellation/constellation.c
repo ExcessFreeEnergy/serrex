@@ -719,6 +719,9 @@ int main(void) {
         json_hyper = json_env->child;
         for (int j=0; j<envs[i].n; j++, json_hyper=json_hyper->next) {
             envs[i].hypers[j].key = json_hyper->string;
+            if (!json_hyper->valuestring) {
+                continue;
+            }
             int capacity = 1;
             for (char* p = json_hyper->valuestring; *p; p++) {
                 if (*p == ',') {
@@ -732,8 +735,14 @@ int main(void) {
 
             int n = 0;
             char* s = json_hyper->valuestring;
-            while (*s) {
+            while (*s && n < capacity) {
+                char* prev = s;
                 envs[i].hypers[j].ary[n++] = fast_atof(&s);
+                if (s == prev) {
+                    while (*s && *s != ',') {
+                        s++;
+                    }
+                }
                 if (*s == ',') {
                     s++;
                 }
@@ -744,7 +753,9 @@ int main(void) {
     }
     int total_points = 0;
     for (int i=0; i<data.n; i++) {
-        total_points += envs[i].hypers[0].n;
+        if (envs[i].n > 0 && envs[i].hypers) {
+            total_points += envs[i].hypers[0].n;
+        }
     }
 
     // Create options as a semicolon-separated string
@@ -781,9 +792,10 @@ int main(void) {
 
     // Points
     printf("total points: %d\n", total_points);
-    Point* points = calloc(total_points, sizeof(Point));
-    Glyph* glyphs = calloc(total_points, sizeof(Glyph));
-    Vector2* env_indices = calloc(total_points, sizeof(Vector2));
+    int alloc_points = total_points > 0 ? total_points : 1;
+    Point* points = calloc(alloc_points, sizeof(Point));
+    Glyph* glyphs = calloc(alloc_points, sizeof(Glyph));
+    Vector2* env_indices = calloc(alloc_points, sizeof(Vector2));
 
     // Initialize Raylib
     SetConfigFlags(FLAG_MSAA_4X_HINT);
