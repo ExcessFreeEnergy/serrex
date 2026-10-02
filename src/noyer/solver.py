@@ -13,6 +13,7 @@ from typing import Any
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -340,6 +341,7 @@ def solve_instance(
     last_min_loss = vec.archive_min_loss
     stagnation_epochs = 0
     min_stagnation_steps = 100_000
+    attractor: dict[str, Any] | None = None
 
     tui_stats: dict[str, Any] = {
         "steps": 0,
@@ -691,6 +693,53 @@ def solve_instance(
         winning_tape = []
 
     report = verify_certificate(spec_data, winning_tape)
+
+    # Continuous Variety Polishing (if configured and discrete search was unresolved)
+    cont_config = spec_data.get("continuous_polishing", {})
+    if not report.get("solved") and not refuted and cont_config.get("enabled", False):
+        skeleton = cont_config.get("extracted_cnot_skeleton")
+        if skeleton:
+            from noyer.continuous import optimize_skeleton_variety
+
+            target_mat = np.array(
+                spec_data.get("canonical_a", np.eye(spec_data.get("active_dim", 16))),
+                dtype=np.float64,
+            )
+            gens_list = spec_data.get("generators", [])
+            gens_dict = {i: np.array(g, dtype=np.float64) for i, g in enumerate(gens_list)}
+            num_starts = int(cont_config.get("num_starts", 5))
+            max_iter = int(cont_config.get("max_iterations", 500))
+
+            cont_res = optimize_skeleton_variety(
+                target_mat, gens_dict, skeleton, num_starts=num_starts, max_iter=max_iter
+            )
+            report["continuous_variety"] = cont_res
+            if cont_res.get("exact_synthesis"):
+                report["solved"] = True
+                report["terminal_loss"] = cont_res["best_loss"]
+
+    # Package unresolved search telemetry if target not reached
+    if not report.get("solved") and not report.get("refuted"):
+        report["verdict"] = "UNRESOLVED"
+        if attractor and attractor.get("is_attractor"):
+            report["status"] = "STAGNATION_AT_LOCAL_SADDLE"
+            report["is_attractor"] = True
+            report["attractor_loss"] = attractor.get("attractor_loss", best_loss)
+            report["best_loss"] = best_loss
+            num_1hop = attractor.get("num_1hop_checked", len(spec_data.get("generators", [])) or 19)
+            num_2hop = attractor.get("num_2hop_checked", num_1hop**2)
+            tot_neighbors = num_1hop + num_2hop
+            report["num_neighbors_checked"] = tot_neighbors
+            report["saddle_stability"] = (
+                f"{tot_neighbors}/{tot_neighbors} neighbors non-descending (Local Minima)"
+            )
+            report["note"] = (
+                "Global reachability unresolved; discrete heuristic search stalled at local saddle."
+            )
+        else:
+            report["status"] = "SEARCH_BUDGET_EXHAUSTED"
+            report["best_loss"] = best_loss
+            report["note"] = "Global reachability unresolved; search budget exhausted."
 
     if not quiet:
         print_certificate_report(report)

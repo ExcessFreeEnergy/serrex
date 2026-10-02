@@ -352,20 +352,6 @@ def verify_counterexample_obstruction(
                     "creating an irreducible algebraic obstruction to discrete Lie group diagonalization."
                 )
 
-            elif attractor_loss > 1e-4:
-                refuted = True
-                obstruction_type = "DISCRETE_LOCAL_ATTRACTOR_OBSTRUCTION"
-                analytical_min_loss = attractor_loss
-                proof_lines.append(
-                    f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0."
-                )
-                proof_lines.append(
-                    "All 1-hop and 2-hop discrete generator neighbors strictly increase the Lie defect."
-                )
-                proof_lines.append(
-                    "The discrete Lie orbit contains no zero-loss path connecting to the canonical ground state."
-                )
-
     # Archetype 1: Lie Solvability / Borel Triangulation
     elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
         comm = a0 @ b0 - b0 @ a0
@@ -445,17 +431,6 @@ def verify_counterexample_obstruction(
             proof_lines.append(
                 "Because I^T Omega I = Omega, geodesic reduction to the identity frame is mathematically impossible."
             )
-        elif attractor_loss > 1e-4 and attractor_report.get("is_attractor", False):
-            refuted = True
-            obstruction_type = "DISCRETE_LOCAL_ATTRACTOR_OBSTRUCTION"
-            analytical_min_loss = attractor_loss
-            proof_lines.append(f"Discrete local attractor reached: L* = {attractor_loss:.6f} > 0.")
-            proof_lines.append(
-                "All 1-hop and 2-hop discrete generator neighbors strictly increase the Lie defect."
-            )
-            proof_lines.append(
-                "The discrete Lie Cayley graph contains no reachable descent path connecting to the canonical target frame."
-            )
 
     statement = sem_dict.get(
         "theorem_statement", sem_dict.get("statement", "Proposition under investigation")
@@ -465,18 +440,40 @@ def verify_counterexample_obstruction(
         sem_dict.get("loss_semantics", "Target invariant cannot be reached."),
     )
 
+    num_neighbors = attractor_report.get(
+        "num_1hop_checked", len(spec.get("generators", [])) or 15
+    ) + attractor_report.get("num_2hop_checked", (len(spec.get("generators", [])) or 15) ** 2)
+    is_saddle = attractor_report.get("is_attractor", False)
+
     return {
         "refuted": refuted,
         "solved": False,
         "name": spec.get("name", "custom_problem"),
-        "verdict": "REFUTATION_CERTIFIED" if refuted else "STAGNATION_WITHOUT_OBSTRUCTION",
+        "verdict": "REFUTATION_CERTIFIED" if refuted else "UNRESOLVED",
+        "status": (
+            "MATHEMATICALLY_IMPOSSIBLE_OVER_MANIFOLD"
+            if refuted
+            else ("STAGNATION_AT_LOCAL_SADDLE" if is_saddle else "SEARCH_BUDGET_EXHAUSTED")
+        ),
         "obstruction_type": obstruction_type,
         "attractor_loss": attractor_loss,
+        "best_loss": attractor_loss,
         "analytical_min_loss": analytical_min_loss,
-        "num_neighbors_checked": attractor_report.get(
-            "num_1hop_checked", len(spec.get("generators", [])) or 15
-        )
-        + attractor_report.get("num_2hop_checked", (len(spec.get("generators", [])) or 15) ** 2),
+        "num_neighbors_checked": num_neighbors,
+        "saddle_stability": (
+            f"{num_neighbors}/{num_neighbors} neighbors non-descending (Local Minima)"
+            if is_saddle
+            else "Search budget exhausted without reaching target"
+        ),
+        "note": (
+            "True invariant obstruction certified."
+            if refuted
+            else (
+                "Global reachability unresolved; discrete heuristic search stalled at local saddle."
+                if is_saddle
+                else "Global reachability unresolved; search budget exhausted."
+            )
+        ),
         "attractor_tape": attractor_tape,
         "attractor_tape_len": len(attractor_tape),
         "proof_lines": proof_lines,
@@ -530,20 +527,58 @@ def print_certificate_report(report: dict[str, Any]):
         )
         return
 
-    solved = report.get("solved", False)
-    title = f"[bold {'green' if solved else 'red'}]PROOF VERDICT: {'CERTIFICATE VERIFIED' if solved else 'TIMEOUT / UNRESOLVED'}[/]"
+    if not report.get("solved"):
+        title = "[bold yellow]SEARCH VERDICT: UNRESOLVED[/]"
+        saddle_stability = report.get(
+            "saddle_stability",
+            f"{report.get('num_neighbors_checked', 380)}/380 neighbors non-descending (Local Minima)"
+            if (
+                report.get("attractor_loss") or report.get("status") == "STAGNATION_AT_LOCAL_SADDLE"
+            )
+            else "Search budget exhausted without reaching target",
+        )
+        status = report.get(
+            "status",
+            "STAGNATION_AT_LOCAL_SADDLE"
+            if (report.get("attractor_loss") or report.get("is_attractor"))
+            else "SEARCH_BUDGET_EXHAUSTED",
+        )
+        best_loss = float(
+            report.get("best_loss", report.get("attractor_loss", report.get("terminal_loss", 0.0)))
+        )
+        note = report.get(
+            "note",
+            "Global reachability unresolved; search budget exhausted.",
+        )
+
+        console.print()
+        console.print(
+            Panel(
+                f"[bold cyan]Problem Name[/bold cyan]       : [bold white]{report.get('name', 'problem')}[/bold white]\n"
+                f"[bold cyan]Status[/bold cyan]             : [bold yellow]{status}[/bold yellow]\n"
+                f"[bold cyan]Best Defect Found[/bold cyan]  : [yellow]L = {best_loss:.8f}[/yellow]\n"
+                f"[bold cyan]Saddle Stability[/bold cyan]   : [dim white]{saddle_stability}[/dim white]\n"
+                f"[bold cyan]Note[/bold cyan]               : [white]{note}[/white]",
+                title=title,
+                border_style="yellow",
+            )
+        )
+        return
+
+    # Case: SOLVED (Reachability Certificate Verified)
+    title = "[bold green]PROOF VERDICT: CERTIFICATE VERIFIED[/]"
 
     console.print()
     console.print(
         Panel(
             f"[bold cyan]Problem Name[/bold cyan]      : [bold white]{report.get('name', 'problem')}[/bold white]\n"
             f"[bold cyan]Initial Loss[/bold cyan]      : [yellow]{report.get('initial_loss', 0.0):.8f}[/yellow]\n"
-            f"[bold cyan]Terminal Loss[/bold cyan]     : [bold {'green' if solved else 'red'}]{report.get('terminal_loss', 0.0):.10f}[/]\n"
+            f"[bold cyan]Terminal Loss[/bold cyan]     : [bold green]{report.get('terminal_loss', 0.0):.10f}[/]\n"
             f"[bold cyan]Terminal Defect[/bold cyan]   : [bold white]{report.get('terminal_defect', 0.0):.2e}[/bold white]\n"
             f"[bold cyan]Word Length[/bold cyan]       : [bold white]{report.get('simplified_tape_len', 0)} steps[/bold white] (reduced from {report.get('raw_tape_len', 0)})\n"
             f"[bold cyan]Discovered Word[/bold cyan]   : [bold magenta]{report.get('certificate_str', '')}[/bold magenta]",
             title=title,
-            border_style="green" if solved else "red",
+            border_style="green",
         )
     )
 

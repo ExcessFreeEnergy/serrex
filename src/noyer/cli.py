@@ -212,8 +212,9 @@ def solve_command(args):
             )
             sys.exit(0)
         else:
+            status_desc = rep.get("status", "SEARCH_BUDGET_EXHAUSTED")
             console.print(
-                "[bold yellow]Completed: Step budget exhausted before finding certificate or obstruction.[/bold yellow]"
+                f"[bold yellow]Verdict: UNRESOLVED ({status_desc}). Search budget exhausted or stalled at local saddle.[/bold yellow]"
             )
             sys.exit(1)
 
@@ -250,8 +251,13 @@ def solve_command(args):
             details = f"{obs_type} (L* >= {rep.get('analytical_min_loss', 0.0):.4f})"
         else:
             num_unresolved += 1
-            verdict = "[bold yellow]BUDGET EXHAUSTED[/bold yellow]"
-            details = "Unresolved"
+            verdict = (
+                "[bold yellow]UNRESOLVED (SADDLE)[/bold yellow]"
+                if rep.get("status") == "STAGNATION_AT_LOCAL_SADDLE"
+                else "[bold yellow]BUDGET EXHAUSTED[/bold yellow]"
+            )
+            best_l = rep.get("best_loss", rep.get("terminal_loss", 0.0))
+            details = f"L* = {best_l:.6f}"
 
         table.add_row(name, dim_str, mode_str, verdict, details, duration_str, cert_path)
 
