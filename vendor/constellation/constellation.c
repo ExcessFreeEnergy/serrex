@@ -553,7 +553,7 @@ void toPx(Point *points, Glyph* glyphs, int size, PlotArgs args) {
             Vector3 v = (Vector3){ norm_x, norm_y, norm_z };
             Vector2 screen_pos = GetWorldToScreenEx(v, args.camera, args.width, args.height);
             px = screen_pos.x;
-            py = screen_pos.y;
+            py = args.height - screen_pos.y;
         } else {
             px = args.left_margin + norm_x * (args.width - args.left_margin - args.right_margin);
             py = args.height - args.bottom_margin - norm_y * (args.height - args.top_margin - args.bottom_margin);
@@ -581,19 +581,20 @@ void toPx(Point *points, Glyph* glyphs, int size, PlotArgs args) {
     }
 }
 
-void update_closest(Tooltip* tooltip, Vector2 *indices, Glyph* glyphs, int size, float x_offset, float y_offset) {
+void update_closest(Tooltip* tooltip, Vector2 *indices, Glyph* glyphs, int size, float x_offset, float y_offset, bool flip_y, float height) {
     float dx = tooltip->click_x - tooltip->x;
     float dy = tooltip->click_y - tooltip->y;
     float dist = sqrt(dx*dx + dy*dy);
 
     for (int i=0; i<size; i++) {
+        float gy = flip_y ? (height - glyphs[i].y) : glyphs[i].y;
         dx = x_offset + glyphs[i].x - tooltip->click_x;
-        dy = y_offset + glyphs[i].y - tooltip->click_y;
+        dy = y_offset + gy - tooltip->click_y;
         float d = sqrt(dx*dx + dy*dy);
         if (d < dist) {
             dist = d;
             tooltip->x = x_offset + glyphs[i].x;
-            tooltip->y = y_offset + glyphs[i].y;
+            tooltip->y = y_offset + gy;
             tooltip->env_idx = indices[i].x;
             tooltip->ary_idx = indices[i].y;
         }
@@ -899,10 +900,10 @@ int main(void) {
     PlotArgs args3 = DEFAULT_PLOT_ARGS;
     RenderTexture2D fig3 = LoadRenderTexture(args3.width, args3.height);
     RenderTexture2D fig3_overlay = LoadRenderTexture(args1.width, args1.height);
-    args3.left_margin = 10;
-    args3.right_margin = 10;
-    args3.top_margin = 10;
-    args3.bottom_margin = 10;
+    args3.left_margin = 30;
+    args3.right_margin = 30;
+    args3.top_margin = 30;
+    args3.bottom_margin = 30;
     args3.x_label = "tsne1";
     args3.y_label = "tsne2";
 
@@ -994,13 +995,13 @@ int main(void) {
                 size++;
             }
         }
+        CustomUpdateCamera(&args1.camera, CAMERA_ORBITAL_SPEED);
         autoscale(points, size, &args1);
         toPx(points, glyphs, size, args1);
-        update_closest(&tooltip, env_indices, glyphs, size, 0, 2*SETTINGS_HEIGHT);
+        update_closest(&tooltip, env_indices, glyphs, size, 0, 2*SETTINGS_HEIGHT, true, args1.height);
         plot_gl(glyphs, size, &shader);
 
         BeginMode3D(args1.camera);
-        CustomUpdateCamera(&args1.camera, CAMERA_ORBITAL_SPEED);
         draw_axes3();
         EndMode3D();
         EndTextureMode();
@@ -1021,7 +1022,7 @@ int main(void) {
         args2.mmin[2] = 0.0f;
         args2.mmax[2] = 0.0f;
         toPx(points, glyphs, size, args2);
-        update_closest(&tooltip, env_indices, glyphs, size, fig1.texture.width, 2*SETTINGS_HEIGHT);
+        update_closest(&tooltip, env_indices, glyphs, size, fig1.texture.width, 2*SETTINGS_HEIGHT, false, args2.height);
         plot_gl(glyphs, size, &shader);
         draw_axes(args2);
         draw_all_ticks(args2);
@@ -1059,7 +1060,7 @@ int main(void) {
         }
         autoscale(points, size, &args3);
         toPx(points, glyphs, size, args3);
-        update_closest(&tooltip, env_indices, glyphs, size, 0, fig1.texture.height + 2*SETTINGS_HEIGHT);
+        update_closest(&tooltip, env_indices, glyphs, size, 0, fig1.texture.height + 2*SETTINGS_HEIGHT, false, args3.height);
         plot_gl(glyphs, size, &shader);
 
         //draw_axes(args3);
