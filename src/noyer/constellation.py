@@ -135,7 +135,20 @@ def compile_constellation_cache(
                 min_loss_series = metrics.get("env/min_loss", [1.0])
                 final_loss = min_loss_series[-1] if min_loss_series else 1.0
                 scalars["env/current_loss"] = final_loss
-                scalars["env/score"] = max(0.0, 1.0 - final_loss)
+                score = max(0.0, 1.0 - final_loss)
+                scalars["env/score"] = score
+                scalars["env/perf"] = score
+                scalars["env/success_rate"] = 1.0 if final_loss < 1e-4 else 0.0
+                scalars["env/obstruction_norm"] = final_loss
+                scalars["env/lambda_param"] = float(scalars.get("train/horizon", 32.0))
+                scalars["vec/total_agents"] = float(scalars.get("train/num_envs", 1024))
+                ent_series = metrics.get("loss/entropy", [0.0])
+                scalars["policy/entropy"] = ent_series[-1] if ent_series else 0.0
+
+                import math
+
+                scalars["tsne1"] = math.log10(max(1.0, final_steps))
+                scalars["tsne2"] = score * 100.0
 
                 scalars["tflops"] = 6.0 * params_m * final_steps * 1e-6
 

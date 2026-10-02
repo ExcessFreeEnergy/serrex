@@ -428,8 +428,13 @@ void boxplot(Hyper* hyper, int x_scale, int i, int hyper_count, PlotArgs args, C
     mmin = scale_val(x_scale, mmin);
     mmax = scale_val(x_scale, mmax);
 
-    float left = args.left_margin + (mmin - x_min)/(x_max - x_min)*plot_width;
-    float right = args.left_margin + (mmax - x_min)/(x_max - x_min)*plot_width;
+    float x_delta = x_max - x_min;
+    if (x_delta <= 1e-6f) {
+        x_delta = 1.0f;
+    }
+
+    float left = args.left_margin + ((mmin - x_min) / x_delta) * plot_width;
+    float right = args.left_margin + ((mmax - x_min) / x_delta) * plot_width;
 
     // TODO - rough patch
     left = fminf(fmax(left, args.left_margin), width - args.right_margin);
@@ -481,12 +486,12 @@ void GuiDropdownFilter(int x, int y, char* options, int *selection, bool *dropdo
     Rectangle text1_rect = {x + DROPDOWN_WIDTH, y, TOGGLE_WIDTH, SETTINGS_HEIGHT};
     bool text1_active = CheckCollisionPointRec(focus, text1_rect);
     if (GuiTextBox(text1_rect, text1, 32, text1_active)) {
-        *text1_val = atof(text1);
+        *text1_val = (strlen(text1) > 0) ? atof(text1) : -FLT_MAX;
     }
     Rectangle text2_rect = {x + DROPDOWN_WIDTH + TOGGLE_WIDTH, y, TOGGLE_WIDTH, SETTINGS_HEIGHT};
     bool text2_active = CheckCollisionPointRec(focus, text2_rect);
     if (GuiTextBox(text2_rect, text2, 32, text2_active)) {
-        *text2_val = atof(text2);
+        *text2_val = (strlen(text2) > 0) ? atof(text2) : FLT_MAX;
     }
 }
 
@@ -500,6 +505,9 @@ void apply_filter(bool* filter, Hyper* param, float min, float max) {
 }
 
 void autoscale(Point* points, int size, PlotArgs *args) {
+    if (size <= 0) {
+        return;
+    }
     float mmin[4] = {FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX};
     float mmax[4] = {-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX};
     for (int i=0; i<size; i++) {
@@ -524,6 +532,9 @@ void toPx(Point *points, Glyph* glyphs, int size, PlotArgs args) {
         mmin[j] = scale_val(args.scale[j], args.mmin[j]);
         mmax[j] = scale_val(args.scale[j], args.mmax[j]);
         delta[j] = mmax[j] - mmin[j];
+        if (delta[j] <= 1e-6f) {
+            delta[j] = 1.0f;
+        }
     }
 
     for (int i = 0; i < size; i++) {
@@ -533,34 +544,34 @@ void toPx(Point *points, Glyph* glyphs, int size, PlotArgs args) {
         float zi = scale_val(args.scale[2], p.z);
         float px, py;
 
-        if (args.mmin[2] != 0 || args.mmax[2] != 0) {
-            Vector3 v = (Vector3){
-                (xi - mmin[0])/delta[0],
-                (yi - mmin[1])/delta[1],
-                (zi - mmin[2])/delta[2]
-            };
-            assert(args.camera.fovy != 0);
+        float norm_x = (delta[0] > 1e-6f) ? (xi - mmin[0]) / delta[0] : 0.5f;
+        float norm_y = (delta[1] > 1e-6f) ? (yi - mmin[1]) / delta[1] : 0.5f;
+        float norm_z = (delta[2] > 1e-6f) ? (zi - mmin[2]) / delta[2] : 0.5f;
+
+        if (args.camera.fovy != 0) {
+            Vector3 v = (Vector3){ norm_x, norm_y, norm_z };
             Vector2 screen_pos = GetWorldToScreenEx(v, args.camera, args.width, args.height);
             px = screen_pos.x;
             py = screen_pos.y;
         } else {
-            // TODO: Check margins
-            px = args.left_margin + (xi - mmin[0]) / delta[0] * (args.width - args.left_margin - args.right_margin);
-            py = args.height - args.bottom_margin - (yi - mmin[1]) / delta[1] * (args.height - args.top_margin - args.bottom_margin);
+            px = args.left_margin + norm_x * (args.width - args.left_margin - args.right_margin);
+            py = args.height - args.bottom_margin - norm_y * (args.height - args.top_margin - args.bottom_margin);
         }
 
         float cmap = points[i].c;
         cmap = scale_val(args.scale[3], cmap);
         float c_min = mmin[3];
         float c_max = mmax[3];
-        if (c_min != c_max) {
+        if (c_max - c_min > 1e-6f) {
             cmap = (cmap - c_min)/(c_max - c_min);
+        } else {
+            cmap = 0.5f;
         }
         Color c = rgb(cmap);
         glyphs[i] = (Glyph){
             px,
             py,
-            i,
+            (float)i,
             c.r/255.0f,
             c.g/255.0f,
             c.b/255.0f,
@@ -866,13 +877,13 @@ int main(void) {
     int fig_range1_idx = 2;
     char fig_range1_min[32] = {0};
     char fig_range1_max[32] = {0};
-    float fig_range1_min_val = 0;
+    float fig_range1_min_val = -FLT_MAX;
     float fig_range1_max_val = FLT_MAX;
     bool fig_range2_active = false;
     int fig_range2_idx = 1;
     char fig_range2_min[32] = {0};
     char fig_range2_max[32] = {0};
-    float fig_range2_min_val = FLT_MIN;
+    float fig_range2_min_val = -FLT_MAX;
     float fig_range2_max_val = FLT_MAX;
     int fig_box_idx = LOG;
     bool fig_box_active = false;
@@ -1069,7 +1080,8 @@ int main(void) {
         ClearBackground(PUFF_BACKGROUND);
         rlSetBlendFactorsSeparate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006);
         BeginBlendMode(BLEND_CUSTOM_SEPARATE);
-        Color color = Fade(PUFF_CYAN, 1.0f / (float)(end - start));
+        float denom = (end > start) ? (float)(end - start) : 1.0f;
+        Color color = Fade(PUFF_CYAN, 1.0f / denom);
         for (int i=start; i<end; i++) {
             Env* env = &data.envs[i];
             Hyper* filter_param_1 = get_hyper(&data, env->key, hyper_key[fig_range1_idx]);
