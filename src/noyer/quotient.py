@@ -285,7 +285,7 @@ def certify_topological_variety_bounds(
     budget: int = 6,
     num_starts: int = 2,
     max_iter: int = 40,
-    num_workers: int = 16,
+    num_workers: int | None = None,
     prune_annihilations: bool = False,
     compute_hessian_on_best: bool = True,
     progress_callback: Any = None,
@@ -298,6 +298,9 @@ def certify_topological_variety_bounds(
     Returns:
         Comprehensive verification report and refutation certificate data.
     """
+    if num_workers is None or num_workers <= 0:
+        num_workers = min(16, mp.cpu_count())
+
     spec = load_json_spec(problem_source)
     gens = spec["generators"]
     target_mat = np.array(spec["canonical_a"], dtype=np.float64)
@@ -560,11 +563,13 @@ def main(args: argparse.Namespace | None = None) -> int:
     spec = load_json_spec(problem_path)
     name = spec.get("name", problem_path.stem)
 
+    workers = getattr(args, "workers", None) or min(16, mp.cpu_count())
+
     console.print(
         Panel(
             f"[bold cyan]Noyer Topological Quotient Variety Refutation Engine[/bold cyan]\n"
             f"Problem: [bold green]{name}[/bold green] | Budget: [bold yellow]k={args.budget} discrete bridges[/bold yellow]\n"
-            f"Workers: [bold magenta]{args.workers} CPU processes[/bold magenta] | Starts: {args.starts} | Max-Iter: {args.max_iter}",
+            f"Workers: [bold magenta]{workers} CPU processes[/bold magenta] | Starts: {args.starts} | Max-Iter: {args.max_iter}",
             title="[bold blue]Analytical Refutation Verification[/bold blue]",
         )
     )
@@ -596,7 +601,7 @@ def main(args: argparse.Namespace | None = None) -> int:
             budget=args.budget,
             num_starts=args.starts,
             max_iter=args.max_iter,
-            num_workers=args.workers,
+            num_workers=workers,
             prune_annihilations=args.irreducible_only,
             progress_callback=_cb,
         )
