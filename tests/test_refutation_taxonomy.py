@@ -11,9 +11,7 @@ import numpy as np
 import torch
 
 from noyer.continuous import (
-    complex_su8_to_real_so16,
-    euler_zyz_su2,
-    local_unitary_su8,
+    extract_subalgebra_basis,
     optimize_skeleton_variety,
 )
 from noyer.verifier import (
@@ -98,34 +96,36 @@ def test_solved_certificate():
     assert report["terminal_loss"] < 1e-6
 
 
-def test_continuous_euler_su2_unitary():
-    """Euler ZYZ parameterization must strictly preserve SU(2) unitarity."""
-    torch.manual_seed(123)
-    for _ in range(5):
-        alpha, beta, gamma = torch.randn(3, dtype=torch.float64)
-        u = euler_zyz_su2(alpha, beta, gamma)
-        # Check U @ U^\dagger = I_2
-        diff = u @ u.conj().T - torch.eye(2, dtype=torch.complex128)
-        assert torch.max(torch.abs(diff)).item() < 1e-12
-        # Check det(U) = 1
-        det = torch.linalg.det(u)
-        assert abs(det.item() - 1.0) < 1e-12
+def test_coordinate_free_subalgebra_extraction():
+    """Verifies that extracted Lie subalgebra basis is strictly skew-symmetric and orthonormal."""
+    basis = extract_subalgebra_basis(dim=8, device="cpu")
+    # Gram matrix should be identity
+    p = basis.shape[0]
+    gram = torch.einsum("aij,bij->ab", basis, basis)
+    eye = torch.eye(p, dtype=torch.float64)
+    assert torch.max(torch.abs(gram - eye)).item() < 1e-10
+
+    # Each basis matrix must be strictly skew-symmetric
+    for i in range(p):
+        diff = basis[i] + basis[i].T
+        assert torch.max(torch.abs(diff)).item() < 1e-10
 
 
-def test_continuous_local_su8_and_so16():
-    """Local SU(2)^3 unitary embedded into SO(16) must be strictly orthogonal in SO(16)."""
-    angles = torch.randn(9, dtype=torch.float64)
-    v_complex = local_unitary_su8(angles)
-    assert v_complex.shape == (8, 8)
-    diff_su8 = v_complex @ v_complex.conj().T - torch.eye(8, dtype=torch.complex128)
-    assert torch.max(torch.abs(diff_su8)).item() < 1e-12
+def test_coordinate_free_matrix_exponential_retraction():
+    """Matrix exponential retraction from Lie algebra tangent space must preserve SO(d) orthogonality."""
+    dim = 8
+    basis = extract_subalgebra_basis(dim=dim, device="cpu")
+    p = basis.shape[0]
+    torch.manual_seed(42)
+    xi = torch.randn(p, dtype=torch.float64)
+    tangent = torch.einsum("k,kij->ij", xi, basis)
 
-    v_real = complex_su8_to_real_so16(v_complex)
-    assert v_real.shape == (16, 16)
-    diff_so16 = v_real @ v_real.T - torch.eye(16, dtype=torch.float64)
-    assert torch.max(torch.abs(diff_so16)).item() < 1e-12
-    det_so16 = torch.linalg.det(v_real).item()
-    assert abs(det_so16 - 1.0) < 1e-10
+    # Matrix exponential retraction: M = exp(tangent)
+    M = torch.linalg.matrix_exp(tangent)
+    diff = M @ M.T - torch.eye(dim, dtype=torch.float64)
+    assert torch.max(torch.abs(diff)).item() < 1e-10
+    det = torch.linalg.det(M)
+    assert abs(det.item() - 1.0) < 1e-10
 
 
 def test_continuous_variety_optimization():
@@ -145,7 +145,7 @@ if __name__ == "__main__":
     test_true_determinant_invariant_obstruction()
     test_discrete_attractor_without_invariant_returns_unresolved()
     test_solved_certificate()
-    test_continuous_euler_su2_unitary()
-    test_continuous_local_su8_and_so16()
+    test_coordinate_free_subalgebra_extraction()
+    test_coordinate_free_matrix_exponential_retraction()
     test_continuous_variety_optimization()
     print("All refutation taxonomy tests passed successfully!")

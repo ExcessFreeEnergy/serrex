@@ -16,14 +16,32 @@ from rich.table import Table
 from noyer.compiler import load_json_spec
 
 
-def simplify_word(tape: list[int], inv_table: list[int]) -> list[int]:
+def simplify_word(
+    tape: list[int],
+    inv_table: list[int] | None = None,
+    spec_data: str | Path | dict[str, Any] | None = None,
+) -> list[int]:
     """
-    Applies recursive peephole inverse cancellation and NOOP elimination:
-        G_i * G_{i^{-1}} -> identity (erased)
-        G_0 (NOOP) -> identity (erased)
-    Runs iteratively until reaching a stable fixed point.
+    Simplifies word using Abstract Term Rewriting System (TRS) if spec_data is provided,
+    otherwise applies recursive peephole inverse cancellation and NOOP elimination.
     """
+    if spec_data is not None:
+        try:
+            from noyer.rewriter import GroupTermRewriter
+
+            spec = load_json_spec(spec_data)
+            rewriter = GroupTermRewriter.from_spec(spec)
+            discrete_ops = spec.get("discrete_skeleton_opcodes")
+            return rewriter.propagate_gauge_and_reduce(
+                tape, discrete_skeleton_opcodes=discrete_ops
+            )
+        except Exception:
+            pass
+
     current = [int(x) for x in tape if int(x) != 0]
+    if inv_table is None:
+        return current
+
     changed = True
     while changed:
         stack: list[int] = []
@@ -74,8 +92,26 @@ def verify_certificate(
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
     target = np.array(spec.get("target_mask", np.eye(dim)), dtype=np.float64)
 
-    # Simplify certificate word
-    simplified = simplify_word(certificate_word, inv_table)
+    # Simplify certificate word using Abstract Term Rewriting System (TRS)
+    discrete_ops = spec.get("discrete_skeleton_opcodes", [])
+    raw_skeleton = (
+        [int(op) for op in certificate_word if op in discrete_ops] if discrete_ops else []
+    )
+    try:
+        from noyer.rewriter import GroupTermRewriter
+
+        rewriter = GroupTermRewriter.from_spec(spec)
+        simplified = rewriter.propagate_gauge_and_reduce(
+            certificate_word, discrete_skeleton_opcodes=discrete_ops
+        )
+        irreducible_skeleton = rewriter.extract_irreducible_skeleton(
+            simplified, discrete_skeleton_opcodes=discrete_ops
+        )
+    except Exception:
+        simplified = simplify_word(certificate_word, inv_table, spec_data=spec)
+        irreducible_skeleton = (
+            [int(op) for op in simplified if op in discrete_ops] if discrete_ops else []
+        )
 
     def compute_metric(A: np.ndarray, B: np.ndarray) -> float:
         if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
@@ -175,6 +211,9 @@ def verify_certificate(
         "terminal_defect": terminal_defect,
         "raw_tape_len": len(certificate_word),
         "simplified_tape_len": len(simplified),
+        "raw_cnot_count": len(raw_skeleton),
+        "irreducible_skeleton": irreducible_skeleton,
+        "cnot_count": len(irreducible_skeleton),
         "certificate_word": [int(x) for x in simplified],
         "certificate_str": " ".join(f"G_{op}" for op in simplified) if simplified else "(Identity)",
         "trajectory": trajectory,
@@ -569,13 +608,23 @@ def print_certificate_report(report: dict[str, Any]):
     title = "[bold green]PROOF VERDICT: CERTIFICATE VERIFIED[/]"
 
     console.print()
+    raw_len = report.get("raw_tape_len", 0)
+    simp_len = report.get("simplified_tape_len", 0)
+    raw_k = report.get("raw_cnot_count", 0)
+    eff_k = report.get("cnot_count", 0)
+    compression_str = ""
+    if raw_len > 0 and raw_k > 0:
+        ratio = (1.0 - (simp_len / max(raw_len, 1))) * 100.0
+        compression_str = f"\n[bold cyan]Proof Compression[/bold cyan] : [bold white]T_raw = {raw_len} ops ({raw_k} bridges) -> T_canonical = {simp_len} ops (k_eff = {eff_k} bridges) [{ratio:.1f}% reduction][/bold white]"
+
     console.print(
         Panel(
             f"[bold cyan]Problem Name[/bold cyan]      : [bold white]{report.get('name', 'problem')}[/bold white]\n"
             f"[bold cyan]Initial Loss[/bold cyan]      : [yellow]{report.get('initial_loss', 0.0):.8f}[/yellow]\n"
             f"[bold cyan]Terminal Loss[/bold cyan]     : [bold green]{report.get('terminal_loss', 0.0):.10f}[/]\n"
             f"[bold cyan]Terminal Defect[/bold cyan]   : [bold white]{report.get('terminal_defect', 0.0):.2e}[/bold white]\n"
-            f"[bold cyan]Word Length[/bold cyan]       : [bold white]{report.get('simplified_tape_len', 0)} steps[/bold white] (reduced from {report.get('raw_tape_len', 0)})\n"
+            f"[bold cyan]Word Length[/bold cyan]       : [bold white]{simp_len} steps[/bold white] (reduced from {raw_len})"
+            f"{compression_str}\n"
             f"[bold cyan]Discovered Word[/bold cyan]   : [bold magenta]{report.get('certificate_str', '')}[/bold magenta]",
             title=title,
             border_style="green",

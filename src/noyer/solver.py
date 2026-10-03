@@ -159,6 +159,8 @@ def solve_instance(
     geo_weight: float = 0.05,
     enable_compile: bool = True,
     enable_amp: bool = True,
+    max_skeleton_bridges: int | None = None,
+    bridge_penalty: float = 0.0,
 ) -> dict[str, Any]:
     """
     Executes the PPO instance solver against a compiled ProblemDescriptor binary.
@@ -189,6 +191,8 @@ def solve_instance(
         geo_weight: Riemannian / Cartan geodesic distance loss weight lambda_geo.
         enable_compile: Whether to enable PyTorch 2.x kernel fusion via torch.compile (default: True on CUDA).
         enable_amp: Whether to enable bfloat16 automatic mixed precision (default: True on CUDA).
+        max_skeleton_bridges: Optional hard cap on discrete skeleton bridge operations per episode.
+        bridge_penalty: Optional step penalty applied strictly when taking discrete bridge actions.
 
     Returns:
         Verification report dictionary.
@@ -259,6 +263,8 @@ def solve_instance(
             max_dilation=max_dilation,
             enable_lookahead=enable_lookahead,
             geo_weight=geo_weight,
+            max_skeleton_bridges=max_skeleton_bridges,
+            bridge_penalty=bridge_penalty,
         )
     else:
         # Initialize high-speed C vector environment with Go-Explore archive
@@ -688,21 +694,43 @@ def solve_instance(
             save_certificate_report(refutation_report, certificate_out)
         return refutation_report
 
-    # Replay verification in double precision (np.float64)
-    if (winning_tape is None or len(winning_tape) == 0) and attractor and attractor.get("tape"):
-        winning_tape = attractor["tape"]
-    if winning_tape is None:
-        winning_tape = []
+    # Retrieve the true optimal trajectory from the Go-Explore archive / global best tracker
+    raw_tape: list[int] = []
+    if hasattr(vec, "get_best_archive_tape"):
+        raw_tape = vec.get_best_archive_tape()
+    if not raw_tape and winning_tape:
+        raw_tape = winning_tape
+    elif not raw_tape and attractor and attractor.get("tape"):
+        raw_tape = attractor["tape"]
 
+    # Canonicalize raw trajectory with Abstract Term Rewriting System (TRS)
+    canonical_tape = list(raw_tape)
+    discrete_ops = spec_data.get("discrete_skeleton_opcodes", [1, 2, 3, 4, 5, 6])
+    irreducible_skel = [op for op in raw_tape if op in discrete_ops]
+    try:
+        from noyer.rewriter import GroupTermRewriter
+
+        rewriter = GroupTermRewriter.from_spec(spec_data)
+        canonical_tape = rewriter.propagate_gauge_and_reduce(
+            raw_tape, discrete_skeleton_opcodes=discrete_ops
+        )
+        irreducible_skel = rewriter.extract_irreducible_skeleton(
+            canonical_tape, discrete_skeleton_opcodes=discrete_ops
+        )
+    except Exception:
+        pass
+
+    winning_tape = canonical_tape
+
+    # Replay verification in double precision (np.float64)
     report = verify_certificate(spec_data, winning_tape)
-    cnot_skeleton = [op for op in winning_tape if 1 <= op <= 6]
-    if cnot_skeleton:
-        report["extracted_cnot_skeleton"] = cnot_skeleton
+    if irreducible_skel:
+        report["extracted_cnot_skeleton"] = irreducible_skel
 
     # Continuous Variety Polishing (if configured and discrete search was unresolved)
     cont_config = spec_data.get("continuous_polishing", {})
     if not report.get("solved") and not refuted and cont_config.get("enabled", False):
-        skeleton = cont_config.get("extracted_cnot_skeleton")
+        skeleton = cont_config.get("extracted_cnot_skeleton") or irreducible_skel
         if skeleton:
             from noyer.continuous import optimize_skeleton_variety
 
@@ -716,7 +744,13 @@ def solve_instance(
             max_iter = int(cont_config.get("max_iterations", 500))
 
             cont_res = optimize_skeleton_variety(
-                target_mat, gens_dict, skeleton, num_starts=num_starts, max_iter=max_iter
+                target_mat,
+                gens_dict,
+                skeleton=skeleton,
+                tape=winning_tape,
+                spec_data=spec_data,
+                num_starts=num_starts,
+                max_iter=max_iter,
             )
             report["continuous_variety"] = cont_res
             if cont_res.get("exact_synthesis"):

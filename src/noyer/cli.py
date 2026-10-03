@@ -145,6 +145,8 @@ def solve_single_problem(
             geo_weight=getattr(args, "geo_weight", 0.05),
             enable_compile=getattr(args, "compile", True),
             enable_amp=getattr(args, "amp", True),
+            max_skeleton_bridges=getattr(args, "max_skeleton_bridges", None),
+            bridge_penalty=getattr(args, "bridge_penalty", 0.0),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -466,6 +468,18 @@ def main():
     solve_parser.add_argument(
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
     )
+    solve_parser.add_argument(
+        "--max-skeleton-bridges",
+        type=int,
+        default=None,
+        help="Hard cap on discrete skeleton bridge operations per episode (e.g. 6 CNOTs)",
+    )
+    solve_parser.add_argument(
+        "--bridge-penalty",
+        type=float,
+        default=0.0,
+        help="Step penalty applied strictly when taking discrete bridge actions",
+    )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
     solve_parser.add_argument(
         "--backend",
@@ -583,12 +597,61 @@ def main():
         "--threads", type=int, default=16, help="OpenMP threads (default: 16)"
     )
 
+    # quotient subcommand
+    quotient_parser = subparsers.add_parser(
+        "quotient", help="Certify topological quotient variety bounds and analytical refutations"
+    )
+    quotient_parser.add_argument(
+        "problem",
+        type=str,
+        help="Path to problem JSON specification",
+    )
+    quotient_parser.add_argument(
+        "--budget",
+        "-k",
+        type=int,
+        default=6,
+        help="Discrete bridge budget k (default: 6)",
+    )
+    quotient_parser.add_argument(
+        "--starts",
+        type=int,
+        default=2,
+        help="Multi-start initializations per skeleton (default: 2)",
+    )
+    quotient_parser.add_argument(
+        "--max-iter",
+        type=int,
+        default=40,
+        help="L-BFGS iterations per start (default: 40)",
+    )
+    quotient_parser.add_argument(
+        "--workers",
+        "-w",
+        type=int,
+        default=None,
+        help="Number of parallel CPU worker processes (default: cpu_count)",
+    )
+    quotient_parser.add_argument(
+        "--irreducible-only",
+        action="store_true",
+        help="Only evaluate irreducible classes (prune classes that collapse to <= k-2 bridges)",
+    )
+    quotient_parser.add_argument(
+        "--out",
+        "-o",
+        type=str,
+        default=None,
+        help="Output certificate JSON file path",
+    )
+
     # Support shorthand: noyer <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in [
         "solve",
         "compile",
         "constellation",
         "bench",
+        "quotient",
         "-h",
         "--help",
     ]:
@@ -608,6 +671,10 @@ def main():
             launch_constellation_viewer()
     elif args.command == "bench":
         bench_command(args)
+    elif args.command == "quotient":
+        from noyer.quotient import main as quotient_main
+
+        quotient_main(args)
     else:
         parser.print_help()
 

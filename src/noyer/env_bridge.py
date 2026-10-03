@@ -274,6 +274,16 @@ class NoyerVecEnv:
         tape = self.np_win_tapes[idx, :length].tolist()
         return [int(a) for a in tape]
 
+    def get_best_archive_tape(self) -> list[int]:
+        """Returns the action tape of the best archive cell or winning environment."""
+        attractor = self.check_local_attractor()
+        if attractor and attractor.get("tape"):
+            return attractor["tape"]
+        win = self.get_first_winning_tape()
+        if win:
+            return win
+        return []
+
     def check_local_attractor(self) -> dict[str, Any] | None:
         """
         Sweeps 1-hop (15) and 2-hop (225) discrete neighbors around the best Go-Explore milestone

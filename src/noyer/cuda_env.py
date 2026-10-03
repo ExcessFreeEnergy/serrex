@@ -54,6 +54,8 @@ class NoyerCudaVecEnv:
         enable_lookahead: bool = True,
         geo_weight: float = 0.05,
         compact_obs: bool | None = None,
+        max_skeleton_bridges: int | None = None,
+        bridge_penalty: float = 0.0,
     ):
         if device is None:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -76,6 +78,8 @@ class NoyerCudaVecEnv:
         self.max_dilation = float(max_dilation)
         self.enable_lookahead = bool(enable_lookahead)
         self.geo_weight = float(geo_weight)
+        self.max_skeleton_bridges = max_skeleton_bridges
+        self.bridge_penalty = float(bridge_penalty)
         self.is_scaffolding = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
 
         # Parse problem definition from spec_data, binary descriptor, or synthesize default
@@ -85,6 +89,30 @@ class NoyerCudaVecEnv:
             self._load_problem_descriptor(bin_path)
         else:
             self._init_default_problem(dim=dim, max_steps=max_steps)
+
+        # Resolve discrete skeleton bridges and bridge tracking
+        discrete_skeleton_opcodes = None
+        if spec_data is not None:
+            discrete_skeleton_opcodes = spec_data.get("discrete_skeleton_opcodes", None)
+            if discrete_skeleton_opcodes is None and "continuous_polishing" in spec_data:
+                discrete_skeleton_opcodes = spec_data["continuous_polishing"].get(
+                    "discrete_skeleton_opcodes", None
+                )
+            if self.max_skeleton_bridges is None:
+                if "max_skeleton_bridges" in spec_data:
+                    self.max_skeleton_bridges = int(spec_data["max_skeleton_bridges"])
+                elif "cnot_budget" in spec_data.get("continuous_polishing", {}):
+                    self.max_skeleton_bridges = int(spec_data["continuous_polishing"]["cnot_budget"])
+            if self.bridge_penalty == 0.0 and "bridge_penalty" in spec_data:
+                self.bridge_penalty = float(spec_data["bridge_penalty"])
+
+        self.is_discrete_bridge = torch.zeros(self.num_opcodes, device=self.device, dtype=torch.bool)
+        if discrete_skeleton_opcodes:
+            for op in discrete_skeleton_opcodes:
+                if 0 <= op < self.num_opcodes:
+                    self.is_discrete_bridge[op] = True
+
+        self.bridge_counts = torch.zeros((self.num_envs,), device=self.device, dtype=torch.int32)
 
         self.block_size = self.dim * self.dim
         self.compact_obs = compact_obs if compact_obs is not None else (self.dim >= 32)
@@ -132,6 +160,10 @@ class NoyerCudaVecEnv:
         )
         self.tape_lens = torch.zeros((self.num_envs,), device=self.device, dtype=torch.int32)
         self.winning_tape: list[int] | None = None
+        self.best_global_loss: float = float("inf")
+        self.best_global_tape: list[int] = []
+        self.best_global_mat_a: torch.Tensor | None = None
+        self.best_global_mat_b: torch.Tensor | None = None
 
         # Go-Explore Archive on GPU: 64 logarithmic defect bins
         self.num_archive_bins = 64
@@ -151,6 +183,9 @@ class NoyerCudaVecEnv:
             (self.num_archive_bins, self.max_tape_len), device=self.device, dtype=torch.uint8
         )
         self.archive_tape_lens = torch.zeros(
+            self.num_archive_bins, device=self.device, dtype=torch.int32
+        )
+        self.archive_bridge_counts = torch.zeros(
             self.num_archive_bins, device=self.device, dtype=torch.int32
         )
 
@@ -364,6 +399,7 @@ class NoyerCudaVecEnv:
         self.win_buf.zero_()
         self.action_tapes.zero_()
         self.tape_lens.zero_()
+        self.bridge_counts.zero_()
         self.winning_tape = None
         self.is_scaffolding.zero_()
         self.telem_buf.zero_()
@@ -586,6 +622,8 @@ class NoyerCudaVecEnv:
 
         actions = actions.long()
         self.ticks += 1
+        is_bridge_act = self.is_discrete_bridge[actions]
+        self.bridge_counts += is_bridge_act.int()
 
         # Gather generators for selected actions
         g = self.generators[actions]
@@ -610,8 +648,19 @@ class NoyerCudaVecEnv:
         ref_norm = self.base_norm if self.base_norm > 1e-6 else float(self.dim)
         board_jam = (~diverged) & (f_norm > (self.max_dilation**2 * ref_norm))
 
-        solved = (~diverged) & (~board_jam) & (defect_loss < self.solve_threshold)
-        truncated = (~diverged) & (~board_jam) & (~solved) & (self.ticks >= self.max_steps)
+        bridge_exhausted = (
+            (self.bridge_counts > self.max_skeleton_bridges)
+            if self.max_skeleton_bridges is not None
+            else torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        )
+
+        solved = (~diverged) & (~board_jam) & (~bridge_exhausted) & (defect_loss < self.solve_threshold)
+        truncated = (
+            (~diverged)
+            & (~board_jam)
+            & (~solved)
+            & ((self.ticks >= self.max_steps) | bridge_exhausted)
+        )
         terminated = diverged | board_jam | solved | truncated
 
         # Scale-invariant log-ratio candidate lookahead
@@ -644,6 +693,8 @@ class NoyerCudaVecEnv:
         eps = 1e-12
         loss_ratio = (self.prev_loss + eps) / (current_loss + eps)
         step_rew = torch.log(loss_ratio) - self.step_penalty
+        if self.bridge_penalty > 0.0:
+            step_rew = torch.where(is_bridge_act, step_rew - self.bridge_penalty, step_rew)
 
         step_rew = torch.where(diverged, torch.full_like(step_rew, -10.0), step_rew)
         step_rew = torch.where(board_jam, torch.full_like(step_rew, -1.0), step_rew)
@@ -698,8 +749,8 @@ class NoyerCudaVecEnv:
                 length = int(self.tape_lens[first_idx].item())
                 self.winning_tape = self.action_tapes[first_idx, :length].tolist()
 
-        # Optimistic Go-Explore archive insertion (non-scaffolding legitimate runs only)
-        if self.enable_archive and getattr(self, "is_instance", 0) == 1:
+        # Optimistic Go-Explore archive insertion & best global trajectory tracking (non-scaffolding legitimate runs only)
+        if getattr(self, "is_instance", 0) == 1:
             valid = (
                 (~diverged)
                 & (~board_jam)
@@ -707,36 +758,52 @@ class NoyerCudaVecEnv:
                 & (defect_loss > 0.0)
                 & (defect_loss < 100.0)
             )
+            if self.max_skeleton_bridges is not None:
+                valid = valid & (self.bridge_counts <= self.max_skeleton_bridges)
+
             if valid.any():
                 valid_losses = defect_loss[valid]
-                log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
-                bins = torch.clamp(
-                    ((log_l + 4.0) / 5.0 * (self.num_archive_bins - 1)).long(),
-                    0,
-                    self.num_archive_bins - 1,
-                )
-                candidate_losses = torch.full(
-                    (self.num_archive_bins,), float("inf"), device=self.device, dtype=torch.float32
-                )
-                candidate_losses.scatter_reduce_(
-                    0, bins, valid_losses, reduce="amin", include_self=False
-                )
-                better_mask = candidate_losses < self.archive_losses
-                if better_mask.any():
+                min_step_loss = valid_losses.min()
+                if min_step_loss.item() < self.best_global_loss:
                     valid_indices = torch.where(valid)[0]
-                    better_bins = torch.where(better_mask)[0]
-                    for b in better_bins:
-                        match = (bins == b) & (valid_losses == candidate_losses[b])
-                        best_env = valid_indices[match][0]
-                        self.archive_losses[b] = candidate_losses[b]
-                        self.archive_occupied[b] = True
-                        self.archive_mat_a[b].copy_(self.mat_a[best_env])
-                        self.archive_mat_b[b].copy_(self.mat_b[best_env])
-                        t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
-                        self.archive_tape_lens[b] = t_len
-                        self.archive_tapes[b].copy_(self.action_tapes[best_env])
-                        if candidate_losses[b] < self.solve_threshold and self.winning_tape is None:
-                            self.winning_tape = self.action_tapes[best_env, :t_len].tolist()
+                    match = valid_losses == min_step_loss
+                    best_env = valid_indices[match][0]
+                    t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
+                    self.best_global_loss = float(min_step_loss.item())
+                    self.best_global_tape = self.action_tapes[best_env, :t_len].tolist()
+                    self.best_global_mat_a = self.mat_a[best_env].detach().clone()
+                    self.best_global_mat_b = self.mat_b[best_env].detach().clone()
+
+                if self.enable_archive:
+                    log_l = torch.log10(torch.clamp(valid_losses, min=1e-4, max=10.0))
+                    bins = torch.clamp(
+                        ((log_l + 4.0) / 5.0 * (self.num_archive_bins - 1)).long(),
+                        0,
+                        self.num_archive_bins - 1,
+                    )
+                    candidate_losses = torch.full(
+                        (self.num_archive_bins,), float("inf"), device=self.device, dtype=torch.float32
+                    )
+                    candidate_losses.scatter_reduce_(
+                        0, bins, valid_losses, reduce="amin", include_self=False
+                    )
+                    better_mask = candidate_losses < self.archive_losses
+                    if better_mask.any():
+                        valid_indices = torch.where(valid)[0]
+                        better_bins = torch.where(better_mask)[0]
+                        for b in better_bins:
+                            match = (bins == b) & (valid_losses == candidate_losses[b])
+                            best_env = valid_indices[match][0]
+                            self.archive_losses[b] = candidate_losses[b]
+                            self.archive_occupied[b] = True
+                            self.archive_mat_a[b].copy_(self.mat_a[best_env])
+                            self.archive_mat_b[b].copy_(self.mat_b[best_env])
+                            t_len = self.tape_lens[best_env].clamp(max=self.max_tape_len)
+                            self.archive_tape_lens[b] = t_len
+                            self.archive_bridge_counts[b] = self.bridge_counts[best_env]
+                            self.archive_tapes[b].copy_(self.action_tapes[best_env])
+                            if candidate_losses[b] < self.solve_threshold and self.winning_tape is None:
+                                self.winning_tape = self.action_tapes[best_env, :t_len].tolist()
 
         # Auto-reset terminated environments directly in GPU tensors
         if terminated.any():
@@ -751,6 +818,7 @@ class NoyerCudaVecEnv:
                 (num_term, self.max_tape_len), device=self.device, dtype=torch.uint8
             )
             new_lens = torch.zeros(num_term, device=self.device, dtype=torch.int32)
+            new_bridge_counts = torch.zeros(num_term, device=self.device, dtype=torch.int32)
 
             # Scaffolding reset for instance solving (The g2048.h Pattern)
             if self.scaffolding_ratio > 0.0 and getattr(self, "is_instance", 0) == 1:
@@ -821,11 +889,13 @@ class NoyerCudaVecEnv:
                     new_b[use_stone] = self.archive_mat_b[stone_picks]
                     new_tapes[use_stone] = self.archive_tapes[stone_picks]
                     new_lens[use_stone] = self.archive_tape_lens[stone_picks]
+                    new_bridge_counts[use_stone] = self.archive_bridge_counts[stone_picks]
 
             self.mat_a[term_indices] = new_a
             self.mat_b[term_indices] = new_b
             self.action_tapes[term_indices] = new_tapes
             self.tape_lens[term_indices] = new_lens
+            self.bridge_counts[term_indices] = new_bridge_counts
             self.ticks[term_indices] = 0
             current_loss[term_indices] = self._compute_losses(new_a, new_b)
 
@@ -864,12 +934,30 @@ class NoyerCudaVecEnv:
     def get_first_winning_tape(self) -> list[int] | None:
         return self.winning_tape
 
+    def get_best_archive_tape(self) -> list[int]:
+        """
+        Returns the action tape that reached the historical minimum loss across the swarm.
+        """
+        if self.best_global_tape:
+            return list(self.best_global_tape)
+        if self.archive_occupied.any():
+            occ_indices = torch.where(self.archive_occupied)[0]
+            best_idx = occ_indices[torch.argmin(self.archive_losses[occ_indices])].item()
+            tape_len = int(self.archive_tape_lens[best_idx].item())
+            return self.archive_tapes[best_idx, :tape_len].tolist() if tape_len > 0 else []
+        return []
+
     def check_local_attractor(self) -> dict[str, Any] | None:
         """
         Returns the best state discovered in the Go-Explore archive or current population
         for analytical verification of continuous invariant obstructions.
         """
-        if self.archive_occupied.any():
+        if self.best_global_tape and self.best_global_mat_a is not None and self.best_global_mat_b is not None:
+            best_loss = self.best_global_loss
+            mat_a = self.best_global_mat_a.detach().cpu().numpy()
+            mat_b = self.best_global_mat_b.detach().cpu().numpy()
+            tape = list(self.best_global_tape)
+        elif self.archive_occupied.any():
             occ_indices = torch.where(self.archive_occupied)[0]
             best_idx = occ_indices[torch.argmin(self.archive_losses[occ_indices])].item()
             best_loss = float(self.archive_losses[best_idx].item())
