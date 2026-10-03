@@ -32,9 +32,7 @@ def simplify_word(
             spec = load_json_spec(spec_data)
             rewriter = GroupTermRewriter.from_spec(spec)
             discrete_ops = spec.get("discrete_skeleton_opcodes")
-            return rewriter.propagate_gauge_and_reduce(
-                tape, discrete_skeleton_opcodes=discrete_ops
-            )
+            return rewriter.propagate_gauge_and_reduce(tape, discrete_skeleton_opcodes=discrete_ops)
         except Exception:
             pass
 

@@ -102,11 +102,15 @@ class NoyerCudaVecEnv:
                 if "max_skeleton_bridges" in spec_data:
                     self.max_skeleton_bridges = int(spec_data["max_skeleton_bridges"])
                 elif "cnot_budget" in spec_data.get("continuous_polishing", {}):
-                    self.max_skeleton_bridges = int(spec_data["continuous_polishing"]["cnot_budget"])
+                    self.max_skeleton_bridges = int(
+                        spec_data["continuous_polishing"]["cnot_budget"]
+                    )
             if self.bridge_penalty == 0.0 and "bridge_penalty" in spec_data:
                 self.bridge_penalty = float(spec_data["bridge_penalty"])
 
-        self.is_discrete_bridge = torch.zeros(self.num_opcodes, device=self.device, dtype=torch.bool)
+        self.is_discrete_bridge = torch.zeros(
+            self.num_opcodes, device=self.device, dtype=torch.bool
+        )
         if discrete_skeleton_opcodes:
             for op in discrete_skeleton_opcodes:
                 if 0 <= op < self.num_opcodes:
@@ -654,7 +658,9 @@ class NoyerCudaVecEnv:
             else torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
         )
 
-        solved = (~diverged) & (~board_jam) & (~bridge_exhausted) & (defect_loss < self.solve_threshold)
+        solved = (
+            (~diverged) & (~board_jam) & (~bridge_exhausted) & (defect_loss < self.solve_threshold)
+        )
         truncated = (
             (~diverged)
             & (~board_jam)
@@ -782,7 +788,10 @@ class NoyerCudaVecEnv:
                         self.num_archive_bins - 1,
                     )
                     candidate_losses = torch.full(
-                        (self.num_archive_bins,), float("inf"), device=self.device, dtype=torch.float32
+                        (self.num_archive_bins,),
+                        float("inf"),
+                        device=self.device,
+                        dtype=torch.float32,
                     )
                     candidate_losses.scatter_reduce_(
                         0, bins, valid_losses, reduce="amin", include_self=False
@@ -802,7 +811,10 @@ class NoyerCudaVecEnv:
                             self.archive_tape_lens[b] = t_len
                             self.archive_bridge_counts[b] = self.bridge_counts[best_env]
                             self.archive_tapes[b].copy_(self.action_tapes[best_env])
-                            if candidate_losses[b] < self.solve_threshold and self.winning_tape is None:
+                            if (
+                                candidate_losses[b] < self.solve_threshold
+                                and self.winning_tape is None
+                            ):
                                 self.winning_tape = self.action_tapes[best_env, :t_len].tolist()
 
         # Auto-reset terminated environments directly in GPU tensors
@@ -952,7 +964,11 @@ class NoyerCudaVecEnv:
         Returns the best state discovered in the Go-Explore archive or current population
         for analytical verification of continuous invariant obstructions.
         """
-        if self.best_global_tape and self.best_global_mat_a is not None and self.best_global_mat_b is not None:
+        if (
+            self.best_global_tape
+            and self.best_global_mat_a is not None
+            and self.best_global_mat_b is not None
+        ):
             best_loss = self.best_global_loss
             mat_a = self.best_global_mat_a.detach().cpu().numpy()
             mat_b = self.best_global_mat_b.detach().cpu().numpy()

@@ -60,12 +60,18 @@ class TestTopologicalQuotient(unittest.TestCase):
 
     def test_commutation_class_and_canonical_representative(self):
         commute_pairs = {
-            (1, 4), (4, 1),
-            (1, 5), (5, 1),
-            (2, 3), (3, 2),
-            (2, 6), (6, 2),
-            (3, 5), (5, 3),
-            (4, 6), (6, 4),
+            (1, 4),
+            (4, 1),
+            (1, 5),
+            (5, 1),
+            (2, 3),
+            (3, 2),
+            (2, 6),
+            (6, 2),
+            (3, 5),
+            (5, 3),
+            (4, 6),
+            (6, 4),
         }
         stab_map = get_target_stabilizer_map(self.fredkin_spec)
         self.assertEqual(stab_map, get_default_fredkin_stabilizer_map())
@@ -97,12 +103,18 @@ class TestTopologicalQuotient(unittest.TestCase):
 
     def test_topological_quotient_counts(self):
         commute_pairs = {
-            (1, 4), (4, 1),
-            (1, 5), (5, 1),
-            (2, 3), (3, 2),
-            (2, 6), (6, 2),
-            (3, 5), (5, 3),
-            (4, 6), (6, 4),
+            (1, 4),
+            (4, 1),
+            (1, 5),
+            (5, 1),
+            (2, 3),
+            (3, 2),
+            (2, 6),
+            (6, 2),
+            (3, 5),
+            (5, 3),
+            (4, 6),
+            (6, 4),
         }
         stab_map = get_target_stabilizer_map(self.fredkin_spec)
 

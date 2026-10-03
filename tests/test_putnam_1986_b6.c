@@ -6,10 +6,6 @@
 #include <string.h>
 
 #include "noyer.h"
-#include "opcodes.h"
-#include "invariants.h"
-#include "engine.h"
-#include "rewriter.h"
 
 #define EPS_TOL 1e-5f
 

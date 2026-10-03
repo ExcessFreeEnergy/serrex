@@ -10,7 +10,7 @@ OBJ_DIR = build/obj
 TEST_DIR = tests
 BENCH_DIR = bench
 
-OBJS = $(OBJ_DIR)/engine.o $(OBJ_DIR)/rewriter.o $(OBJ_DIR)/noyer_vec.o
+OBJS = $(OBJ_DIR)/noyer.o
 LIB_SHARED = $(LIB_DIR)/libnoyer.so
 
 TEST_BINS = $(BIN_DIR)/test_noyer_c \
@@ -21,7 +21,7 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
 BENCH_BINS = $(BIN_DIR)/bench_sps \
              $(BIN_DIR)/bench_sps_16
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS) $(BIN_DIR)/noyer_demo
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS)
 
 .PHONY: all clean test build_test_fixtures constellation lint lint-c lint-py
 
@@ -30,14 +30,8 @@ all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR):
 	mkdir -p $@
 
-$(OBJ_DIR)/engine.o: $(SRC_DIR)/engine.c $(INC_DIR)/engine.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
-	$(CC) $(CFLAGS) -c $(SRC_DIR)/engine.c -o $@
-
-$(OBJ_DIR)/rewriter.o: $(SRC_DIR)/rewriter.c $(INC_DIR)/rewriter.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
-	$(CC) $(CFLAGS) -c $(SRC_DIR)/rewriter.c -o $@
-
-$(OBJ_DIR)/noyer_vec.o: $(SRC_DIR)/noyer_vec.c $(INC_DIR)/noyer_vec.h $(INC_DIR)/noyer.h | $(OBJ_DIR)
-	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer_vec.c -o $@
+$(OBJ_DIR)/noyer.o: $(SRC_DIR)/noyer.c $(INC_DIR)/noyer.h | $(OBJ_DIR)
+	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer.c -o $@
 
 $(LIB_SHARED): $(OBJS) | $(LIB_DIR)
 	$(CC) -shared $(OBJS) $(LDFLAGS) -o $@
@@ -53,9 +47,6 @@ $(BIN_DIR)/test_symplectic_16: $(TEST_DIR)/test_symplectic_16.c $(OBJS) | $(BIN_
 
 $(BIN_DIR)/test_putnam_1986_b6: $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) $(LDFLAGS) -o $@
-
-$(BIN_DIR)/noyer_demo: $(SRC_DIR)/demo.c $(OBJS) | $(BIN_DIR)
-	$(CC) $(CFLAGS) $(SRC_DIR)/demo.c $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/bench_sps: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(BENCH_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
@@ -89,12 +80,9 @@ test: all build_test_fixtures $(TEST_BINS)
 
 lint-c:
 	@echo "Running strict C compiler check (-Werror)..."
-	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/engine.c -o /dev/null
-	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/rewriter.c -o /dev/null
-	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/noyer_vec.c -o /dev/null
-	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/demo.c -o /dev/null
+	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/noyer.c -o /dev/null
 	@echo "Running clang-tidy checks on C sources..."
-	@clang-tidy src/engine.c src/rewriter.c src/noyer_vec.c src/demo.c -- -Iinclude -fopenmp -mavx2 -mfma
+	@clang-tidy src/noyer.c -- -Iinclude -fopenmp -mavx2 -mfma
 	@echo "C linting passed cleanly!"
 
 lint-py:

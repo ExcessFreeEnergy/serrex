@@ -32,7 +32,9 @@ def test_relation_discovery():
     orders = rel["orders"]
     # All 6 CNOTs (1..6) must be involutions (order 2)
     for cnot_op in range(1, 7):
-        assert orders.get(cnot_op) == 2, f"CNOT opcode {cnot_op} should have order 2, got {orders.get(cnot_op)}"
+        assert orders.get(cnot_op) == 2, (
+            f"CNOT opcode {cnot_op} should have order 2, got {orders.get(cnot_op)}"
+        )
 
     # 2. Inverses
     inverses = rel["inverses"]
@@ -108,7 +110,9 @@ def test_numerical_cluster_collapse():
     # Place an identity-equivalent continuous cluster between identical CNOTs:
     # Word: G_1 . (T^16) . G_1
     word = [1] + [7] * 16 + [1]
-    reduced = rewriter.propagate_gauge_and_reduce(word, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6])
+    reduced = rewriter.propagate_gauge_and_reduce(
+        word, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6]
+    )
     assert reduced == [], f"Expected complete bridge annihilation, got {reduced}"
     print("  [PASSED] test_numerical_cluster_collapse")
 
@@ -124,9 +128,13 @@ def test_gauge_propagation_bridge_annihilation():
     # Check if (8, 1) or (1, 8) commute
     # In Fredkin ISA: G_1 = CNOT(0->1), G_8 = T_dagger(0).
     word = [1, 8, 1]
-    reduced = rewriter.propagate_gauge_and_reduce(word, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6])
+    reduced = rewriter.propagate_gauge_and_reduce(
+        word, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6]
+    )
     assert rewriter.verify_matrix_equivalence(word, reduced)
-    skel = rewriter.extract_irreducible_skeleton(reduced, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6])
+    skel = rewriter.extract_irreducible_skeleton(
+        reduced, discrete_skeleton_opcodes=[1, 2, 3, 4, 5, 6]
+    )
 
     gens = rewriter.gens
     if np.max(np.abs(gens[1] @ gens[8] - gens[8] @ gens[1])) < 1e-6:
@@ -157,17 +165,27 @@ def test_swarm_trajectory_pruning():
     rewriter = GroupTermRewriter.from_spec(spec)
     discrete_ops = spec.get("discrete_skeleton_opcodes", [1, 2, 3, 4, 5, 6])
 
-    canonical = rewriter.propagate_gauge_and_reduce(raw_tape, discrete_skeleton_opcodes=discrete_ops)
+    canonical = rewriter.propagate_gauge_and_reduce(
+        raw_tape, discrete_skeleton_opcodes=discrete_ops
+    )
     skel = rewriter.extract_irreducible_skeleton(canonical, discrete_skeleton_opcodes=discrete_ops)
 
     # 1. Significant proof compression
-    assert len(canonical) < len(raw_tape), f"Canonical len {len(canonical)} should be < raw len {len(raw_tape)}"
+    assert len(canonical) < len(raw_tape), (
+        f"Canonical len {len(canonical)} should be < raw len {len(raw_tape)}"
+    )
     raw_cnot = [x for x in raw_tape if x in discrete_ops]
-    assert len(skel) < len(raw_cnot), f"Reduced skeleton {len(skel)} should be < raw {len(raw_cnot)}"
+    assert len(skel) < len(raw_cnot), (
+        f"Reduced skeleton {len(skel)} should be < raw {len(raw_cnot)}"
+    )
 
     # 2. Strict double-precision matrix equivalence
-    assert rewriter.verify_matrix_equivalence(raw_tape, canonical, tol=1e-5), "Matrix equivalence violated!"
-    print(f"  [PASSED] test_swarm_trajectory_pruning (raw: {len(raw_tape)} ops, {len(raw_cnot)} CNOTs -> canonical: {len(canonical)} ops, {len(skel)} CNOTs)")
+    assert rewriter.verify_matrix_equivalence(raw_tape, canonical, tol=1e-5), (
+        "Matrix equivalence violated!"
+    )
+    print(
+        f"  [PASSED] test_swarm_trajectory_pruning (raw: {len(raw_tape)} ops, {len(raw_cnot)} CNOTs -> canonical: {len(canonical)} ops, {len(skel)} CNOTs)"
+    )
 
 
 def test_vec_get_best_archive_tape():

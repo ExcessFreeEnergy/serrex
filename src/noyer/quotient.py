@@ -124,9 +124,7 @@ def get_commutation_class(
     return visited
 
 
-def has_adjacent_annihilation(
-    seq: tuple[int, ...], commute_pairs: set[tuple[int, int]]
-) -> bool:
+def has_adjacent_annihilation(seq: tuple[int, ...], commute_pairs: set[tuple[int, int]]) -> bool:
     """
     Returns True if any word in the commutation equivalence class contains adjacent
     identical generators (w[i] == w[i+1]), which collapse via involution g^2 = I
@@ -305,9 +303,8 @@ def certify_topological_variety_bounds(
     gens = spec["generators"]
     target_mat = np.array(spec["canonical_a"], dtype=np.float64)
     dim = int(spec.get("active_dim", spec.get("dimension", target_mat.shape[0])))
-    disc_ops = (
-        spec.get("discrete_skeleton_opcodes")
-        or spec.get("continuous_polishing", {}).get("discrete_skeleton_opcodes")
+    disc_ops = spec.get("discrete_skeleton_opcodes") or spec.get("continuous_polishing", {}).get(
+        "discrete_skeleton_opcodes"
     )
     if not disc_ops:
         disc_ops = [
@@ -346,10 +343,7 @@ def certify_topological_variety_bounds(
 
     # 4. Parallel evaluation across worker pool
     t0_opt = time.time()
-    worker_args = [
-        (skel, num_starts, max_iter, False)
-        for skel in all_classes
-    ]
+    worker_args = [(skel, num_starts, max_iter, False) for skel in all_classes]
 
     results: list[dict[str, Any]] = []
     chunksize = max(1, total_classes // (num_workers * 4))
@@ -396,14 +390,16 @@ def certify_topological_variety_bounds(
                 device="cpu",
                 compute_hessian=True,
             )
-            certified_minima.append({
-                "skeleton": r["skeleton"],
-                "best_loss": float(detailed["best_loss"]),
-                "stationary_point": bool(detailed["stationary_point"]),
-                "grad_norm": float(detailed["grad_norm"]),
-                "hessian_min_eigenvalue": float(detailed.get("hessian_min_eigenvalue", 0.0)),
-                "is_local_minimum": bool(detailed.get("is_local_minimum", False)),
-            })
+            certified_minima.append(
+                {
+                    "skeleton": r["skeleton"],
+                    "best_loss": float(detailed["best_loss"]),
+                    "stationary_point": bool(detailed["stationary_point"]),
+                    "grad_norm": float(detailed["grad_norm"]),
+                    "hessian_min_eigenvalue": float(detailed.get("hessian_min_eigenvalue", 0.0)),
+                    "is_local_minimum": bool(detailed.get("is_local_minimum", False)),
+                }
+            )
 
     report = {
         "problem_name": spec.get("name", "unknown"),
@@ -443,9 +439,7 @@ def certify_topological_variety_bounds(
     return report
 
 
-def export_analytical_refutation_certificate(
-    report: dict[str, Any], out_path: str | Path
-) -> Path:
+def export_analytical_refutation_certificate(report: dict[str, Any], out_path: str | Path) -> Path:
     """
     Exports formal mathematical refutation certificate JSON.
     """
@@ -460,8 +454,7 @@ def export_analytical_refutation_certificate(
             f"{budget_val} discrete bridge operations without ancillae"
         ),
         "mathematical_claim": (
-            f"min_{{S in Q_{budget_val}}} delta^*(S) >= "
-            f"{report['defect_lower_bound']:.8f} > 0"
+            f"min_{{S in Q_{budget_val}}} delta^*(S) >= {report['defect_lower_bound']:.8f} > 0"
         ),
         "parameter_manifold": report.get("parameter_manifold", f"(H)^{budget_val + 1}"),
         "bridge_budget": budget_val,
@@ -613,14 +606,21 @@ def main(args: argparse.Namespace | None = None) -> int:
 
     table.add_row("Total Topological Classes Evaluated", str(report["total_topological_classes"]))
     table.add_row("Optimization Duration", f"{report['optimization_duration_seconds']:.2f} s")
-    table.add_row("Evaluation Throughput", f"{report['total_topological_classes'] / max(0.1, report['optimization_duration_seconds']):.1f} classes/s")
-    table.add_row("Global Minimum Variety Defect", f"[bold green]{report['global_min_loss']:.8f}[/bold green]")
+    table.add_row(
+        "Evaluation Throughput",
+        f"{report['total_topological_classes'] / max(0.1, report['optimization_duration_seconds']):.1f} classes/s",
+    )
+    table.add_row(
+        "Global Minimum Variety Defect", f"[bold green]{report['global_min_loss']:.8f}[/bold green]"
+    )
     table.add_row("Global Maximum Variety Defect", f"{report['global_max_loss']:.8f}")
     table.add_row("Average Variety Defect", f"{report['average_loss']:.8f}")
     table.add_row("Best Skeleton", str(report["best_skeleton"]))
     table.add_row(
         "Refutation Certified (delta_min* > 0)",
-        "[bold green]YES (PROVEN IMPOSSIBLE)[/bold green]" if report["refutation_certified"] else "[bold red]NO[/bold red]",
+        "[bold green]YES (PROVEN IMPOSSIBLE)[/bold green]"
+        if report["refutation_certified"]
+        else "[bold red]NO[/bold red]",
     )
     console.print(table)
 
@@ -638,7 +638,9 @@ def main(args: argparse.Namespace | None = None) -> int:
     default_out = Path("build") / "certs" / f"{name}_refutation_certificate.json"
     out_file = args.out if args.out else default_out
     cert_path = export_analytical_refutation_certificate(report, out_file)
-    console.print(f"\n[bold green]Formal Mathematical Certificate Exported:[/bold green] [underline]{cert_path}[/underline]\n")
+    console.print(
+        f"\n[bold green]Formal Mathematical Certificate Exported:[/bold green] [underline]{cert_path}[/underline]\n"
+    )
 
     return 0
 

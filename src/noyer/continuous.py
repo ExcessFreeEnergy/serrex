@@ -84,7 +84,9 @@ def extract_subalgebra_basis(
             cont_conf = spec_data.get("continuous_polishing", {})
             disc_ops = set(cont_conf.get("discrete_skeleton_opcodes", []))
         if not disc_ops:
-            extracted_s = spec_data.get("extracted_skeleton") or spec_data.get("extracted_cnot_skeleton")
+            extracted_s = spec_data.get("extracted_skeleton") or spec_data.get(
+                "extracted_cnot_skeleton"
+            )
             if extracted_s:
                 disc_ops = set(extracted_s)
 
@@ -599,7 +601,9 @@ def main():
     elif args.skeleton:
         skeleton = [int(x.strip()) for x in args.skeleton.split(",")]
     else:
-        skeleton = cont_config.get("extracted_skeleton") or cont_config.get("extracted_cnot_skeleton")
+        skeleton = cont_config.get("extracted_skeleton") or cont_config.get(
+            "extracted_cnot_skeleton"
+        )
         if not skeleton:
             console.print(
                 "[bold red]Error:[/bold red] No skeleton provided (--skeleton) or found in problem configuration."

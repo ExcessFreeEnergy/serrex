@@ -193,9 +193,7 @@ class GroupTermRewriter:
 
         self.orders: dict[int, int] = self.relations.get("orders", {})
         self.inverses: dict[int, int] = self.relations.get("inverses", {})
-        self.pair_reductions: dict[tuple[int, int], int] = self.relations.get(
-            "pair_reductions", {}
-        )
+        self.pair_reductions: dict[tuple[int, int], int] = self.relations.get("pair_reductions", {})
         comm_pairs = self.relations.get("commutators", [])
         self.commutators: set[tuple[int, int]] = set(tuple(p) for p in comm_pairs)
         self.braids: set[tuple[int, int]] = set(tuple(b) for b in self.relations.get("braids", []))
@@ -384,7 +382,9 @@ class GroupTermRewriter:
         """
         if discrete_skeleton_opcodes is None:
             # Default to all order-2 involutions (discrete bridges / CNOTs)
-            discrete_set = {op for op, p in self.orders.items() if p == 2 and op != self.identity_op}
+            discrete_set = {
+                op for op, p in self.orders.items() if p == 2 and op != self.identity_op
+            }
         else:
             discrete_set = set(discrete_skeleton_opcodes)
 
@@ -462,7 +462,9 @@ class GroupTermRewriter:
         Extracts the sequence of discrete skeleton bridge opcodes from a word.
         """
         if discrete_skeleton_opcodes is None:
-            discrete_set = {op for op, p in self.orders.items() if p == 2 and op != self.identity_op}
+            discrete_set = {
+                op for op, p in self.orders.items() if p == 2 and op != self.identity_op
+            }
         else:
             discrete_set = set(discrete_skeleton_opcodes)
         return [op for op in word if op in discrete_set]

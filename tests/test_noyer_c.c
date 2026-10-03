@@ -5,11 +5,6 @@
 #include <math.h>
 
 #include "noyer.h"
-#include "opcodes.h"
-#include "invariants.h"
-#include "homotopy.h"
-#include "engine.h"
-#include "rewriter.h"
 
 #define EPS_TOL 1e-4f
 
