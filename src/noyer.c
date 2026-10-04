@@ -56,17 +56,6 @@ void dict_set(Dict* dict, const char* key, double value) {
     dict->size++;
 }
 
-void dict_set_str(Dict* dict, const char* key, const char* str_val) {
-    if (!dict) return;
-    DictItem* item = dict_get_unsafe(dict, key);
-    if (item) { item->ptr = (void*)str_val; return; }
-    if (dict->size >= dict->capacity) return;
-    dict->items[dict->size].key = key;
-    dict->items[dict->size].value = 0.0;
-    dict->items[dict->size].ptr = (void*)str_val;
-    dict->size++;
-}
-
 // ---------------------------------------------------------------------------
 // High-Throughput Matrix Engine (AVX2 + Generic)
 // ---------------------------------------------------------------------------
@@ -302,18 +291,6 @@ int peephole_push(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const u
         return 1;
     }
     return 0;
-}
-
-int rewrite_tape(uint8_t* tape, int len, const uint8_t* inv_table) {
-    if (len <= 0) return 0;
-    int top = 0;
-    for (int i = 0; i < len; i++) {
-        uint8_t op = tape[i];
-        if (op == OP_NOOP) continue;
-        if (top > 0 && op == inv_table[tape[top - 1]]) top--;
-        else tape[top++] = op;
-    }
-    return top;
 }
 
 // ---------------------------------------------------------------------------

@@ -398,47 +398,6 @@ def export_to_c(
     return "\n".join(lines)
 
 
-def export_to_json(
-    problem_id: int,
-    dim: int,
-    transform_type: int,
-    loss_mode: int,
-    max_steps: int,
-    benchmark_id: int,
-    inv_table: list,
-    state_a: np.ndarray,
-    state_b: np.ndarray,
-    target_mask: np.ndarray,
-    gens: list,
-    is_instance: int = 1,
-    name: str = "custom_problem",
-) -> str:
-    """Exports specification dictionary to formatted JSON."""
-    data = {
-        "problem_id": problem_id,
-        "name": name,
-        "active_dim": dim,
-        "transform_type": "TRANSFORM_CONJUGACY_PAIR"
-        if transform_type == 0
-        else "TRANSFORM_LEFT_MULT",
-        "loss_mode": [
-            "LOSS_LIE_SOLVABILITY",
-            "LOSS_SYMPLECTIC_IDENTITY",
-            "LOSS_INVARIANT_SUBSPACE",
-            "LOSS_SPECTRAL_DIAGONAL",
-        ][loss_mode],
-        "max_steps": max_steps,
-        "benchmark_id": benchmark_id,
-        "is_instance": is_instance,
-        "inverse_table": inv_table,
-        "canonical_a": state_a.tolist(),
-        "canonical_b": state_b.tolist(),
-        "target_mask": target_mask.tolist(),
-        "generators": [g.tolist() for g in gens],
-    }
-    return json.dumps(data, indent=2)
-
-
 def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int = 64):
     """Parses JSON specification into validated problem matrices."""
     raw_dim = int(spec_data.get("active_dim", default_dim))

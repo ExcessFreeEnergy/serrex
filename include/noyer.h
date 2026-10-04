@@ -21,7 +21,7 @@ extern "C" {
 // Core Constants & Macros
 // ---------------------------------------------------------------------------
 #ifndef NOYER_DIM
-#define NOYER_DIM 8
+#define NOYER_DIM 16
 #endif
 
 #define MAX_DIM 16
@@ -294,7 +294,6 @@ DictItem* dict_get_unsafe(Dict* dict, const char* key);
 DictItem* dict_get(Dict* dict, const char* key);
 double dict_get_default(Dict* dict, const char* key, double default_val);
 void dict_set(Dict* dict, const char* key, double value);
-void dict_set_str(Dict* dict, const char* key, const char* str_val);
 
 // Matrix operations
 void matmul8x8_avx2(float* restrict out, const float* restrict a, const float* restrict b);
@@ -329,7 +328,6 @@ float compute_log_candidate_delta(float current_loss, float cand_loss);
 
 // Peephole Rewriter
 int peephole_push(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table);
-int rewrite_tape(uint8_t* tape, int len, const uint8_t* inv_table);
 
 // Problem Loading & Synthetic Generators
 bool load_problem_descriptor(const char* filename);
