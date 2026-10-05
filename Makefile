@@ -1,14 +1,13 @@
 CC ?= clang
-CFLAGS ?= -O3 -Wall -Wextra -Iinclude -mavx2 -mfma -fopenmp -fPIC
+CFLAGS ?= -O3 -Wall -Wextra -Isrc -mavx2 -mfma -fopenmp -fPIC
 LDFLAGS ?= -lm -fopenmp
 
 SRC_DIR = src
-INC_DIR = include
-BIN_DIR = bin
-LIB_DIR = lib
+BIN_DIR = build/bin
+LIB_DIR = build/lib
 OBJ_DIR = build/obj
 TEST_DIR = tests
-BENCH_DIR = bench
+BENCH_DIR = tests/bench
 
 OBJS = $(OBJ_DIR)/noyer.o
 LIB_SHARED = $(LIB_DIR)/libnoyer.so
@@ -23,14 +22,14 @@ BENCH_BINS = $(BIN_DIR)/bench_sps \
 
 ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS)
 
-.PHONY: all clean test build_test_fixtures constellation lint lint-c lint-py
+.PHONY: all clean test build_test_fixtures constellation bench_sps bench_sps_16 lint lint-c lint-py
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
 $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR):
 	mkdir -p $@
 
-$(OBJ_DIR)/noyer.o: $(SRC_DIR)/noyer.c $(INC_DIR)/noyer.h | $(OBJ_DIR)
+$(OBJ_DIR)/noyer.o: $(SRC_DIR)/noyer.c $(SRC_DIR)/noyer.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $(SRC_DIR)/noyer.c -o $@
 
 $(LIB_SHARED): $(OBJS) | $(LIB_DIR)
@@ -53,6 +52,9 @@ $(BIN_DIR)/bench_sps: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 
 $(BIN_DIR)/bench_sps_16: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=16 $(BENCH_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
+
+bench_sps: $(BIN_DIR)/bench_sps
+bench_sps_16: $(BIN_DIR)/bench_sps_16
 
 constellation: $(BIN_DIR)/seethestars
 
@@ -82,7 +84,7 @@ lint-c:
 	@echo "Running strict C compiler check (-Werror)..."
 	$(CC) $(CFLAGS) -Werror -c $(SRC_DIR)/noyer.c -o /dev/null
 	@echo "Running clang-tidy checks on C sources..."
-	@clang-tidy src/noyer.c -- -Iinclude -fopenmp -mavx2 -mfma
+	@clang-tidy src/noyer.c -- -Isrc -fopenmp -mavx2 -mfma
 	@echo "C linting passed cleanly!"
 
 lint-py:
@@ -95,4 +97,4 @@ lint: lint-c lint-py
 	@echo "All lint checks passed successfully!"
 
 clean:
-	rm -rf $(BIN_DIR) $(LIB_DIR) build/
+	rm -rf build/

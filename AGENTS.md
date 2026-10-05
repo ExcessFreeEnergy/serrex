@@ -31,9 +31,9 @@ This document defines core operational constraints and rules that all AI coding 
 
 - **Source Code vs. Generated Artifacts**:
   - The repository source tree contains **only framework files** and **canonical mathematical problem definitions in JSON** (`problems/*.json`).
-  - All generated artifacts—including intermediate C files (`*.c`), binary problem descriptors (`*.bin`), neural network checkpoints/models (`*.pt`, `*.pth`, `*.onnx`), and proof certificate reports (`*_certificate.json`)—belong strictly in the `build/` directory (e.g., `build/problems/`).
+  - All generated artifacts—including compiled binaries (`build/bin/`), shared libraries (`build/lib/`), intermediate C files (`*.c`), binary problem descriptors (`*.bin`), neural network checkpoints/models (`*.pt`, `*.pth`, `*.onnx`), and proof certificate reports (`*_certificate.json`)—belong strictly in the `build/` directory (e.g., `build/problems/`).
 - **Never Commit Generated Artifacts**:
-  - Binary descriptors (`.bin`), generated problem C structs (`.c` in `problems/`), and model weights must **NEVER** be committed or added to git source control.
+  - Binary descriptors (`.bin`), compiled executables, generated problem C structs (`.c` in `problems/`), and model weights must **NEVER** be committed or added to git source control.
   - Verify `git status` before committing to ensure no compiled binaries or generated problem code are staged.
 
 ---

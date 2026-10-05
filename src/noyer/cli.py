@@ -318,13 +318,13 @@ def bench_command(args):
 
     bin_name = "bench_sps_16" if dim > 8 else "bench_sps"
     candidates = [
-        Path("bin") / bin_name,
         Path("build") / "bin" / bin_name,
+        Path("bin") / bin_name,
     ]
     bin_path = next((c for c in candidates if c.exists()), candidates[0])
     if not bin_path.exists():
         console.print(f"[yellow]Building {bin_name} binary...[/yellow]")
-        subprocess.run(["make", f"bin/{bin_name}"], check=True)
+        subprocess.run(["make", bin_name], check=True)
 
     if benchmark_id == 0:
         bench_name = f"Lie Solvability SL({dim}, R)"

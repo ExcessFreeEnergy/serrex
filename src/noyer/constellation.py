@@ -212,13 +212,17 @@ def compile_constellation_cache(
 
 
 def launch_constellation_viewer(root_dir: Path | str = ".") -> int:
-    """Builds and launches the native Raylib 3D visualizer (bin/seethestars)."""
+    """Builds and launches the native Raylib 3D visualizer (build/bin/seethestars)."""
     root = Path(root_dir).resolve()
-    bin_path = root / "bin" / "seethestars"
+    candidates = [
+        root / "build" / "bin" / "seethestars",
+        root / "bin" / "seethestars",
+    ]
+    bin_path = next((c for c in candidates if c.exists()), candidates[0])
 
     if not bin_path.exists():
         console.print(
-            "[bold yellow]Building Constellation visualizer (bin/seethestars)...[/bold yellow]"
+            "[bold yellow]Building Constellation visualizer (build/bin/seethestars)...[/bold yellow]"
         )
         res = subprocess.run(["make", "constellation"], cwd=str(root))
         if res.returncode != 0:
@@ -226,6 +230,7 @@ def launch_constellation_viewer(root_dir: Path | str = ".") -> int:
                 "[bold red]Failed to build Constellation visualizer with make constellation[/bold red]"
             )
             return res.returncode
+        bin_path = next((c for c in candidates if c.exists()), candidates[0])
 
     if "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ:
         console.print(

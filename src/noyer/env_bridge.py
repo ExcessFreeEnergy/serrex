@@ -39,8 +39,8 @@ class NoyerVecEnv:
         if so_path is None:
             pkg_root = Path(__file__).resolve().parent.parent.parent
             candidates = [
-                pkg_root / "lib" / "libnoyer.so",
                 pkg_root / "build" / "lib" / "libnoyer.so",
+                pkg_root / "lib" / "libnoyer.so",
                 pkg_root / "bin" / "libnoyer.so",
             ]
             so_candidate = next((c for c in candidates if c.exists()), None)

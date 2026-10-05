@@ -36,44 +36,45 @@ Noyer bridges the sparse reward problem in chaotic algebraic spaces without viol
 
 ```
 noyer/
-├── include/                 # Core modular C headers
-│   ├── noyer_core.h        # 64-byte aligned ABI and problem descriptor
-│   ├── noyer.h             # PufferLib C environment engine (c_*, puf_*)
-│   ├── noyer_archive.h     # Go-Explore stepping-stone archive & attractor sweep
-│   ├── noyer_vec.h         # OpenMP vectorized C simulation interface
-│   ├── opcodes.h           # Certified 15-action ISAs and inverse tables
-│   ├── invariants.h        # Lie defect, Frobenius, and invariant metrics
-│   ├── homotopy.h          # Double-precision scramble accumulation and ADR
-│   ├── engine.h            # AVX2 matmul and group action dispatch
-│   ├── rewriter.h          # Online peephole rewrite tape manager
-│   └── pufferenv.h         # Zero-dependency PufferLib 5.0 ABI contract
-├── bin/                    # Standalone executables only (noyer_demo, bench_sps, test_*)
-├── lib/                    # Shared libraries (libnoyer.so)
-├── build/                  # Disposable compiler/pipeline workspace (.gitignore)
-│   ├── obj/                # Intermediate compilation units (engine.o, rewriter.o, noyer_vec.o)
+├── build/                  # Disposable build artifacts (.gitignore)
+│   ├── bin/                # Test and benchmark executables (test_*, bench_*)
+│   ├── lib/                # Shared libraries (libnoyer.so)
+│   ├── obj/                # Intermediate compilation units (noyer.o)
 │   ├── gen/                # Generated C problem structs (*.c)
 │   ├── certs/              # Mathematical proof certificates (*_certificate.json)
 │   └── problems/           # Binary problem descriptors (*.bin)
-├── bench/                  # Vector throughput benchmarks (bench_sps.c)
-├── tests/                  # Functional unit and integration tests
-├── include/                # Public C headers (noyer.h, noyer_core.h, engine.h...)
-├── src/                    # High-performance C kernels & Python solver package
-│   ├── engine.c            # AVX2/FMA 8x8 unrolled matmul and generic kernels
-│   ├── rewriter.c          # Stack-based peephole rewriter
-│   ├── noyer_vec.c         # Vectorized C environment with Go-Explore archive
-│   ├── demo.c              # Standalone demo & interactive Raylib visualizer
-│   └── noyer/              # Python solver & verification package
-│       ├── cli.py          # Unified CLI (noyer solve / compile / bench / constellation)
+├── problems/               # Canonical mathematical problem definitions (JSON)
+├── src/                    # C simulation engine & Python solver package
+│   ├── noyer.h             # Unified C header (ProblemDescriptor, ABI, ISAs)
+│   ├── noyer.c             # High-performance OpenMP/AVX2 C simulation engine
+│   └── noyer/              # Python solver, compiler & verification package
+│       ├── cli.py          # Unified CLI (solve / compile / bench / constellation)
 │       ├── solver.py       # High-speed PPO instance solver & stagnation detector
 │       ├── compiler.py     # JSON problem compiler & C struct generator
 │       ├── verifier.py     # Double-precision certifier & refutation analyzer
-│       ├── env_bridge.py   # Zero-copy ctypes bridge to lib/libnoyer.so
+│       ├── env_bridge.py   # Zero-copy ctypes bridge to build/lib/libnoyer.so
 │       ├── constellation.py# Native Constellation cache compiler & launcher
-│       └── tui.py          # Dynamic PufferLib 5.0 telemetry dashboard
-├── problems/               # Canonical mathematical problem definitions (JSON)
+│       ├── continuous.py   # Continuous deformation & homotopy guidance
+│       ├── cuda_env.py     # CUDA/PyTorch vectorized environment
+│       ├── quotient.py     # Topological quotient manifold reductions
+│       ├── rewriter.py     # Online group term rewriter
+│       ├── preflight.py    # Architecture & environment validation
+│       └── tui.py          # Dynamic Rich telemetry dashboard
+├── tests/                  # Functional unit/integration tests & benchmarks
+│   ├── bench/              # High-throughput vector benchmarks (bench_sps.c)
+│   ├── test_noyer_c.c      # Core C unit test suite (14 mathematical tests)
+│   ├── test_lie_solvability.c
+│   ├── test_symplectic_16.c
+│   ├── test_putnam_1986_b6.c
+│   └── test_*.py           # Python algebraic & RL test suites
 ├── vendor/                 # Self-contained third-party dependencies (Constellation)
 ├── resources/              # Desktop visualizer shaders, themes, and experiment cache
-└── Makefile                # Standalone compilation, test, and linting system
+├── experiments/            # Training logs & Pareto frontier traces (.gitignore)
+├── Makefile                # Standalone compilation, test, and linting system
+├── pyproject.toml          # Project dependencies and configuration
+├── AGENTS.md               # Agent operational directives
+├── SKILLS.md               # Problem compiler reference
+└── README.md               # User & architecture documentation
 ```
 
 ---
@@ -84,7 +85,7 @@ noyer/
 ```bash
 make test
 ```
-*Outputs verification across all 14 mathematical unit test suites, Lie Solvability upper-triangularization, and 16x16 Symplectic recovery.*
+*Outputs verification across all 14 mathematical unit test suites, Lie Solvability upper-triangularization, 16x16 Symplectic recovery, and Deep-Horizon ($k=40$) integration.*
 
 ### 2. Run High-Throughput SPS Benchmark (OpenMP)
 ```bash
@@ -97,17 +98,17 @@ uv run noyer bench --benchmark 1 --dim 8 --threads 16
 uv run noyer compile problems/putnam_1986_b6.json
 ```
 
-### 4. Interactive Desktop Raylib Visualization
-```bash
-./bin/noyer_demo 0 8 0.3
-```
-*Displays live matrix heatmaps, the $\lambda$ curriculum meter, and interactive controls (Hold Left Shift + keys 0–9 / A–E).*
-
-### 5. Launch Constellation 3D Experiment Visualizer
+### 4. Launch Constellation 3D Experiment Visualizer
 ```bash
 uv run noyer constellation
 ```
-*Compiles the Pareto-frontier experiment cache and launches `bin/seethestars` to navigate high-dimensional training runs in 3D.*
+*Compiles the Pareto-frontier experiment cache and launches `build/bin/seethestars` to navigate high-dimensional training runs in 3D.*
+
+### 5. One-Shot Problem Solving & Certificate Generation
+```bash
+uv run noyer solve problems/putnam_1986_b6.json
+```
+*Trains PPO instance solver with real-time Rich telemetry, discovers unscrambling trajectory, and emits double-precision certified proof report.*
 
 ---
 
@@ -141,9 +142,6 @@ In Noyer, this belongs to **Archetype 2: Symplectic Invariant Recovery**. For $n
 uv run noyer solve problems/putnam_1986_b6.json
 
 # 2. Run native C verification suite for Putnam 1986 B6
-./bin/test_putnam_1986_b6
-
-# 3. Run standalone demo loading the compiled problem descriptor
-./bin/noyer_demo 1 8 0.3 build/problems/putnam_1986_b6.bin
+./build/bin/test_putnam_1986_b6
 ```
 

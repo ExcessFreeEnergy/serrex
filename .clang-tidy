@@ -15,6 +15,6 @@ Checks: >
   -bugprone-easily-swappable-parameters,
   -bugprone-implicit-widening-of-multiplication-result
 WarningsAsErrors: ''
-HeaderFilterRegex: 'include/.*'
+HeaderFilterRegex: 'src/.*'
 FormatStyle: none
 ...
