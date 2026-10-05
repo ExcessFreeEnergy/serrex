@@ -8,55 +8,6 @@ volatile bool GLOBAL_PROBLEM_LOADED = false;
 static char ACTIVE_PROBLEM_PATH[256] = "";
 
 // ---------------------------------------------------------------------------
-// PufferLib Dict Helpers
-// ---------------------------------------------------------------------------
-Dict* create_dict(int capacity) {
-    Dict* dict = (Dict*)calloc(1, sizeof(Dict));
-    if (!dict) return NULL;
-    dict->capacity = capacity;
-    dict->items = (DictItem*)calloc(capacity, sizeof(DictItem));
-    return dict;
-}
-
-void free_dict(Dict* dict) {
-    if (!dict) return;
-    if (dict->items) free(dict->items);
-    free(dict);
-}
-
-DictItem* dict_get_unsafe(Dict* dict, const char* key) {
-    if (!dict || !dict->items) return NULL;
-    for (int i = 0; i < dict->size; i++) {
-        if (dict->items[i].key && strcmp(dict->items[i].key, key) == 0) {
-            return &dict->items[i];
-        }
-    }
-    return NULL;
-}
-
-DictItem* dict_get(Dict* dict, const char* key) {
-    DictItem* item = dict_get_unsafe(dict, key);
-    if (!item) fprintf(stderr, "dict_get failed to find key: %s\n", key);
-    return item;
-}
-
-double dict_get_default(Dict* dict, const char* key, double default_val) {
-    DictItem* item = dict_get_unsafe(dict, key);
-    return item ? item->value : default_val;
-}
-
-void dict_set(Dict* dict, const char* key, double value) {
-    if (!dict) return;
-    DictItem* item = dict_get_unsafe(dict, key);
-    if (item) { item->value = value; return; }
-    if (dict->size >= dict->capacity) return;
-    dict->items[dict->size].key = key;
-    dict->items[dict->size].value = value;
-    dict->items[dict->size].ptr = NULL;
-    dict->size++;
-}
-
-// ---------------------------------------------------------------------------
 // High-Throughput Matrix Engine (AVX2 + Generic)
 // ---------------------------------------------------------------------------
 void mat_identity_f(float* m, int dim) {
@@ -1007,47 +958,6 @@ void init_noyer_env(Noyer* env, int benchmark, int dim, int max_steps, float lam
     env->max_steps = (env->problem->max_steps > 0) ? env->problem->max_steps : def_max;
     env->base_norm = env->problem->base_norm;
     sync_agent_buffers(env);
-}
-
-// ---------------------------------------------------------------------------
-// Canonical PufferLib Ocean API
-// ---------------------------------------------------------------------------
-void puf_init(Env* env, Dict* kwargs) {
-    DictItem* prob = dict_get_unsafe(kwargs, "problem_file");
-    if (prob && prob->ptr) load_problem_descriptor((const char*)prob->ptr);
-    int benchmark = (int)dict_get_default(kwargs, "benchmark", 0.0);
-    int dim = (int)dict_get_default(kwargs, "dim", 8.0);
-    int max_steps = (int)dict_get_default(kwargs, "max_steps", 64.0);
-    float lambda_init = (float)dict_get_default(kwargs, "lambda", 0.0);
-    float step_penalty = (float)dict_get_default(kwargs, "step_penalty", 0.01);
-    float shaping_weight = (float)dict_get_default(kwargs, "shaping_weight", DEFAULT_SHAPING_WEIGHT);
-    init_noyer_env(env, benchmark, dim, max_steps, lambda_init, step_penalty, shaping_weight);
-    env->trunc_loss_cap = (float)dict_get_default(kwargs, "trunc_loss_cap", DEFAULT_TRUNC_LOSS_CAP);
-    env->curriculum_thresh = (float)dict_get_default(kwargs, "curriculum_thresh", 0.85);
-    env->curriculum_fail = (float)dict_get_default(kwargs, "curriculum_fail", 0.30);
-    env->curriculum_window = (int)dict_get_default(kwargs, "curriculum_window", 128.0);
-    env->replay_prob = (float)dict_get_default(kwargs, "replay_prob", 0.20);
-    env->replay_min_lambda = (float)dict_get_default(kwargs, "replay_min_lambda", 0.10);
-    env->replay_max_lambda = (float)dict_get_default(kwargs, "replay_max_lambda", 0.40);
-    env->scaffolding_ratio = (float)dict_get_default(kwargs, "scaffolding_ratio", 0.0);
-}
-
-void puf_reset(Env* env) { c_reset(env); }
-void puf_step(Env* env) { c_step(env); }
-void puf_render(Env* env) { c_render(env); }
-void puf_close(Env* env) { c_close(env); }
-
-void puf_log(Log* log, Dict* out) {
-    dict_set(out, "perf", log->perf);
-    dict_set(out, "score", log->score);
-    dict_set(out, "episode_return", log->episode_return);
-    dict_set(out, "episode_length", log->episode_length);
-    dict_set(out, "lambda_param", log->lambda_param);
-    dict_set(out, "obstruction_norm", log->obstruction_norm);
-    dict_set(out, "success_rate", log->success_rate);
-    dict_set(out, "critical_phase_hit", log->critical_phase_hit);
-    dict_set(out, "steps_saved", log->steps_saved);
-    dict_set(out, "n", log->n);
 }
 
 // ---------------------------------------------------------------------------

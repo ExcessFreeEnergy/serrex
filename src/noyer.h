@@ -128,19 +128,6 @@ static_assert(sizeof(Log) % sizeof(float) == 0, "Log must be float-packed");
 _Static_assert(sizeof(Log) % sizeof(float) == 0, "Log must be float-packed");
 #endif
 
-// Dict types for PufferLib kwargs and logging
-typedef struct {
-    const char* key;
-    double value;
-    void* ptr;
-} DictItem;
-
-typedef struct {
-    DictItem* items;
-    int size;
-    int capacity;
-} Dict;
-
 // 64-byte aligned ABI struct for zero-copy problem definition (18,496 bytes)
 typedef struct __attribute__((aligned(64))) {
     uint32_t problem_id;
@@ -287,14 +274,6 @@ extern volatile bool GLOBAL_PROBLEM_LOADED;
 // Public API Function Prototypes
 // ---------------------------------------------------------------------------
 
-// Dict helpers
-Dict* create_dict(int capacity);
-void free_dict(Dict* dict);
-DictItem* dict_get_unsafe(Dict* dict, const char* key);
-DictItem* dict_get(Dict* dict, const char* key);
-double dict_get_default(Dict* dict, const char* key, double default_val);
-void dict_set(Dict* dict, const char* key, double value);
-
 // Matrix operations
 void matmul8x8_avx2(float* restrict out, const float* restrict a, const float* restrict b);
 void matmul16x16_avx2(float* restrict out, const float* restrict a, const float* restrict b);
@@ -360,14 +339,6 @@ void c_reset(Noyer* env);
 void c_step(Noyer* env);
 void c_render(Noyer* env);
 void c_close(Noyer* env);
-
-// Canonical PufferLib Ocean API
-void puf_init(Env* env, Dict* kwargs);
-void puf_reset(Env* env);
-void puf_step(Env* env);
-void puf_render(Env* env);
-void puf_close(Env* env);
-void puf_log(Log* log, Dict* out);
 
 // Vectorized Multi-Environment API
 NoyerVec* noyer_vec_create(int num_envs, const char* bin_path, int num_threads);

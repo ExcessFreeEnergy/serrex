@@ -409,27 +409,40 @@ def solve_instance(
                 t_e0 = time.perf_counter()
                 # Vectorized environment step
                 if isinstance(vec, NoyerCudaVecEnv):
-                    next_obs, rew, term, any_win = vec.step(action)
+                    next_obs, rew, term, _ = vec.step(action)
                     cur_obs = next_obs
                     rew_buf[t] = rew
                     term_buf[t] = term
                 else:
-                    next_obs, rew, term, any_win = vec.step(action.cpu())
-                    cur_obs = next_obs.to(device, non_blocking=True)
-                    rew_buf[t] = rew.to(device, non_blocking=True)
-                    term_buf[t] = term.to(device, non_blocking=True)
+                    act_in = action.cpu() if action.is_cuda else action
+                    next_obs, rew, term, _ = vec.step(act_in)
+                    cur_obs = (
+                        next_obs
+                        if cur_obs.device == next_obs.device
+                        else next_obs.to(device, non_blocking=True)
+                    )
+                    rew_buf[t] = (
+                        rew
+                        if rew_buf.device == rew.device
+                        else rew.to(device, non_blocking=True)
+                    )
+                    term_buf[t] = (
+                        term
+                        if term_buf.device == term.device
+                        else term.to(device, non_blocking=True)
+                    )
                 eval_env_time += time.perf_counter() - t_e0
                 global_step += num_envs
 
-                # Check for win condition
-                if any_win:
-                    tape = vec.get_first_winning_tape()
-                    if tape is not None:
-                        chk = verify_certificate(spec_data, tape)
-                        if chk.get("solved"):
-                            winning_tape = tape
-                            solved = True
-                            break
+            # Check for win condition after rollout
+            if not solved:
+                tape = vec.get_first_winning_tape()
+                if tape is not None:
+                    chk = verify_certificate(spec_data, tape)
+                    if chk.get("solved"):
+                        winning_tape = tape
+                        solved = True
+                        break
 
             cur_min = min(vec.min_loss, vec.archive_min_loss)
             if cur_min < best_loss:

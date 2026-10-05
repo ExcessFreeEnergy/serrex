@@ -594,9 +594,9 @@ static void test_discrete_local_attractor_and_backtracking(void) {
     printf("  -> PASS: Discrete local attractor forward sweep and cell penalization verified.\n");
 }
 
-// Test 14: PufferLib 5.0 Ocean ABI & Agent Buffer Synchronization
-static void test_pufferlib5_ocean_abi(void) {
-    printf("[TEST 14] Testing PufferLib 5.0 Ocean ABI & Agent Buffer Synchronization...\n");
+// Test 14: Agent Buffer Synchronization and Lifecycle
+static void test_agent_buffer_synchronization(void) {
+    printf("[TEST 14] Testing Agent Buffer Synchronization and Lifecycle...\n");
 
     Noyer env;
     init_noyer_env(&env, 0, 8, 64, 0.0f, 0.01f, 0.05f);
@@ -606,7 +606,7 @@ static void test_pufferlib5_ocean_abi(void) {
     float rew[1] = { 0.0f };
     float term[1] = { 0.0f };
 
-    // Bind via canonical Ocean Agent struct
+    // Bind via Agent struct
     env.agents[0].observations = obs;
     env.agents[0].actions = act;
     env.agents[0].rewards = rew;
@@ -614,8 +614,8 @@ static void test_pufferlib5_ocean_abi(void) {
     env.agents[0].action_mask = NULL;
     env.agents[0].policy = 0;
 
-    // Reset via canonical Ocean callback
-    puf_reset(&env);
+    // Reset via core C API
+    c_reset(&env);
 
     // Verify direct pointer accessors were synchronized
     assert(env.observations == obs);
@@ -624,22 +624,15 @@ static void test_pufferlib5_ocean_abi(void) {
     assert(env.terminals == term);
     assert(env.num_agents == 1);
 
-    // Execute step via canonical Ocean callback
+    // Execute step via core C API
     act[0] = 1.0f; // Shear action
-    puf_step(&env);
+    c_step(&env);
 
     // Verify agent reward and terminal match environment values
     assert(env.agents[0].rewards[0] == env.rewards[0]);
     assert(env.agents[0].terminals[0] == env.terminals[0]);
 
-    // Test puf_log dictionary extraction
-    Dict* dict = create_dict(16);
-    puf_log(&env.log, dict);
-    DictItem* n_item = dict_get_unsafe(dict, "n");
-    assert(n_item != NULL);
-    free_dict(dict);
-
-    printf("  -> PASS: PufferLib 5.0 Ocean ABI and agent synchronization verified.\n");
+    printf("  -> PASS: Agent buffer synchronization verified.\n");
 }
 
 int main(void) {
@@ -660,7 +653,7 @@ int main(void) {
     test_go_explore_archive();
     test_stepping_stone_lineage();
     test_discrete_local_attractor_and_backtracking();
-    test_pufferlib5_ocean_abi();
+    test_agent_buffer_synchronization();
 
     printf("============================================================\n");
     printf("  ALL TESTS PASSED SUCCESSFULLY!\n");
