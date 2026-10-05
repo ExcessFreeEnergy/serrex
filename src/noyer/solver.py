@@ -131,6 +131,98 @@ class NoyerMLPPolicy(nn.Module):
 NoyerPolicy = NoyerResNetPolicy
 
 
+def rollout_policy(
+    spec_data: dict[str, Any],
+    checkpoint_path: str | Path,
+    bin_path: str | None = None,
+    max_steps: int = 64,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    device: str | torch.device | None = None,
+) -> tuple[list[int], list[float], bool]:
+    """Rolls out a trained neural network policy (.pt checkpoint) on a single problem instance.
+
+    Returns:
+        (trajectory_actions, losses, solved)
+    """
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    elif isinstance(device, str):
+        device = torch.device(device)
+
+    checkpoint_file = Path(checkpoint_path)
+    if not checkpoint_file.exists():
+        raise FileNotFoundError(f"Policy checkpoint not found: {checkpoint_file}")
+
+    ckpt = torch.load(checkpoint_file, map_location=device)
+    arch = ckpt.get("arch", "resnet")
+    state_dict = ckpt.get("policy_state_dict", ckpt)
+    obs_dim = ckpt.get("obs_dim")
+    num_actions = ckpt.get("num_actions", 15)
+    hidden_dim = ckpt.get("hidden_dim", 128)
+
+    # Invert / infer actual block depth from state_dict keys
+    block_indices = {int(k.split(".")[1]) for k in state_dict if k.startswith("blocks.")}
+    depth = len(block_indices) if block_indices else ckpt.get("depth", 8)
+
+    vec = NoyerCudaVecEnv(
+        num_envs=1,
+        spec_data=spec_data,
+        bin_path=bin_path or "",
+        device=device,
+        scaffolding_ratio=0.0,
+    )
+    if obs_dim is None:
+        obs_dim = vec.obs_size
+
+    if arch.lower() == "mlp":
+        policy = NoyerMLPPolicy(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim).to(
+            device
+        )
+    else:
+        policy = NoyerResNetPolicy(
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=hidden_dim, depth=depth
+        ).to(device)
+
+    policy.load_state_dict(state_dict)
+    policy.eval()
+
+    obs = vec.reset()
+    actions: list[int] = []
+    losses: list[float] = [float(vec.prev_loss[0].item())]
+    solved = False
+
+    with torch.no_grad():
+        for _ in range(max_steps):
+            if arch.lower() == "mlp":
+                logits = policy.actor(obs)
+            else:
+                feat = policy._forward_trunk(obs)
+                logits = policy.actor(feat)
+
+            if greedy:
+                act = torch.argmax(logits, dim=-1)
+            else:
+                scaled_logits = logits / max(temperature, 1e-4)
+                dist = torch.distributions.Categorical(logits=scaled_logits)
+                act = dist.sample()
+
+            action_val = int(act[0].item())
+            actions.append(action_val)
+
+            obs, _rew, term, trunc = vec.step(act)
+            cur_loss = float(vec._compute_losses()[0].item())
+            losses.append(cur_loss)
+
+            if cur_loss < vec.solve_threshold:
+                solved = True
+                break
+            if term[0] or trunc:
+                break
+
+    return actions, losses, solved
+
+
 def solve_instance(
     bin_path: str,
     spec_data: dict[str, Any],
@@ -851,7 +943,7 @@ def solve_instance(
             {
                 "policy_state_dict": raw_policy.state_dict(),
                 "arch": arch,
-                "depth": depth,
+                "depth": effective_depth,
                 "hidden_dim": hidden_dim,
                 "obs_dim": obs_dim,
                 "num_actions": num_actions,

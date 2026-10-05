@@ -281,6 +281,11 @@ def launch_gui_playback(
     report: dict[str, Any] | None = None,
     word: str | None = None,
     cert_path: str | None = None,
+    policy_path: str | None = None,
+    mode: str = "cert",
+    sample: bool = False,
+    temperature: float = 1.0,
+    max_steps: int = 64,
     autoplay: bool = False,
     fps: int = 60,
     smoke_test: bool = False,
@@ -314,15 +319,75 @@ def launch_gui_playback(
             if tok.isdigit():
                 trajectory_actions.append(int(tok))
 
-    # 2. Replay report object
-    elif report:
+    # 2. Replay report object (e.g. from noyer solve --render)
+    elif report and mode != "policy":
         if report.get("certificate_word"):
             trajectory_actions = [int(x) for x in report["certificate_word"]]
         elif report.get("trajectory"):
             trajectory_actions = [int(s["action"]) for s in report["trajectory"] if "action" in s]
 
-    # 3. Locate certificate JSON file
-    if not trajectory_actions:
+    # 3. Policy mode rollout
+    if not trajectory_actions and mode == "policy":
+        resolved_policy = None
+        if policy_path:
+            candidates = [
+                Path(policy_path),
+                Path("build/checkpoints") / Path(policy_path).name,
+                Path("build/checkpoints") / f"{spec_path.stem}_policy.pt",
+                Path("build/checkpoints") / f"{name}_policy.pt",
+            ]
+            for cand in candidates:
+                if cand.exists() and cand.is_file():
+                    resolved_policy = cand
+                    break
+        else:
+            candidates = [
+                Path("build/checkpoints") / f"{name}_policy.pt",
+                Path("build/checkpoints") / f"{spec_path.stem}_policy.pt",
+            ]
+            candidates.extend(Path("build/checkpoints").glob(f"*{name}*_policy.pt"))
+            candidates.extend(Path("build/checkpoints").glob(f"*{spec_path.stem}*_policy.pt"))
+            for cand in candidates:
+                if cand.exists() and cand.is_file():
+                    resolved_policy = cand
+                    break
+
+        if resolved_policy:
+            console.print(
+                f"[bold cyan]Rolling out trained neural network policy from '{resolved_policy.name}'...[/bold cyan]"
+            )
+            try:
+                from noyer.solver import rollout_policy
+
+                p_actions, p_losses, p_solved = rollout_policy(
+                    spec_data=spec_data,
+                    checkpoint_path=resolved_policy,
+                    bin_path=str(gui_bin_path),
+                    max_steps=max_steps,
+                    greedy=not sample,
+                    temperature=temperature,
+                )
+                trajectory_actions = p_actions
+                solv_str = (
+                    "[bold green]SOLVED[/bold green]"
+                    if p_solved
+                    else "[bold yellow]INCOMPLETE[/bold yellow]"
+                )
+                console.print(
+                    f"[green]Policy rollout ({solv_str}): {len(trajectory_actions)} steps {trajectory_actions} (final loss: {p_losses[-1]:.6f})[/green]"
+                )
+            except Exception as e:
+                console.print(
+                    f"[bold red]Failed to rollout policy '{resolved_policy}': {e}[/bold red]"
+                )
+        else:
+            p_desc = f"'{policy_path}'" if policy_path else f"for '{name}'"
+            console.print(
+                f"[bold red]Error:[/bold red] Policy checkpoint {p_desc} not found in build/checkpoints/."
+            )
+
+    # 4. Certificate mode (replay verified certificate JSON file)
+    if not trajectory_actions and mode == "cert":
         resolved_cert = None
         if cert_path:
             candidates = [
@@ -381,9 +446,13 @@ def launch_gui_playback(
                 f"[bold red]Warning:[/bold red] Certificate file '{cert_path}' not found."
             )
 
-    # 4. Canonical Fallback for standard benchmark problems if unsolved/empty
-    if not trajectory_actions and (
-        spec_path.stem == "putnam_1986_b6" or name.startswith("putnam_1986_b6")
+    # 5. Canonical Fallback for standard benchmark problems if unsolved/empty in cert mode
+    if (
+        not trajectory_actions
+        and mode == "cert"
+        and not word
+        and not cert_path
+        and (spec_path.stem == "putnam_1986_b6" or name.startswith("putnam_1986_b6"))
     ):
         console.print(
             "[cyan]Applying verified canonical Putnam 1986 B6 solution trajectory: G14 -> G10 -> G8 -> G4 -> G2[/cyan]"
@@ -415,10 +484,20 @@ def play_command(args):
         console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' not found.")
         sys.exit(1)
 
+    mode = getattr(args, "mode", "cert")
+    policy_path = getattr(args, "policy", None)
+    if policy_path and mode == "cert" and not getattr(args, "certificate", None):
+        mode = "policy"
+
     launch_gui_playback(
         spec_path=spec_path,
         word=getattr(args, "word", None),
         cert_path=getattr(args, "certificate", None),
+        policy_path=policy_path,
+        mode=mode,
+        sample=getattr(args, "sample", False),
+        temperature=getattr(args, "temperature", 1.0),
+        max_steps=getattr(args, "max_steps", 64),
         autoplay=getattr(args, "autoplay", False),
         fps=getattr(args, "fps", 60),
         smoke_test=getattr(args, "smoke_test", False),
@@ -876,6 +955,35 @@ def main():
         type=str,
         default=None,
         help="Comma-separated generator action sequence (e.g. '1,5,2')",
+    )
+    play_parser.add_argument(
+        "--mode",
+        choices=["cert", "policy"],
+        default="cert",
+        help="Playback trajectory source: 'cert' (verified certificate word) or 'policy' (trained .pt neural network rollout)",
+    )
+    play_parser.add_argument(
+        "--policy",
+        type=str,
+        default=None,
+        help="Path to trained PyTorch policy checkpoint (.pt) to evaluate and replay",
+    )
+    play_parser.add_argument(
+        "--sample",
+        action="store_true",
+        help="Sample actions stochastically from policy logits instead of greedy argmax",
+    )
+    play_parser.add_argument(
+        "--temperature",
+        type=float,
+        default=1.0,
+        help="Sampling temperature for stochastic policy rollout (default: 1.0)",
+    )
+    play_parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=64,
+        help="Maximum rollout steps for policy trajectory generation (default: 64)",
     )
     play_parser.add_argument(
         "--autoplay",
