@@ -347,7 +347,11 @@ GuiProblem* gui_problem_load_gui_bin(const char* filepath) {
         }
 
         for (int k = 0; k < num_opcodes; k++) {
-            snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "G%d", k + 1);
+            if (k == 0) {
+                snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "NOOP");
+            } else {
+                snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "G%d", k);
+            }
             float* gen_dst = &prob->generators[k * dim * dim];
             float* log_dst = &prob->log_generators[k * dim * dim];
             const float* gen_src = &f_gens[k * 256];
@@ -527,7 +531,7 @@ void noyer_render_reset(Client* client) {
 // ---------------------------------------------------------------------------
 void noyer_render_step_action(Client* client, int action) {
     if (!client || !client->problem) return;
-    if (action < 1 || action > client->problem->num_generators) return;
+    if (action < 1 || action >= client->problem->num_generators) return;
     GuiProblem* prob = client->problem;
     int dim = prob->dim;
     int n2 = dim * dim;
@@ -535,7 +539,7 @@ void noyer_render_step_action(Client* client, int action) {
     // Save previous state
     memcpy(client->prev_s, client->current_s, n2 * sizeof(float));
 
-    const float* gen = &prob->generators[(action - 1) * n2];
+    const float* gen = &prob->generators[action * n2];
     float next_s[MAX_GUI_DIM * MAX_GUI_DIM];
     matmul_dynamic(next_s, gen, client->current_s, dim);
     memcpy(client->current_s, next_s, n2 * sizeof(float));
@@ -560,7 +564,7 @@ void noyer_render_step_action(Client* client, int action) {
 
     // Spawn sparks along active permutation cycles or converging projections
     client->spark_count = 0;
-    bool is_singular = prob->is_singular && prob->is_singular[action - 1];
+    bool is_singular = prob->is_singular && prob->is_singular[action];
 
     for (int j = 0; j < dim && client->spark_count < MAX_SPARKS - 4; j++) {
         for (int i = 0; i < dim; i++) {
@@ -580,12 +584,14 @@ void noyer_render_step_action(Client* client, int action) {
         }
     }
 
+    const char* gen_lbl = prob->generator_names[action];
+    if (!gen_lbl || gen_lbl[0] == '\0') gen_lbl = "G";
     if (client->rank_collapse) {
-        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION G%d FIRED: !! RANK COLLAPSE (RANK %d < %d) !!", action, new_rank, prob->target_rank);
+        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION %s: !! RANK COLLAPSE (RANK %d < %d) !!", gen_lbl, new_rank, prob->target_rank);
     } else if (client->solved) {
-        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION G%d FIRED: GOAL RESTORED! MACHINE PRECISION DEFECT.", action);
+        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION %s: GOAL RESTORED! MACHINE PRECISION DEFECT (%.6f).", gen_lbl, new_loss);
     } else {
-        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION G%d (%s) APPLIED. DEFECT = %.4f", action, prob->generator_names[action - 1], new_loss);
+        snprintf(client->status_msg, sizeof(client->status_msg), "ACTION %s APPLIED. DEFECT = %.4f", gen_lbl, new_loss);
     }
     client->status_timer = 3.0f;
 }
@@ -612,28 +618,39 @@ void noyer_render_frame(Client* client) {
     }
     if (IsKeyPressed(KEY_A)) {
         client->autoplay = !client->autoplay;
-        snprintf(client->status_msg, sizeof(client->status_msg), "AUTOPLAY %s.", client->autoplay ? "ENGAGED" : "PAUSED");
-        client->status_timer = 2.0f;
+        if (!client->trajectory || client->trajectory_len == 0) {
+            snprintf(client->status_msg, sizeof(client->status_msg), "AUTOPLAY: NO TRAJECTORY LOADED. USE 1-9 TO EXPLORE.");
+        } else if (client->trajectory_cursor >= client->trajectory_len) {
+            client->trajectory_cursor = 0;
+            snprintf(client->status_msg, sizeof(client->status_msg), "AUTOPLAY RESTARTED FROM STEP 0 (%d STEPS).", client->trajectory_len);
+        } else {
+            snprintf(client->status_msg, sizeof(client->status_msg), "AUTOPLAY %s (%d/%d STEPS).",
+                     client->autoplay ? "ENGAGED" : "PAUSED", client->trajectory_cursor, client->trajectory_len);
+        }
+        client->status_timer = 3.0f;
     }
     if (IsKeyPressed(KEY_SPACE)) {
         if (client->trajectory && client->trajectory_cursor < client->trajectory_len) {
             int act = client->trajectory[client->trajectory_cursor++];
             noyer_render_step_action(client, act);
+        } else if (client->trajectory && client->trajectory_cursor >= client->trajectory_len) {
+            snprintf(client->status_msg, sizeof(client->status_msg), "TRAJECTORY END REACHED. PRESS [R] TO RESET.");
+            client->status_timer = 2.0f;
         }
     }
 
     // Number keys 1-9, 0
-    for (int k = 1; k <= 9 && k <= prob->num_generators; k++) {
+    for (int k = 1; k <= 9 && k < prob->num_generators; k++) {
         if (IsKeyPressed(KEY_ONE + (k - 1))) {
             noyer_render_step_action(client, k);
         }
     }
-    if (prob->num_generators >= 10 && IsKeyPressed(KEY_ZERO)) {
+    if (prob->num_generators > 10 && IsKeyPressed(KEY_ZERO)) {
         noyer_render_step_action(client, 10);
     }
-    // Letters Q, W, E, R, T, Y for opcodes 11..16
-    const int letter_keys[6] = {KEY_Q, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y};
-    for (int k = 0; k < 6 && (11 + k) <= prob->num_generators; k++) {
+    // Letters Q, W, E, T, Y, U for opcodes 11..16 (leaving R for reset)
+    const int letter_keys[6] = {KEY_Q, KEY_W, KEY_E, KEY_T, KEY_Y, KEY_U};
+    for (int k = 0; k < 6 && (11 + k) < prob->num_generators; k++) {
         if (IsKeyPressed(letter_keys[k])) {
             noyer_render_step_action(client, 11 + k);
         }
@@ -647,6 +664,16 @@ void noyer_render_frame(Client* client) {
             if (client->trajectory && client->trajectory_cursor < client->trajectory_len) {
                 int act = client->trajectory[client->trajectory_cursor++];
                 noyer_render_step_action(client, act);
+                if (client->trajectory_cursor >= client->trajectory_len) {
+                    if (client->solved) {
+                        snprintf(client->status_msg, sizeof(client->status_msg),
+                                 "VERIFIED! GOAL RESTORED IN %d STEPS (DEFECT %.6f).", client->current_step, client->current_loss);
+                    } else {
+                        snprintf(client->status_msg, sizeof(client->status_msg),
+                                 "AUTOPLAY COMPLETE (%d STEPS). FINAL DEFECT: %.4f.", client->current_step, client->current_loss);
+                    }
+                    client->status_timer = 5.0f;
+                }
             }
         }
     }
@@ -661,7 +688,7 @@ void noyer_render_frame(Client* client) {
         } else {
             float xi = client->anim_progress;
             int act = client->anim_action;
-            bool is_sing = prob->is_singular && prob->is_singular[act - 1];
+            bool is_sing = prob->is_singular && prob->is_singular[act];
 
             if (is_sing) {
                 // Affine Lie Wedge interpolation: S(xi) = (1 - xi)*S_prev + xi*S_curr
@@ -670,7 +697,7 @@ void noyer_render_frame(Client* client) {
                 }
             } else {
                 // Exact Lie Algebra Geodesic: S(xi) = exp(xi * A_k) * S_prev
-                const float* log_a = &prob->log_generators[(act - 1) * dim * dim];
+                const float* log_a = &prob->log_generators[act * dim * dim];
                 float exp_m[MAX_GUI_DIM * MAX_GUI_DIM];
                 matrix_exp_xi(exp_m, log_a, dim, xi);
                 matmul_dynamic(client->render_s, exp_m, client->prev_s, dim);
@@ -852,16 +879,19 @@ void noyer_render_frame(Client* client) {
     int btn_w = 42;
     int btn_h = 24;
     int start_bx = 10;
-    for (int k = 1; k <= prob->num_generators && k <= 14; k++) {
+    int max_btn = prob->num_generators - 1;
+    if (max_btn > 14) max_btn = 14;
+    for (int k = 1; k <= max_btn; k++) {
         int bx = start_bx + (k - 1) * (btn_w + 3);
-        bool is_sing = prob->is_singular && prob->is_singular[k - 1];
+        bool is_sing = prob->is_singular && prob->is_singular[k];
         bool is_last = (client->last_action == k);
 
         Color bcol = is_last ? PUFF_AMBER : PUFF_SLATE_MID;
         DrawRectangle(bx, 418, btn_w, btn_h, bcol);
         DrawRectangleLines(bx, 418, btn_w, btn_h, is_sing ? PUFF_RED : PUFF_CYAN);
 
-        const char* lbl = TextFormat("G%d", k);
+        const char* lbl = prob->generator_names[k];
+        if (!lbl || lbl[0] == '\0') lbl = TextFormat("G%d", k);
         DrawText(lbl, bx + (btn_w - MeasureText(lbl, 10)) / 2, 424, 10, is_last ? PUFF_BG : PUFF_WHITE);
     }
 
@@ -926,7 +956,11 @@ int main(int argc, char** argv) {
             buf[sizeof(buf) - 1] = '\0';
             char* tok = strtok(buf, ", ");
             while (tok && tape_len < 256) {
-                tape[tape_len++] = (uint8_t)atoi(tok);
+                while (*tok == ' ') tok++;
+                if (*tok == 'G' || *tok == 'g' || *tok == '_') tok++;
+                if (isdigit(*tok)) {
+                    tape[tape_len++] = (uint8_t)atoi(tok);
+                }
                 tok = strtok(NULL, ", ");
             }
             if (tape_len > 0) {
@@ -936,20 +970,58 @@ int main(int argc, char** argv) {
             const char* cert_path = argv[++i];
             FILE* fc = fopen(cert_path, "r");
             if (fc) {
-                char line[4096];
-                uint8_t tape[256];
-                int tape_len = 0;
-                while (fgets(line, sizeof(line), fc)) {
-                    char* p = strstr(line, "\"action\":");
-                    if (p) {
-                        int act = atoi(p + 9);
-                        if (act > 0 && tape_len < 256) tape[tape_len++] = (uint8_t)act;
+                fseek(fc, 0, SEEK_END);
+                long fsz = ftell(fc);
+                fseek(fc, 0, SEEK_SET);
+                if (fsz > 0 && fsz < 10000000) {
+                    char* cbuf = (char*)malloc(fsz + 1);
+                    size_t read_bytes = fread(cbuf, 1, fsz, fc);
+                    cbuf[read_bytes] = '\0';
+                    uint8_t tape[256];
+                    int tape_len = 0;
+
+                    // 1. Try "certificate_word": [ ... ]
+                    char* p_word = strstr(cbuf, "\"certificate_word\"");
+                    if (p_word) {
+                        char* bracket = strchr(p_word, '[');
+                        if (bracket) {
+                            char* end_b = strchr(bracket, ']');
+                            if (end_b) {
+                                char* cur = bracket + 1;
+                                while (cur < end_b && tape_len < 256) {
+                                    while (cur < end_b && (*cur == ' ' || *cur == '\n' || *cur == '\r' || *cur == '\t' || *cur == ',')) cur++;
+                                    if (cur >= end_b) break;
+                                    if (isdigit(*cur)) {
+                                        tape[tape_len++] = (uint8_t)atoi(cur);
+                                        while (cur < end_b && isdigit(*cur)) cur++;
+                                    } else {
+                                        cur++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. If certificate_word had no actions, try "action": X
+                    if (tape_len == 0) {
+                        char* p = cbuf;
+                        while ((p = strstr(p, "\"action\"")) != NULL && tape_len < 256) {
+                            p += 8;
+                            while (*p == ' ' || *p == ':') p++;
+                            if (isdigit(*p)) {
+                                int act = atoi(p);
+                                if (act > 0) tape[tape_len++] = (uint8_t)act;
+                                while (isdigit(*p)) p++;
+                            }
+                        }
+                    }
+
+                    free(cbuf);
+                    if (tape_len > 0) {
+                        noyer_render_load_trajectory(client, tape, tape_len);
                     }
                 }
                 fclose(fc);
-                if (tape_len > 0) {
-                    noyer_render_load_trajectory(client, tape, tape_len);
-                }
             }
         } else if (strcmp(argv[i], "--autoplay") == 0) {
             client->autoplay = true;

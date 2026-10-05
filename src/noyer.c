@@ -1065,7 +1065,11 @@ void c_render(Noyer* env) {
             memcpy(prob->generators, env->problem->generators, env->problem->num_opcodes * n2 * sizeof(float));
             for (int k = 0; k < env->problem->num_opcodes; k++) {
                 prob->is_singular[k] = (env->singular_mask & (1 << k)) ? 1 : 0;
-                snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "G%d", k + 1);
+                if (k == 0) {
+                    snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "NOOP");
+                } else {
+                    snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "G%d", k);
+                }
             }
             env->client = noyer_render_create(prob, 1280, 960);
         }
