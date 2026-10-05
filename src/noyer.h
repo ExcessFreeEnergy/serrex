@@ -15,6 +15,9 @@
 
 #ifdef __cplusplus
 extern "C" {
+#ifndef restrict
+#define restrict __restrict__
+#endif
 #endif
 
 // ---------------------------------------------------------------------------
@@ -216,6 +219,8 @@ typedef struct Client Client;
 typedef struct Env {
     Log log;
     Agent agents[1];
+    int tag;
+    int boundary_reached;
     float* observations;
     float* actions;
     float* rewards;

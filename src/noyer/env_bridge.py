@@ -81,6 +81,20 @@ class NoyerVecEnv:
                 f"C backend canceled: problem dimension d={self.dim} exceeds maximum C dimension (16). "
                 f"Anything with d > 16 must run on GPU using the CUDA backend."
             )
+        if Path(self.bin_path).exists():
+            try:
+                with open(self.bin_path, "rb") as f:
+                    hdr = f.read(16)
+                    if len(hdr) >= 9 and hdr[8] > 15:
+                        self.close()
+                        raise ValueError(
+                            f"C backend canceled: problem opcode count K={hdr[8]} exceeds maximum C opcodes (15). "
+                            f"Problems with K > 15 must run using the CUDA backend."
+                        )
+            except (ValueError, RuntimeError):
+                raise
+            except Exception:
+                pass
         self.max_tape_len = self._lib.noyer_vec_get_max_tape_len(self._vec)
 
         # Bind zero-copy numpy and PyTorch buffers

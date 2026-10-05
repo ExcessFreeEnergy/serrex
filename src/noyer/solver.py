@@ -198,6 +198,11 @@ def solve_instance(
         Verification report dictionary.
     """
     spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
+    spec_num_opcodes = (
+        int(spec_data.get("num_opcodes", len(spec_data.get("generators", [])) or 15))
+        if spec_data
+        else 15
+    )
 
     if backend == "auto":
         # Default to CUDA backend if available, otherwise CPU C
@@ -215,6 +220,12 @@ def solve_instance(
         raise ValueError(
             f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
             f"Anything with d > 16 must run on GPU using the CUDA backend."
+        )
+
+    if not use_cuda_env and spec_num_opcodes > 15:
+        raise ValueError(
+            f"C backend canceled: problem opcode count K={spec_num_opcodes} exceeds maximum C opcodes (15). "
+            f"Problems with K > 15 must run using the CUDA backend."
         )
 
     if device_str is None:
@@ -388,6 +399,7 @@ def solve_instance(
         else {}
     )
 
+    sps = 0.0
     try:
         while global_step < total_timesteps and not solved:
             epoch += 1
@@ -761,6 +773,9 @@ def solve_instance(
 
     # Replay verification in double precision (np.float64)
     report = verify_certificate(spec_data, winning_tape)
+    if sps == 0.0:
+        elapsed = max(time.time() - start_time, 1e-6)
+        sps = float(global_step / elapsed)
     report["sps"] = sps
     report["total_steps"] = global_step
     if irreducible_skel:
