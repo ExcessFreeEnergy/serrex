@@ -782,7 +782,7 @@ class NoyerCudaVecEnv:
 
         step_rew = torch.where(diverged, torch.full_like(step_rew, -10.0), step_rew)
         step_rew = torch.where(board_jam, torch.full_like(step_rew, -1.0), step_rew)
-        if rank_collapsed.any():
+        if getattr(self, "algebra_type", 0) == 1 and getattr(self, "target_rank", 0) > 0:
             deficit = torch.clamp(self.target_rank - self.current_rank, min=0).float()
             step_rew = torch.where(rank_collapsed, -5.0 - deficit, step_rew)
         step_rew = torch.where(solved, step_rew + 100.0, step_rew)
@@ -799,9 +799,9 @@ class NoyerCudaVecEnv:
         self.rew_buf.copy_(step_rew)
         self.term_buf.copy_(terminated)
 
-        # Update action tapes on GPU with idempotent collapse
+        # Update action tapes on GPU with idempotent collapse (zero CPU synchronization)
         idemp_mask = getattr(self, "idempotent_mask", 0)
-        if idemp_mask > 0 and (self.tape_lens > 0).any():
+        if idemp_mask > 0:
             prev_tape_idx = torch.clamp(self.tape_lens - 1, min=0).unsqueeze(1)
             prev_act = self.action_tapes.gather(1, prev_tape_idx).squeeze(1).long()
             act_int = actions.to(torch.int32)

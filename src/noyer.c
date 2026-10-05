@@ -1046,8 +1046,50 @@ void c_step(Noyer* env) {
     }
 }
 
+#if defined(PUFFERLIB_BUILD_MAIN) && defined(PLATFORM_DESKTOP)
+#include "noyer_render.h"
+void c_render(Noyer* env) {
+    if (!env) return;
+    if (!env->client && env->problem) {
+        GuiProblem* prob = gui_problem_create(env->problem->dim, env->problem->num_opcodes);
+        if (prob) {
+            snprintf(prob->name, sizeof(prob->name), "Noyer_Bench%d", env->problem->benchmark_id);
+            prob->loss_mode = env->problem->loss_mode;
+            prob->algebra_type = env->problem->algebra_type;
+            prob->target_rank = env->problem->target_rank > 0 ? env->problem->target_rank : env->problem->dim;
+            prob->max_steps = env->problem->max_steps;
+            prob->base_norm = env->base_norm;
+            int n2 = env->problem->dim * env->problem->dim;
+            memcpy(prob->mat_a, env->problem->mat_a, n2 * sizeof(float));
+            memcpy(prob->mat_b, env->problem->mat_b, n2 * sizeof(float));
+            memcpy(prob->generators, env->problem->generators, env->problem->num_opcodes * n2 * sizeof(float));
+            for (int k = 0; k < env->problem->num_opcodes; k++) {
+                prob->is_singular[k] = (env->singular_mask & (1 << k)) ? 1 : 0;
+                snprintf(prob->generator_names[k], sizeof(prob->generator_names[k]), "G%d", k + 1);
+            }
+            env->client = noyer_render_create(prob, 1280, 960);
+        }
+    }
+    if (env->client) {
+        int n2 = env->dim * env->dim;
+        memcpy(env->client->current_s, env->mat_a, n2 * sizeof(float));
+        env->client->current_step = env->tick;
+        env->client->last_action = env->last_action;
+        noyer_render_frame(env->client);
+    }
+}
+void c_close(Noyer* env) {
+    if (env && env->client) {
+        GuiProblem* prob = env->client->problem;
+        noyer_render_close(env->client);
+        if (prob) gui_problem_free(prob);
+        env->client = NULL;
+    }
+}
+#else
 void c_render(Noyer* env) { (void)env; }
-void c_close(Noyer* env) { if (env->client) { free(env->client); env->client = NULL; } }
+void c_close(Noyer* env) { if (env && env->client) { free(env->client); env->client = NULL; } }
+#endif
 
 void init_noyer_env(Noyer* env, int benchmark, int dim, int max_steps, float lambda_init, float step_penalty, float shaping_weight) {
     env->benchmark_id = benchmark;

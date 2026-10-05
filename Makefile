@@ -21,9 +21,11 @@ TEST_BINS = $(BIN_DIR)/test_noyer_c \
 BENCH_BINS = $(BIN_DIR)/bench_sps \
              $(BIN_DIR)/bench_sps_16
 
-ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS)
+GUI_BIN = $(BIN_DIR)/noyer_gui
 
-.PHONY: all clean test build_test_fixtures constellation bench_sps bench_sps_16 puffer_noyer lint lint-c lint-py
+ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS) $(GUI_BIN)
+
+.PHONY: all clean test build_test_fixtures constellation bench_sps bench_sps_16 puffer_noyer lint lint-c lint-py gui
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
@@ -77,6 +79,13 @@ $(BIN_DIR)/seethestars: $(PUFFER_DIR)/src/constellation.c $(RAYLIB_A) | $(BIN_DI
 	$(CC) -O2 -I$(PUFFER_DIR)/src -I$(PUFFER_DIR)/vendor -I$(RAYLIB_DIR)/include \
 		$(PUFFER_DIR)/src/constellation.c $(RAYLIB_A) \
 		-lGL -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
+
+$(BIN_DIR)/noyer_gui: $(SRC_DIR)/noyer_render.c $(SRC_DIR)/noyer_render.h $(RAYLIB_A) | $(BIN_DIR)
+	$(CC) $(CFLAGS) -DNOYER_GUI_MAIN -I$(SRC_DIR) -I$(RAYLIB_DIR)/include \
+		$(SRC_DIR)/noyer_render.c $(RAYLIB_A) \
+		-lGL -lm -lpthread -ldl -o $@
+
+gui: $(BIN_DIR)/noyer_gui
 
 CUDA_HOME  ?= /usr/local/cuda
 ENV_NAME   = noyer

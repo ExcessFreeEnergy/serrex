@@ -172,6 +172,156 @@ def solve_single_problem(
     return report
 
 
+def export_gui_problem_binary(spec_data: dict, out_path: Path) -> Path:
+    """Exports dynamic GuiProblem binary (.gui.bin) supporting any dimension d in [2, 64]."""
+    import struct
+
+    import numpy as np
+
+    from noyer.compiler import LOSS_MAP
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8)))
+    gens = spec_data.get("generators", [])
+    num_gens = len(gens)
+    if num_gens == 0:
+        raise ValueError("Problem specification has no generators.")
+
+    loss_mode = spec_data.get("loss_mode", 0)
+    lm = LOSS_MAP.get(loss_mode, 0)
+    alg_type = (
+        1 if spec_data.get("algebra_type", 0) in [1, "ALGEBRA_MONOID", "monoid", "semigroup"] else 0
+    )
+    target_rank = int(spec_data.get("target_rank", dim))
+    max_steps = int(spec_data.get("max_steps", 64))
+    base_norm = float(spec_data.get("base_norm", float(dim)))
+    name = str(spec_data.get("name", "noyer_puzzle"))[:63]
+
+    header = struct.pack(
+        "<II64sIIIIIIf",
+        0x4E594755,  # NOYER_GUI_MAGIC
+        1,  # version
+        name.encode("utf-8").ljust(64, b"\x00"),
+        dim,
+        num_gens,
+        lm,
+        alg_type,
+        target_rank,
+        max_steps,
+        base_norm,
+    )
+
+    is_singular = bytearray(num_gens)
+    gen_names = bytearray()
+    gen_bytes = bytearray()
+    log_bytes = bytearray()
+
+    named_list = spec_data.get("generator_names", [])
+
+    for k, g in enumerate(gens):
+        g_mat = np.array(g, dtype=np.float32)
+        r = int(np.linalg.matrix_rank(g_mat))
+        is_sing = 1 if (r < dim) else 0
+        is_singular[k] = is_sing
+
+        lbl = named_list[k] if k < len(named_list) else f"G{k + 1}"
+        gen_names.extend(lbl.encode("utf-8").ljust(32, b"\x00")[:32])
+        gen_bytes.extend(g_mat.tobytes())
+
+        # Precompute Lie algebra generator logarithm A_k = log(G_k) for geodesic interpolation
+        if not is_sing:
+            try:
+                from scipy.linalg import logm
+
+                log_mat = np.real(logm(g_mat.astype(np.float64))).astype(np.float32)
+                if np.isnan(log_mat).any() or np.isinf(log_mat).any():
+                    log_mat = 0.5 * (g_mat - g_mat.T)
+            except Exception:
+                log_mat = 0.5 * (g_mat - g_mat.T)
+        else:
+            log_mat = np.zeros_like(g_mat)
+        log_bytes.extend(log_mat.tobytes())
+
+    mat_a = np.array(spec_data.get("canonical_a", np.eye(dim)), dtype=np.float32)
+    mat_b = np.array(spec_data.get("canonical_b", np.eye(dim)), dtype=np.float32)
+    target = np.array(spec_data.get("target_mask", np.eye(dim)), dtype=np.float32)
+
+    with open(out_path, "wb") as f:
+        f.write(header)
+        f.write(is_singular)
+        f.write(gen_names)
+        f.write(mat_a.tobytes())
+        f.write(mat_b.tobytes())
+        f.write(target.tobytes())
+        f.write(gen_bytes)
+        f.write(log_bytes)
+
+    return out_path
+
+
+def launch_gui_playback(
+    spec_path: Path,
+    report: dict[str, Any] | None = None,
+    word: str | None = None,
+    cert_path: str | None = None,
+    autoplay: bool = False,
+    fps: int = 60,
+    smoke_test: bool = False,
+):
+    """Spawns the noyer_gui Raylib executable for interactive or trajectory playback."""
+    from noyer.compiler import load_json_spec
+
+    spec_data = load_json_spec(str(spec_path))
+    name = spec_data.get("name", spec_path.stem)
+    gui_bin_path = Path("build/problems") / f"{name}.gui.bin"
+    export_gui_problem_binary(spec_data, gui_bin_path)
+
+    gui_exec = Path("build/bin/noyer_gui")
+    if not gui_exec.exists():
+        console.print("[cyan]Building noyer_gui...[/cyan]")
+        subprocess.run(["make", "gui"], check=True)
+
+    cmd = [str(gui_exec), str(gui_bin_path)]
+    if word:
+        cmd.extend(["--word", word])
+    elif cert_path and Path(cert_path).exists():
+        cmd.extend(["--cert", cert_path])
+    elif report and report.get("certificate_word"):
+        tape_str = ",".join(str(op) for op in report["certificate_word"])
+        cmd.extend(["--word", tape_str])
+    else:
+        default_cert = Path("build/certs") / f"{name}_certificate.json"
+        if default_cert.exists():
+            cmd.extend(["--cert", str(default_cert)])
+
+    if autoplay:
+        cmd.append("--autoplay")
+    if fps:
+        cmd.extend(["--fps", str(fps)])
+    if smoke_test:
+        cmd.append("--smoke-test")
+
+    console.print(f"[bold green]Launching Atari-2600 Arcade UI for '{name}'...[/bold green]")
+    return subprocess.run(cmd)
+
+
+def play_command(args):
+    """Handles the 'noyer play <problem.json>' CLI subcommand."""
+    spec_path = Path(args.problem)
+    if not spec_path.exists():
+        console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' not found.")
+        sys.exit(1)
+
+    launch_gui_playback(
+        spec_path=spec_path,
+        word=getattr(args, "word", None),
+        cert_path=getattr(args, "certificate", None),
+        autoplay=getattr(args, "autoplay", False),
+        fps=getattr(args, "fps", 60),
+        smoke_test=getattr(args, "smoke_test", False),
+    )
+
+
 def solve_command(args):
     target_specs = collect_problem_specs(args.problem_specs)
     if not target_specs:
@@ -203,6 +353,12 @@ def solve_command(args):
 
     if not is_batch:
         rep = reports[0]
+        if getattr(args, "render", False):
+            try:
+                launch_gui_playback(target_specs[0], rep, autoplay=True)
+            except Exception as e:
+                console.print(f"[bold yellow]Warning:[/bold yellow] GUI playback ended: {e}")
+
         if rep.get("solved"):
             console.print(
                 "[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]"
@@ -589,6 +745,51 @@ def main():
     solve_parser.add_argument(
         "--out", type=str, default=None, help="Output certificate report JSON path (single problem)"
     )
+    solve_parser.add_argument(
+        "--render",
+        action="store_true",
+        help="Launch the Atari-2600 Raylib UI after solving to watch the agent walk through its solution",
+    )
+
+    # play subcommand
+    play_parser = subparsers.add_parser(
+        "play", help="Launch interactive or trajectory playback in Atari-2600 Raylib Arcade UI"
+    )
+    play_parser.add_argument(
+        "problem",
+        type=str,
+        help="Path to problem JSON specification",
+    )
+    play_parser.add_argument(
+        "--certificate",
+        "--cert",
+        type=str,
+        default=None,
+        help="Path to certificate JSON report to replay",
+    )
+    play_parser.add_argument(
+        "--word",
+        type=str,
+        default=None,
+        help="Comma-separated generator action sequence (e.g. '1,5,2')",
+    )
+    play_parser.add_argument(
+        "--autoplay",
+        action="store_true",
+        help="Automatically advance steps in trajectory playback",
+    )
+    play_parser.add_argument(
+        "--fps",
+        type=int,
+        default=60,
+        help="Target frame rate (default: 60)",
+    )
+    play_parser.add_argument(
+        "--smoke-test",
+        "--test",
+        action="store_true",
+        help="Run 5 frames and exit immediately (for automated verification)",
+    )
 
     # compile subcommand
     compile_parser = subparsers.add_parser(
@@ -716,6 +917,7 @@ def main():
     # Support shorthand: noyer <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in [
         "solve",
+        "play",
         "compile",
         "constellation",
         "bench",
@@ -729,6 +931,8 @@ def main():
 
     if args.command == "solve":
         solve_command(args)
+    elif args.command == "play":
+        play_command(args)
     elif args.command == "compile":
         compile_command(args)
     elif args.command == "constellation":

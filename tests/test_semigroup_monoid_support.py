@@ -220,6 +220,87 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertTrue(terminals[0].item())  # Option A trap termination!
         self.assertLess(rewards[0].item(), -5.0)  # Option A penalty (-5.0 - deficit = -7.0f)
 
+    def test_dynamic_gui_binary_export_and_smoke_test(self):
+        """Verifies dynamic GUI binary serialization and Raylib smoke test execution for 8D and 48D."""
+        import subprocess
+
+        from noyer.cli import export_gui_problem_binary
+        from noyer.compiler import load_json_spec
+
+        # 1. Test 8D Monoid
+        spec_8d = load_json_spec("problems/boolean_and_logic_monoid_dim8.json")
+        out_8d = Path("build/problems/boolean_and_logic_monoid_dim8.gui.bin")
+        export_gui_problem_binary(spec_8d, out_8d)
+        self.assertTrue(out_8d.exists())
+        self.assertGreater(out_8d.stat().st_size, 512)
+
+        # 2. Test 48D Rubik Symmetry Wheel
+        spec_48d = load_json_spec("problems/rubik_slice_48.json")
+        out_48d = Path("build/problems/rubik_slice_48.gui.bin")
+        export_gui_problem_binary(spec_48d, out_48d)
+        self.assertTrue(out_48d.exists())
+        self.assertGreater(out_48d.stat().st_size, 4096)
+
+        # 3. Test noyer_gui smoke test execution
+        gui_bin = Path("build/bin/noyer_gui")
+        if not gui_bin.exists():
+            subprocess.run(["make", "gui"], check=True)
+
+        res_8d = subprocess.run(
+            [str(gui_bin), str(out_8d), "--smoke-test"], capture_output=True, text=True
+        )
+        self.assertEqual(res_8d.returncode, 0)
+        self.assertIn("Smoke test passed cleanly", res_8d.stdout)
+
+        res_48d = subprocess.run(
+            [str(gui_bin), str(out_48d), "--smoke-test"], capture_output=True, text=True
+        )
+        self.assertEqual(res_48d.returncode, 0)
+        self.assertIn("Smoke test passed cleanly", res_48d.stdout)
+
+    def test_policy_checkpoint_file(self):
+        """Verifies neural network policy checkpoint saving and structure."""
+        ckpt_path = Path("build/checkpoints/boolean_and_logic_monoid_dim8_policy.pt")
+        if not ckpt_path.exists():
+            # If not yet created, trigger a quick solve step
+            from noyer.cli import argparse, solve_single_problem
+
+            args = argparse.Namespace(
+                timesteps=512,
+                envs=16,
+                horizon=16,
+                threads=4,
+                arch="resnet",
+                depth=2,
+                hidden_dim=32,
+                no_archive=False,
+                archive_reset_prob=0.1,
+                stagnation_patience=10,
+                no_counterexample=True,
+                device="cuda" if torch.cuda.is_available() else "cpu",
+                quiet=True,
+                out=None,
+                experiment=None,
+                backend="cuda" if torch.cuda.is_available() else "c",
+                scaffolding_ratio=0.0,
+                max_dilation=10.0,
+                lookahead=True,
+                geo_weight=0.0,
+                compile=False,
+                amp=False,
+                max_skeleton_bridges=None,
+                bridge_penalty=0.0,
+            )
+            solve_single_problem(
+                Path("problems/boolean_and_logic_monoid_dim8.json"), args, Path("build")
+            )
+
+        self.assertTrue(ckpt_path.exists())
+        ckpt = torch.load(ckpt_path, map_location="cpu")
+        self.assertIn("policy_state_dict", ckpt)
+        self.assertIn("arch", ckpt)
+        self.assertEqual(ckpt["active_dim"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

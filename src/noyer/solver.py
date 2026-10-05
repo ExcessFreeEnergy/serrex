@@ -353,6 +353,8 @@ def solve_instance(
     global_step = 0
     epoch = 0
     start_time = time.time()
+    steady_start_time = start_time
+    steady_start_step = 0
     best_loss = vec.min_loss
     winning_tape = [] if best_loss < 1e-4 else None
     solved = bool(best_loss < 1e-4)
@@ -570,9 +572,15 @@ def solve_instance(
 
             train_time = time.perf_counter() - train_start
 
-            # Update metrics
-            elapsed = time.time() - start_time
-            sps = float(global_step / max(elapsed, 1e-6))
+            # Update metrics (steady-state SPS excluding initial JIT warmup)
+            if epoch == 0:
+                steady_start_time = time.time()
+                steady_start_step = global_step
+                elapsed = time.time() - start_time
+                sps = float(global_step / max(elapsed, 1e-6))
+            else:
+                elapsed_steady = time.time() - steady_start_time
+                sps = float((global_step - steady_start_step) / max(elapsed_steady, 1e-6))
             num_updates = ppo_epochs * num_minibatches
             p_loss_val = float(p_loss_epoch.item() / num_updates)
             v_loss_val = float(v_loss_epoch.item() / num_updates)
@@ -833,7 +841,29 @@ def solve_instance(
         else:
             report["status"] = "SEARCH_BUDGET_EXHAUSTED"
             report["best_loss"] = best_loss
-            report["note"] = "Global reachability unresolved; search budget exhausted."
+    # Save trained neural network policy checkpoint
+    checkpoint_dir = Path("build/checkpoints")
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_file = checkpoint_dir / f"{problem_name}_policy.pt"
+    try:
+        raw_policy = policy._orig_mod if hasattr(policy, "_orig_mod") else policy
+        torch.save(
+            {
+                "policy_state_dict": raw_policy.state_dict(),
+                "arch": arch,
+                "depth": depth,
+                "hidden_dim": hidden_dim,
+                "obs_dim": obs_dim,
+                "num_actions": num_actions,
+                "problem_name": problem_name,
+                "active_dim": spec_dim,
+                "loss_mode": spec_data.get("loss_mode", 0) if spec_data else 0,
+            },
+            checkpoint_file,
+        )
+        report["checkpoint_path"] = str(checkpoint_file)
+    except Exception:
+        pass
 
     if not quiet:
         print_certificate_report(report)
