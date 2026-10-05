@@ -35,14 +35,16 @@ def extract_subalgebra_basis(
     generators: dict[int, np.ndarray | torch.Tensor] | list[Any] | None = None,
     dim: int = 16,
     device: str = "cpu",
+    is_projector: bool = False,
 ) -> torch.Tensor:
     """
     Extracts an orthonormal basis of skew-symmetric matrices spanning the continuous
-    Lie subalgebra h subset g.
+    Lie subalgebra h subset g, or projector matrices for monoid varieties.
 
     1. Checks if 'continuous_subalgebra' is explicitly specified in spec_data.
-    2. Otherwise, auto-extracts the basis via matrix logarithms and Lie brackets of continuous generators.
-    3. Falls back to canonical basis if no continuous generators are available.
+    2. If is_projector is True, extracts idempotent projector matrices P^2 = P.
+    3. Otherwise, auto-extracts the basis via matrix logarithms and Lie brackets of continuous generators.
+    4. Falls back to canonical basis if no continuous generators are available.
     """
     # 1. Check explicit specification in JSON
     if spec_data and "continuous_subalgebra" in spec_data:
@@ -92,6 +94,24 @@ def extract_subalgebra_basis(
 
     # 2. Extract continuous generators: opcodes > 0 that are NOT in discrete skeleton
     cont_indices = [i for i in range(1, len(gens_list)) if i not in disc_ops]
+
+    if is_projector:
+        proj_mats: list[np.ndarray] = []
+        for op in cont_indices:
+            g = gens_list[op]
+            diff_proj = np.max(np.abs(g @ g - g))
+            diff_eye = np.max(np.abs(g - np.eye(dim)))
+            if diff_proj < 1e-4 and diff_eye > 1e-4:
+                proj_mats.append(g)
+        if proj_mats:
+            return torch.tensor(np.array(proj_mats), dtype=torch.float64, device=device)
+        # Fallback elementary diagonal projectors
+        proj_gen = []
+        for i in range(dim):
+            mat = np.zeros((dim, dim), dtype=np.float64)
+            mat[i, i] = 1.0
+            proj_gen.append(mat)
+        return torch.tensor(np.array(proj_gen), dtype=torch.float64, device=device)
 
     skew_mats: list[np.ndarray] = []
     for op in cont_indices:
@@ -209,25 +229,42 @@ def circuit_variety_matrix(
     h_inits: list[torch.Tensor],
     bridge_matrices: list[torch.Tensor],
     basis_matrices: torch.Tensor,
+    is_projector: bool = False,
 ) -> torch.Tensor:
     r"""
-    Evaluates the full Lie variety matrix with tangent updates:
+    Evaluates the full Lie or Monoid variety matrix with tangent/projector updates:
         W(xi) = H_{k+1}(xi_{k+1}) * D_k * ... * D_1 * H_1(xi_1)
-    where H_i(xi_i) = H_i^{init} * exp( sum_m xi_{i, m} X_m ).
+    where:
+      - Lie variety: H_i(xi_i) = H_i^{init} * exp( sum_m xi_{i, m} X_m )
+      - Monoid variety: H_i(xi_i) = H_i^{init} * prod_{m=1}^p [ (1 - sigma(xi_{i, m})) * I + sigma(xi_{i, m}) * Pi_m ]
+        evaluated as a strict sequential non-commutative matrix product.
     """
     k = len(bridge_matrices)
     p = basis_matrices.shape[0]
+    dim = basis_matrices.shape[1]
+    eye = torch.eye(dim, dtype=xi.dtype, device=xi.device)
     xi_stages = xi.view(k + 1, p)
 
-    # Tangent Lie algebra element Omega_i = sum_m xi_{i, m} X_m
-    omega = torch.einsum("kp,pij->kij", xi_stages, basis_matrices)
-    r = torch.linalg.matrix_exp(omega)
+    if is_projector:
+        sig = torch.sigmoid(xi_stages)
+        stages_r = []
+        for i in range(k + 1):
+            r_stage = eye.clone()
+            for m in range(p):
+                s_val = sig[i, m]
+                m_interp = (1.0 - s_val) * eye + s_val * basis_matrices[m]
+                r_stage = m_interp @ r_stage
+            stages_r.append(r_stage)
+    else:
+        # Tangent Lie algebra element Omega_i = sum_m xi_{i, m} X_m
+        omega = torch.einsum("kp,pij->kij", xi_stages, basis_matrices)
+        stages_r = [torch.linalg.matrix_exp(omega[i]) for i in range(k + 1)]
 
     # Alternating product evaluation
-    cur = h_inits[0] @ r[0]
+    cur = h_inits[0] @ stages_r[0]
     for i in range(k):
         cur = bridge_matrices[i] @ cur
-        cur = (h_inits[i + 1] @ r[i + 1]) @ cur
+        cur = (h_inits[i + 1] @ stages_r[i + 1]) @ cur
 
     return cur
 
@@ -239,10 +276,18 @@ def compute_generic_circuit_loss(
     basis_matrices: torch.Tensor,
     target_matrix: torch.Tensor,
     dim: int = 16,
+    loss_mode: int = 0,
+    is_projector: bool = False,
 ) -> torch.Tensor:
-    """Computes normalized Frobenius loss || W(xi) - U_target ||_F^2 / dim."""
-    w = circuit_variety_matrix(xi, h_inits, bridge_matrices, basis_matrices)
-    diff = w - target_matrix
+    """Computes normalized variety loss according to loss_mode."""
+    w = circuit_variety_matrix(
+        xi, h_inits, bridge_matrices, basis_matrices, is_projector=is_projector
+    )
+    if loss_mode == 5:  # LOSS_SUBSPACE_CONTAINMENT
+        pi_w = target_matrix @ w
+        diff = w - pi_w
+    else:  # LOSS_TARGET_MATRIX (4) or Lie default
+        diff = w - target_matrix
     return torch.sum(diff * diff) / float(dim)
 
 
@@ -266,6 +311,8 @@ def optimize_skeleton_variety(
     progress_callback: Any = None,
     cnot_generators: dict[int, np.ndarray | torch.Tensor] | None = None,
     compute_hessian: bool = True,
+    loss_mode: int | None = None,
+    is_projector: bool | None = None,
 ) -> dict[str, Any]:
     """
     Runs multi-start coordinate-free Riemannian Lie variety optimization:
@@ -288,6 +335,26 @@ def optimize_skeleton_variety(
         target_tensor = target_real_16.to(dtype=torch.float64, device=device)
 
     dim = target_tensor.shape[0]
+
+    alg_type = 0
+    if spec_data:
+        alg_type_val = spec_data.get("algebra_type", 0)
+        if isinstance(alg_type_val, str):
+            alg_type = 1 if alg_type_val in ["ALGEBRA_MONOID", "monoid", "semigroup"] else 0
+        else:
+            alg_type = int(alg_type_val)
+
+    if is_projector is None:
+        is_projector = bool(alg_type == 1)
+
+    lm = 0
+    if loss_mode is not None:
+        lm = int(loss_mode)
+    elif spec_data:
+        lm_val = spec_data.get("loss_mode", 0)
+        from noyer.compiler import LOSS_MAP
+
+        lm = LOSS_MAP.get(lm_val, 0)
 
     # Resolve skeleton opcodes
     if discrete_skeleton_opcodes is not None:
@@ -313,7 +380,7 @@ def optimize_skeleton_variety(
 
     k = len(bridge_tensors)
 
-    # Extract Lie subalgebra basis matrices
+    # Extract Lie subalgebra basis or Projector basis matrices
     if basis_matrices is None:
         basis_tensors = extract_subalgebra_basis(
             spec_data=spec_data,
@@ -321,6 +388,7 @@ def optimize_skeleton_variety(
             generators=gens,
             dim=dim,
             device=device,
+            is_projector=is_projector,
         )
     else:
         basis_tensors = basis_matrices.to(dtype=torch.float64, device=device)
@@ -330,7 +398,14 @@ def optimize_skeleton_variety(
 
     def loss_eval(xi_vec: torch.Tensor) -> torch.Tensor:
         return compute_generic_circuit_loss(
-            xi_vec, h_inits, bridge_tensors, basis_tensors, target_tensor, dim=dim
+            xi_vec,
+            h_inits,
+            bridge_tensors,
+            basis_tensors,
+            target_tensor,
+            dim=dim,
+            loss_mode=lm,
+            is_projector=is_projector,
         )
 
     start_records: list[dict[str, Any]] = []
@@ -340,22 +415,39 @@ def optimize_skeleton_variety(
 
     for start_idx in range(num_starts):
         if start_idx == 0:
-            # Start 0: Exact discrete seed warm-start (xi = 0)
-            init_xi = torch.zeros(
-                num_params, dtype=torch.float64, device=device, requires_grad=True
-            )
+            # Start 0: Exact discrete seed warm-start
+            if is_projector:
+                init_xi = torch.full(
+                    (num_params,), -12.0, dtype=torch.float64, device=device, requires_grad=True
+                )
+            else:
+                init_xi = torch.zeros(
+                    num_params, dtype=torch.float64, device=device, requires_grad=True
+                )
         elif start_idx <= 25:
             # Starts 1..25: Local Gaussian perturbations around discrete attractor
             torch.manual_seed(42 + start_idx * 137)
-            init_xi = (
-                torch.randn(num_params, dtype=torch.float64, device=device) * 0.05
-            ).requires_grad_(True)
+            if is_projector:
+                init_xi = (
+                    torch.randn(num_params, dtype=torch.float64, device=device) * 0.5 - 6.0
+                ).requires_grad_(True)
+            else:
+                init_xi = (
+                    torch.randn(num_params, dtype=torch.float64, device=device) * 0.05
+                ).requires_grad_(True)
         else:
             # Starts 26..50: Broad uniform tangent space exploration
             torch.manual_seed(42 + start_idx * 137)
-            init_xi = (
-                torch.empty(num_params, dtype=torch.float64, device=device).uniform_(-0.5, 0.5)
-            ).requires_grad_(True)
+            if is_projector:
+                init_xi = (
+                    torch.empty(num_params, dtype=torch.float64, device=device).uniform_(
+                        -10.0, 10.0
+                    )
+                ).requires_grad_(True)
+            else:
+                init_xi = (
+                    torch.empty(num_params, dtype=torch.float64, device=device).uniform_(-0.5, 0.5)
+                ).requires_grad_(True)
 
         init_loss = float(loss_eval(init_xi).item())
 

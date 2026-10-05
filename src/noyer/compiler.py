@@ -52,6 +52,13 @@ LOSS_LIE_SOLVABILITY = 0
 LOSS_SYMPLECTIC_IDENTITY = 1
 LOSS_INVARIANT_SUBSPACE = 2
 LOSS_SPECTRAL_DIAGONAL = 3
+LOSS_TARGET_MATRIX = 4
+LOSS_SUBSPACE_CONTAINMENT = 5
+
+ALGEBRA_GROUP = 0
+ALGEBRA_MONOID = 1
+
+NO_INVERSE = 255
 
 TRANSFORM_MAP = {
     "TRANSFORM_CONJUGACY_PAIR": TRANSFORM_CONJUGACY_PAIR,
@@ -65,10 +72,24 @@ LOSS_MAP = {
     "LOSS_SYMPLECTIC_IDENTITY": LOSS_SYMPLECTIC_IDENTITY,
     "LOSS_INVARIANT_SUBSPACE": LOSS_INVARIANT_SUBSPACE,
     "LOSS_SPECTRAL_DIAGONAL": LOSS_SPECTRAL_DIAGONAL,
+    "LOSS_TARGET_MATRIX": LOSS_TARGET_MATRIX,
+    "LOSS_SUBSPACE_CONTAINMENT": LOSS_SUBSPACE_CONTAINMENT,
     0: LOSS_LIE_SOLVABILITY,
     1: LOSS_SYMPLECTIC_IDENTITY,
     2: LOSS_INVARIANT_SUBSPACE,
     3: LOSS_SPECTRAL_DIAGONAL,
+    4: LOSS_TARGET_MATRIX,
+    5: LOSS_SUBSPACE_CONTAINMENT,
+}
+
+ALGEBRA_MAP = {
+    "ALGEBRA_GROUP": ALGEBRA_GROUP,
+    "ALGEBRA_MONOID": ALGEBRA_MONOID,
+    "group": ALGEBRA_GROUP,
+    "monoid": ALGEBRA_MONOID,
+    "semigroup": ALGEBRA_MONOID,
+    0: ALGEBRA_GROUP,
+    1: ALGEBRA_MONOID,
 }
 
 INVERSE_TABLE_SOLVABLE = [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
@@ -213,7 +234,18 @@ def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarra
     return gens
 
 
-def validate_algebra(dim: int, gens: list, inv_table: list):
+def compute_idempotent_mask(gens: list, dim: int) -> int:
+    """Computes a bitmask where bit k is 1 if generator k is idempotent (G_k^2 == G_k)."""
+    mask = 0
+    for i in range(1, len(gens)):
+        gi = gens[i]
+        diff = float(np.max(np.abs(gi @ gi - gi)))
+        if diff < 1e-4:
+            mask |= 1 << i
+    return mask
+
+
+def validate_algebra(dim: int, gens: list, inv_table: list, algebra_type: int = ALGEBRA_GROUP):
     """Strict mathematical validation of dimension, invertibility, and non-singularity."""
     assert dim in [8, 16, 64], f"Supported dimensions are [8, 16, 64], got {dim}"
     num_opcodes = len(gens)
@@ -223,19 +255,30 @@ def validate_algebra(dim: int, gens: list, inv_table: list):
 
     for i in range(num_opcodes):
         inv_idx = inv_table[i]
-        assert 0 <= inv_idx < num_opcodes, f"Invalid inverse index {inv_idx} for op {i}"
-        assert inv_table[inv_idx] == i, f"Inverse table is not involutive: inv[{inv_idx}] != {i}"
-
         gi = gens[i]
-        ginv = gens[inv_idx]
         assert gi.shape == (dim, dim), f"Generator {i} shape mismatch: {gi.shape}"
 
-        det = float(np.linalg.det(gi))
-        assert abs(det) > 1e-6, f"Generator {i} is singular (det={det})"
-
-        prod = gi @ ginv
-        diff = np.max(np.abs(prod - np.eye(dim, dtype=np.float32)))
-        assert diff < 1e-4, f"Generator {i} * inv({inv_idx}) != Identity (max diff: {diff})"
+        if algebra_type == ALGEBRA_GROUP:
+            assert 0 <= inv_idx < num_opcodes, f"Invalid inverse index {inv_idx} for op {i}"
+            assert inv_table[inv_idx] == i, (
+                f"Inverse table is not involutive: inv[{inv_idx}] != {i}"
+            )
+            det = float(np.linalg.det(gi))
+            assert abs(det) > 1e-6, f"Generator {i} is singular (det={det})"
+            ginv = gens[inv_idx]
+            prod = gi @ ginv
+            diff = np.max(np.abs(prod - np.eye(dim, dtype=np.float32)))
+            assert diff < 1e-4, f"Generator {i} * inv({inv_idx}) != Identity (max diff: {diff})"
+        else:
+            # ALGEBRA_MONOID
+            assert inv_idx == NO_INVERSE or (0 <= inv_idx < num_opcodes), (
+                f"Invalid inverse index {inv_idx} for op {i} in monoid"
+            )
+            if inv_idx != NO_INVERSE:
+                ginv = gens[inv_idx]
+                prod = gi @ ginv
+                diff = np.max(np.abs(prod - np.eye(dim, dtype=np.float32)))
+                assert diff < 1e-4, f"Generator {i} * inv({inv_idx}) != Identity (max diff: {diff})"
 
 
 def serialize_problem(
@@ -252,13 +295,19 @@ def serialize_problem(
     gens: list,
     base_norm: float,
     is_instance: int = 1,
+    algebra_type: int = ALGEBRA_GROUP,
+    target_rank: int = 0,
+    idempotent_mask: int = 0,
 ) -> bytes:
     """Serializes problem into 64-byte aligned ABI buffer (18,496 bytes for K=15)."""
-    validate_algebra(dim, gens, inv_table)
+    validate_algebra(dim, gens, inv_table, algebra_type=algebra_type)
     num_opcodes = len(gens)
 
+    if idempotent_mask == 0:
+        idempotent_mask = compute_idempotent_mask(gens, dim)
+
     header = struct.pack(
-        "<IBBBBBBB5s",
+        "<I10BH",
         problem_id,
         dim,
         transform_type,
@@ -267,11 +316,17 @@ def serialize_problem(
         num_opcodes,
         benchmark_id,
         is_instance,
-        b"\x00" * 5,
+        algebra_type,
+        target_rank,
+        0,
+        idempotent_mask,
     )
 
+    inv_table_clean = [
+        NO_INVERSE if (x is None or x == -1 or x == NO_INVERSE) else int(x) for x in inv_table
+    ]
     inv_pad_len = (16 - (num_opcodes % 16)) % 16
-    inv_bytes = bytes(inv_table) + b"\x00" * inv_pad_len
+    inv_bytes = bytes(inv_table_clean) + b"\x00" * inv_pad_len
 
     sa_padded = np.zeros(MAX_COEFFS, dtype=np.float32)
     sa_padded[: dim * dim] = state_a.flatten()
@@ -331,10 +386,19 @@ def export_to_c(
     gens: list,
     base_norm: float,
     is_instance: int = 1,
+    algebra_type: int = ALGEBRA_GROUP,
+    target_rank: int = 0,
+    idempotent_mask: int = 0,
     var_name: str = "GLOBAL_PROBLEM",
 ) -> str:
     """Generates copy-pasteable static C struct definition."""
     num_opcodes = len(gens)
+    if idempotent_mask == 0:
+        idempotent_mask = compute_idempotent_mask(gens, dim)
+
+    inv_table_clean = [
+        NO_INVERSE if (x is None or x == -1 or x == NO_INVERSE) else int(x) for x in inv_table
+    ]
 
     def fmt_array(arr, indent=8):
         lines = []
@@ -358,8 +422,11 @@ def export_to_c(
         f"    .num_opcodes = {num_opcodes},",
         f"    .benchmark_id = {benchmark_id},",
         f"    .is_instance = {is_instance},",
-        "    .reserved = {0},",
-        f"    .inverse_table = {{{', '.join(str(x) for x in inv_table)}}},",
+        f"    .algebra_type = {algebra_type},",
+        f"    .target_rank = {target_rank},",
+        "    .reserved0 = 0,",
+        f"    .idempotent_mask = {idempotent_mask},",
+        f"    .inverse_table = {{{', '.join(str(x) for x in inv_table_clean)}}},",
         "    .pad0 = 0,",
         "    .state_a = {",
     ]
@@ -419,12 +486,8 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     lm_str = spec_data.get("loss_mode", "LOSS_LIE_SOLVABILITY")
     loss_mode = LOSS_MAP.get(lm_str, LOSS_LIE_SOLVABILITY)
 
-    default_inv = (
-        INVERSE_TABLE_SOLVABLE
-        if transform_type == TRANSFORM_CONJUGACY_PAIR
-        else INVERSE_TABLE_SYMPLECTIC
-    )
-    inv_table = list(spec_data.get("inverse_table", default_inv))
+    alg_str = spec_data.get("algebra_type", "ALGEBRA_GROUP")
+    algebra_type = ALGEBRA_MAP.get(alg_str, ALGEBRA_GROUP)
 
     a_raw = np.array(spec_data.get("canonical_a", np.eye(raw_dim)), dtype=np.float32)
     b_raw = np.array(spec_data.get("canonical_b", np.eye(raw_dim)), dtype=np.float32)
@@ -443,6 +506,42 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
             if transform_type == TRANSFORM_CONJUGACY_PAIR
             else build_symplectic_isa(dim)
         )
+
+    if "inverse_table" in spec_data:
+        raw_inv = spec_data["inverse_table"]
+        inv_table = [
+            NO_INVERSE if (x is None or x == -1 or x == NO_INVERSE) else int(x) for x in raw_inv
+        ]
+    elif algebra_type == ALGEBRA_MONOID:
+        inv_table = [0]
+        for i in range(1, len(gens)):
+            gi = gens[i]
+            matched_inv = NO_INVERSE
+            if abs(float(np.linalg.det(gi))) > 1e-5:
+                for j in range(1, len(gens)):
+                    diff = np.max(np.abs(gi @ gens[j] - np.eye(dim, dtype=np.float32)))
+                    if diff < 1e-4:
+                        matched_inv = j
+                        break
+            inv_table.append(matched_inv)
+    else:
+        inv_table = (
+            INVERSE_TABLE_SOLVABLE
+            if transform_type == TRANSFORM_CONJUGACY_PAIR
+            else INVERSE_TABLE_SYMPLECTIC
+        )
+
+    if "idempotent_mask" in spec_data and spec_data["idempotent_mask"] is not None:
+        idempotent_mask = int(spec_data["idempotent_mask"])
+    else:
+        idempotent_mask = compute_idempotent_mask(gens, dim)
+
+    if "target_rank" in spec_data and spec_data["target_rank"] is not None:
+        target_rank = int(spec_data["target_rank"])
+    elif loss_mode in [LOSS_TARGET_MATRIX, LOSS_SUBSPACE_CONTAINMENT]:
+        target_rank = int(np.linalg.matrix_rank(target_mask))
+    else:
+        target_rank = 0
 
     base_norm = float(np.sum(state_a * state_a) + np.sum(state_b * state_b))
     if base_norm < 1e-4:
@@ -465,6 +564,9 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
         base_norm,
         is_instance,
         name,
+        algebra_type,
+        target_rank,
+        idempotent_mask,
     )
 
 
@@ -510,6 +612,9 @@ def compile_problem_spec(
         base_norm,
         is_instance,
         name,
+        algebra_type,
+        target_rank,
+        idempotent_mask,
     ) = prob
 
     if dim <= 16:
@@ -539,6 +644,9 @@ def compile_problem_spec(
             gens,
             base_norm,
             is_instance=is_instance,
+            algebra_type=algebra_type,
+            target_rank=target_rank,
+            idempotent_mask=idempotent_mask,
         )
 
         with open(bin_path, "wb") as f:
@@ -566,6 +674,9 @@ def compile_problem_spec(
             gens,
             base_norm,
             is_instance=is_instance,
+            algebra_type=algebra_type,
+            target_rank=target_rank,
+            idempotent_mask=idempotent_mask,
         )
 
         with open(c_path, "w") as f:
@@ -583,7 +694,7 @@ def compile_problem_spec(
         size_bytes = len(bin_bytes)
     else:
         # GPU problem (d > 16, e.g. d=64)
-        validate_algebra(dim, gens, inv_table)
+        validate_algebra(dim, gens, inv_table, algebra_type=algebra_type)
         str_bin = ""
         str_c = ""
         size_bytes = 0
@@ -601,6 +712,9 @@ def compile_problem_spec(
         "base_norm": base_norm,
         "is_instance": is_instance,
         "inverse_table": inv_table,
+        "algebra_type": algebra_type,
+        "target_rank": target_rank,
+        "idempotent_mask": idempotent_mask,
         "canonical_a": state_a.tolist(),
         "canonical_b": state_b.tolist(),
         "target_mask": target_mask.tolist(),

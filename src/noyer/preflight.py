@@ -111,6 +111,75 @@ def preflight_check(
     sv_s0 = np.linalg.svd(mat_s0, compute_uv=False)
     min_sv = float(np.min(sv_s0)) if sv_s0.size > 0 else 0.0
 
+    alg_type = spec_data.get("algebra_type", 0)
+    loss_mode = spec_data.get("loss_mode", 0)
+    is_monoid = alg_type in [1, "ALGEBRA_MONOID", "monoid", "semigroup"] or loss_mode in [
+        4,
+        5,
+        "LOSS_TARGET_MATRIX",
+        "LOSS_SUBSPACE_CONTAINMENT",
+        "target_matrix",
+        "subspace_containment",
+    ]
+
+    # Monoid / Irreversible algebraic element (singular / projector matrices)
+    if is_monoid:
+        target = np.asarray(spec_data.get("target_mask", np.eye(mat_s0.shape[0])), dtype=np.float64)
+        from noyer.compiler import LOSS_MAP
+
+        lm = LOSS_MAP.get(loss_mode, 0)
+        if lm == 5:
+            pi_s = target @ mat_s0
+            dist = float(np.linalg.norm(mat_s0 - pi_s, "fro"))
+        elif lm == 4:
+            dist = float(np.linalg.norm(mat_s0 - target, "fro"))
+        else:
+            dist = float(np.linalg.norm(mat_s0, "fro"))
+
+        max_delta = 0.0
+        for g in generators:
+            g_arr = np.asarray(g, dtype=np.float64)
+            step_diff = float(np.linalg.norm(g_arr @ mat_s0 - mat_s0, "fro"))
+            if step_diff > max_delta:
+                max_delta = step_diff
+        if max_delta < 1e-4:
+            max_delta = 1.0
+
+        k_min = math.ceil(dist / max_delta)
+        k_min = max(1, k_min)
+        k_expected = math.ceil(tortuosity * k_min)
+        k_expected = max(k_min, k_expected)
+
+        auto_scaled = False
+        effective_max_steps = max_steps
+        status = "PASS"
+        msg = f"Monoid / Irreversible element: horizon {max_steps} >= floor {k_min}"
+        if max_steps < k_min:
+            if auto_scale:
+                auto_scaled = True
+                effective_max_steps = max(max_steps, k_expected)
+                status = "AUTO_SCALED"
+                msg = f"Monoid horizon {max_steps} < floor {k_min}! Auto-scaled to {effective_max_steps}."
+            else:
+                status = "FAIL"
+                msg = f"Monoid horizon {max_steps} < floor {k_min} (dist = {dist:.4f}, max_delta = {max_delta:.4f})."
+
+        return {
+            "d_cartan": dist,
+            "cartan_distance": dist,
+            "delta_max": max_delta,
+            "max_generator_capacity": max_delta,
+            "k_min": k_min,
+            "k_expected": k_expected,
+            "original_max_steps": max_steps,
+            "effective_max_steps": effective_max_steps,
+            "auto_scaled": auto_scaled,
+            "is_group_element": False,
+            "status": status,
+            "warning": auto_scaled or (status == "FAIL"),
+            "message": msg,
+        }
+
     # Non-invertible algebraic element (e.g. nilpotent Jordan block in Lie solvability)
     if min_sv < 1e-6:
         return {

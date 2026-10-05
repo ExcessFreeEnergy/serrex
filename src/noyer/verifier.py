@@ -46,10 +46,12 @@ def simplify_word(
         for op in current:
             if op <= 0 or op >= len(inv_table):
                 continue
-            if stack and 0 <= stack[-1] < len(inv_table) and inv_table[stack[-1]] == op:
-                stack.pop()
-            else:
-                stack.append(op)
+            if stack and 0 <= stack[-1] < len(inv_table):
+                inv_op = inv_table[stack[-1]]
+                if inv_op not in (255, -1, None) and inv_op == op:
+                    stack.pop()
+                    continue
+            stack.append(op)
         if len(stack) == len(current):
             changed = False
         current = stack
@@ -131,6 +133,10 @@ def verify_certificate(
             if norm < 1e-6:
                 norm = float(dim)
             return float(np.sum(offdiag * offdiag) / norm)
+        elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+            pi_a = target @ A
+            diff = A - pi_a
+            return float(np.sum(diff * diff) / dim)
         else:
             diff = A - target
             return float(np.sum(diff * diff) / dim)
@@ -144,9 +150,16 @@ def verify_certificate(
 
     for step_num, op in enumerate(simplified, 1):
         G = gens[op]
-        G_inv = gens[inv_table[op]]
+        inv_idx = (
+            inv_table[op]
+            if (op < len(inv_table) and inv_table[op] not in (255, -1, None))
+            else None
+        )
 
         if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+            if inv_idx is None:
+                raise ValueError(f"Action {op} has no inverse under conjugacy pair transformation!")
+            G_inv = gens[inv_idx]
             cur_a = G @ cur_a @ G_inv
             cur_b = G @ cur_b @ G_inv
         else:
@@ -154,7 +167,16 @@ def verify_certificate(
 
         loss = compute_metric(cur_a, cur_b)
         delta = prev_loss - loss
-        trajectory.append({"step": step_num, "action": op, "loss": loss, "delta": delta})
+        cur_rank = int(np.linalg.matrix_rank(cur_a))
+        trajectory.append(
+            {
+                "step": step_num,
+                "action": op,
+                "loss": loss,
+                "delta": delta,
+                "rank": cur_rank,
+            }
+        )
         prev_loss = loss
 
     term_loss = prev_loss
@@ -170,6 +192,9 @@ def verify_certificate(
     elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
         offdiag = cur_a - np.diag(np.diag(cur_a))
         terminal_defect = float(np.max(np.abs(offdiag)))
+    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+        pi_a = target @ cur_a
+        terminal_defect = float(np.max(np.abs(cur_a - pi_a)))
     else:
         terminal_defect = float(np.max(np.abs(cur_a - target)))
 
@@ -207,6 +232,8 @@ def verify_certificate(
         "initial_loss": init_loss,
         "terminal_loss": term_loss,
         "terminal_defect": terminal_defect,
+        "initial_rank": int(np.linalg.matrix_rank(a0)),
+        "terminal_rank": int(np.linalg.matrix_rank(cur_a)),
         "raw_tape_len": len(certificate_word),
         "simplified_tape_len": len(simplified),
         "raw_cnot_count": len(raw_skeleton),
@@ -652,10 +679,16 @@ def print_certificate_report(report: dict[str, Any]):
         table.add_column("Action", style="magenta")
         table.add_column("Loss", style="yellow", justify="right")
         table.add_column("Delta", style="green", justify="right")
+        table.add_column("Rank", style="cyan", justify="right")
 
         for row in report["trajectory"]:
+            rank_str = str(row["rank"]) if "rank" in row else "-"
             table.add_row(
-                str(row["step"]), f"G_{row['action']}", f"{row['loss']:.8f}", f"{row['delta']:+.8f}"
+                str(row["step"]),
+                f"G_{row['action']}",
+                f"{row['loss']:.8f}",
+                f"{row['delta']:+.8f}",
+                rank_str,
             )
         console.print(table)
 

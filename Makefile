@@ -15,7 +15,8 @@ LIB_SHARED = $(LIB_DIR)/libnoyer.so
 TEST_BINS = $(BIN_DIR)/test_noyer_c \
             $(BIN_DIR)/test_lie_solvability \
             $(BIN_DIR)/test_symplectic_16 \
-            $(BIN_DIR)/test_putnam_1986_b6
+            $(BIN_DIR)/test_putnam_1986_b6 \
+            $(BIN_DIR)/test_semigroup_c
 
 BENCH_BINS = $(BIN_DIR)/bench_sps \
              $(BIN_DIR)/bench_sps_16
@@ -46,6 +47,9 @@ $(BIN_DIR)/test_symplectic_16: $(TEST_DIR)/test_symplectic_16.c $(OBJS) | $(BIN_
 
 $(BIN_DIR)/test_putnam_1986_b6: $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) $(TEST_DIR)/test_putnam_1986_b6.c $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/test_semigroup_c: $(TEST_DIR)/test_semigroup_c.c $(OBJS) | $(BIN_DIR)
+	$(CC) $(CFLAGS) $(TEST_DIR)/test_semigroup_c.c $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/bench_sps: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 	$(CC) $(CFLAGS) -DNOYER_DIM=8 $(BENCH_DIR)/bench_sps.c $(OBJS) $(LDFLAGS) -o $@
@@ -115,6 +119,7 @@ build_test_fixtures:
 	@mkdir -p build/problems build/gen build/certs
 	@uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/gen/putnam_1986_b6.c
 	@uv run noyer compile problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/gen/jacobson_dim8.c
+	@uv run noyer compile problems/boolean_and_logic_monoid_dim8.json --out build/problems/boolean_and_logic_monoid_dim8.bin --export-c build/gen/boolean_and_logic_monoid_dim8.c
 
 test: all build_test_fixtures $(TEST_BINS)
 	@echo "Running test_noyer_c..."
@@ -125,6 +130,8 @@ test: all build_test_fixtures $(TEST_BINS)
 	./$(BIN_DIR)/test_symplectic_16
 	@echo "Running test_putnam_1986_b6..."
 	./$(BIN_DIR)/test_putnam_1986_b6
+	@echo "Running test_semigroup_c..."
+	./$(BIN_DIR)/test_semigroup_c
 	@uv run python -m unittest discover tests/
 	@echo "All tests passed successfully!"
 

@@ -118,6 +118,21 @@ class NoyerCudaVecEnv:
 
         self.bridge_counts = torch.zeros((self.num_envs,), device=self.device, dtype=torch.int32)
 
+        # Precompute singular generators mask
+        self.singular_mask = torch.zeros(self.num_opcodes, device=self.device, dtype=torch.bool)
+        for op in range(self.num_opcodes):
+            g_mat = self.generators[op]
+            try:
+                det = torch.linalg.det(g_mat).abs().item()
+                if det < 1e-5:
+                    self.singular_mask[op] = True
+            except Exception:
+                pass
+
+        self.current_rank = torch.full(
+            (self.num_envs,), self.dim, device=self.device, dtype=torch.int32
+        )
+
         self.block_size = self.dim * self.dim
         self.compact_obs = compact_obs if compact_obs is not None else (self.dim >= 32)
         lookahead_feat_dim = self.num_opcodes if self.enable_lookahead else 0
@@ -237,7 +252,7 @@ class NoyerCudaVecEnv:
         if len(data) < 16:
             raise ValueError(f"Invalid ProblemDescriptor binary length: {len(data)}")
 
-        header = struct.unpack("<IBBBBBBB5s", data[:16])
+        header = struct.unpack("<I10BH", data[:16])
         self.problem_id = header[0]
         self.dim = header[1]
         self.transform_type = header[2]  # 0: CONJUGACY_PAIR, 1: LEFT_MULT
@@ -246,6 +261,10 @@ class NoyerCudaVecEnv:
         self.num_opcodes = header[5] if header[5] > 0 else 15
         self.benchmark_id = header[6]
         self.is_instance = header[7]
+        self.algebra_type = header[8]
+        self.target_rank = header[9]
+        # header[10] is reserved0
+        self.idempotent_mask = header[11]
 
         # Dynamic offsets based on self.num_opcodes
         inv_pad_len = (16 - (self.num_opcodes % 16)) % 16
@@ -281,8 +300,13 @@ class NoyerCudaVecEnv:
             self.num_opcodes, self.dim, self.dim
         )
 
-        # Precompute inverses of generators on GPU
-        self.gen_invs = self.generators[self.inv_table]
+        # Precompute inverses of generators on GPU (safely guarding NO_INVERSE = 255)
+        safe_inv = torch.where(
+            (self.inv_table < self.num_opcodes) & (self.inv_table != 255),
+            self.inv_table,
+            torch.zeros_like(self.inv_table),
+        )
+        self.gen_invs = self.generators[safe_inv]
 
     def _load_from_spec_data(
         self, spec_data: dict[str, Any], default_dim: int = 8, default_max_steps: int = 64
@@ -292,6 +316,13 @@ class NoyerCudaVecEnv:
         self.benchmark_id = int(spec_data.get("benchmark_id", 0))
         self.is_instance = int(spec_data.get("is_instance", 1 if "canonical_a" in spec_data else 0))
         self.max_steps = int(spec_data.get("max_steps", default_max_steps))
+        alg = spec_data.get("algebra_type", 0)
+        if isinstance(alg, str):
+            self.algebra_type = 1 if alg.lower() in ["monoid", "semigroup"] else 0
+        else:
+            self.algebra_type = int(alg)
+        self.target_rank = int(spec_data.get("target_rank", 0))
+        self.idempotent_mask = int(spec_data.get("idempotent_mask", 0))
 
         gens_raw = spec_data.get("generators", None)
         inv_table_raw = spec_data.get("inverse_table", None)
@@ -314,6 +345,10 @@ class NoyerCudaVecEnv:
             self.loss_mode = 2
         elif lm in ["LOSS_SPECTRAL_DIAGONAL", 3]:
             self.loss_mode = 3
+        elif lm in ["LOSS_TARGET_MATRIX", 4]:
+            self.loss_mode = 4
+        elif lm in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+            self.loss_mode = 5
         else:
             self.loss_mode = 0
 
@@ -366,7 +401,12 @@ class NoyerCudaVecEnv:
                 np.array(default_gens), device=self.device, dtype=torch.float32
             )
 
-        self.gen_invs = self.generators[self.inv_table]
+        safe_inv = torch.where(
+            (self.inv_table < self.num_opcodes) & (self.inv_table != 255),
+            self.inv_table,
+            torch.zeros_like(self.inv_table),
+        )
+        self.gen_invs = self.generators[safe_inv]
 
     def _init_default_problem(self, dim: int = 8, max_steps: int = 64):
         self.dim = int(dim)
@@ -376,6 +416,9 @@ class NoyerCudaVecEnv:
         self.num_opcodes = 15
         self.benchmark_id = 1
         self.is_instance = 0
+        self.algebra_type = 0
+        self.target_rank = 0
+        self.idempotent_mask = 0
 
         # Canonical identity
         eye = torch.eye(self.dim, device=self.device, dtype=torch.float32)
@@ -408,6 +451,15 @@ class NoyerCudaVecEnv:
         self.is_scaffolding.zero_()
         self.telem_buf.zero_()
         self.telem_buf[:, 1] = 1.0
+
+        if getattr(self, "algebra_type", 0) == 1:
+            try:
+                init_rank = int(torch.linalg.matrix_rank(self.init_state_a).item())
+                self.current_rank.fill_(init_rank)
+            except Exception:
+                self.current_rank.fill_(self.dim)
+        else:
+            self.current_rank.fill_(self.dim)
 
         # Scaffolding reset for instance solving (The g2048.h Pattern)
         if self.scaffolding_ratio > 0.0 and getattr(self, "is_instance", 0) == 1:
@@ -490,12 +542,26 @@ class NoyerCudaVecEnv:
             off_a = torch.clamp_min(tot_a - diag_a, 0.0)
             off_b = torch.clamp_min(tot_b - diag_b, 0.0)
             defect = (off_a + off_b) / (1.0 + self.base_norm)
+        elif self.loss_mode == 4:  # LOSS_TARGET_MATRIX
+            diff = a - self.target_mask.unsqueeze(0)
+            norm = self.base_norm if self.base_norm > 1e-4 else float(self.dim)
+            defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / norm, 0.0)
+        elif self.loss_mode == 5:  # LOSS_SUBSPACE_CONTAINMENT: ||(I - Pi) A||_F^2
+            pi_a = torch.bmm(self.target_mask.unsqueeze(0).expand(a.shape[0], -1, -1), a)
+            diff = a - pi_a
+            norm = self.base_norm if self.base_norm > 1e-4 else float(self.dim)
+            defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / norm, 0.0)
         else:  # LOSS_INVARIANT_SUBSPACE
             diff = a - self.target_mask.unsqueeze(0)
             defect = torch.clamp_min((diff**2).sum(dim=(-2, -1)) / float(self.dim), 0.0)
 
         # In-Loop Riemannian / Cartan Geodesic Loss Feedback (Polar Proxy: 0.25 * ||M^T M - I||_F^2)
-        if self.geo_weight > 0.0 and (self.transform_type == 1 or self.loss_mode == 1):
+        if (
+            self.geo_weight > 0.0
+            and getattr(self, "algebra_type", 0) == 0
+            and self.loss_mode not in [4, 5]
+            and (self.transform_type == 1 or self.loss_mode == 1)
+        ):
             mt_m = torch.bmm(a.transpose(-2, -1), a)
             diff_geo = mt_m - self.eye_dim.unsqueeze(0)
             geo_dist_sq = 0.25 * ((diff_geo**2).sum(dim=(-2, -1)))
@@ -519,11 +585,11 @@ class NoyerCudaVecEnv:
             cand_deltas: Tensor of shape (num_envs, 15) in well-conditioned range [-10.0, +10.0]
             cand_defects (optional): Tensor of shape (num_envs, 15) if return_defect=True
         """
-        if self.transform_type == 1:  # LEFT_MULT: G @ S
+        if self.transform_type == 1:  # LEFT_MULT: G @ A
             if hasattr(self, "g_4d") and hasattr(self, "cand_4d"):
                 torch.matmul(self.g_4d, self.mat_a.unsqueeze(1), out=self.cand_4d)
                 cand_a = self.cand_4d
-                cand_b = cand_a
+                cand_b = self.cand_4d
             else:
                 cand_a = torch.matmul(self.generators.unsqueeze(0), self.mat_a.unsqueeze(1))
                 cand_b = cand_a
@@ -643,6 +709,20 @@ class NoyerCudaVecEnv:
             torch.bmm(g, self.mat_b, out=self.tmp_b)
             torch.bmm(self.tmp_b, g_inv, out=self.mat_b)
 
+        # Selective rank check: ONLY if action is singular AND problem is ALGEBRA_MONOID
+        if getattr(self, "algebra_type", 0) == 1:
+            is_sing = self.singular_mask[actions]
+            if is_sing.any():
+                sing_indices = torch.where(is_sing)[0]
+                ranks = torch.linalg.matrix_rank(self.mat_a[sing_indices])
+                self.current_rank[sing_indices] = ranks.to(torch.int32)
+
+        rank_collapsed = (
+            (getattr(self, "algebra_type", 0) == 1)
+            & (getattr(self, "target_rank", 0) > 0)
+            & (self.current_rank < getattr(self, "target_rank", 0))
+        )
+
         # Compute loss on GPU
         current_loss, defect_loss = self._compute_losses(return_defect=True)
         diverged = torch.isnan(current_loss) | (current_loss > 100.0) | (current_loss < 0.0)
@@ -659,15 +739,20 @@ class NoyerCudaVecEnv:
         )
 
         solved = (
-            (~diverged) & (~board_jam) & (~bridge_exhausted) & (defect_loss < self.solve_threshold)
+            (~diverged)
+            & (~board_jam)
+            & (~rank_collapsed)
+            & (~bridge_exhausted)
+            & (defect_loss < self.solve_threshold)
         )
         truncated = (
             (~diverged)
             & (~board_jam)
+            & (~rank_collapsed)
             & (~solved)
             & ((self.ticks >= self.max_steps) | bridge_exhausted)
         )
-        terminated = diverged | board_jam | solved | truncated
+        terminated = diverged | board_jam | rank_collapsed | solved | truncated
 
         # Scale-invariant log-ratio candidate lookahead
         cand_deltas = None
@@ -681,6 +766,7 @@ class NoyerCudaVecEnv:
             can_bypass = (
                 (~diverged)
                 & (~board_jam)
+                & (~rank_collapsed)
                 & (cand_min_loss < self.solve_threshold)
                 & (~self.is_scaffolding)
             )
@@ -696,6 +782,9 @@ class NoyerCudaVecEnv:
 
         step_rew = torch.where(diverged, torch.full_like(step_rew, -10.0), step_rew)
         step_rew = torch.where(board_jam, torch.full_like(step_rew, -1.0), step_rew)
+        if rank_collapsed.any():
+            deficit = torch.clamp(self.target_rank - self.current_rank, min=0).float()
+            step_rew = torch.where(rank_collapsed, -5.0 - deficit, step_rew)
         step_rew = torch.where(solved, step_rew + 100.0, step_rew)
         step_rew = torch.where(
             truncated,
@@ -710,8 +799,18 @@ class NoyerCudaVecEnv:
         self.rew_buf.copy_(step_rew)
         self.term_buf.copy_(terminated)
 
-        # Update action tapes on GPU (zero CPU synchronization)
-        valid_lens = self.tape_lens < self.max_tape_len
+        # Update action tapes on GPU with idempotent collapse
+        idemp_mask = getattr(self, "idempotent_mask", 0)
+        if idemp_mask > 0 and (self.tape_lens > 0).any():
+            prev_tape_idx = torch.clamp(self.tape_lens - 1, min=0).unsqueeze(1)
+            prev_act = self.action_tapes.gather(1, prev_tape_idx).squeeze(1).long()
+            act_int = actions.to(torch.int32)
+            is_idemp_act = (idemp_mask & (1 << act_int)) != 0
+            is_idemp_dup = (self.tape_lens > 0) & (prev_act == actions) & is_idemp_act
+            valid_lens = (self.tape_lens < self.max_tape_len) & (~is_idemp_dup)
+        else:
+            valid_lens = self.tape_lens < self.max_tape_len
+
         tape_indices = torch.clamp(self.tape_lens, max=self.max_tape_len - 1).unsqueeze(1)
         self.action_tapes.scatter_(1, tape_indices, actions.to(torch.uint8).unsqueeze(1))
         self.tape_lens += valid_lens.int()

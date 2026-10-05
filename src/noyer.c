@@ -95,11 +95,56 @@ void apply_group_action(float* mat_a, float* mat_b, const float* gen, const floa
         matmul_fast(tmp, gen, mat_a, dim);
         memcpy(mat_a, tmp, dim * dim * sizeof(float));
     } else {
+        if (!gen_inv) return;
         matmul_fast(tmp, gen, mat_a, dim);
         matmul_fast(mat_a, tmp, gen_inv, dim);
         matmul_fast(tmp, gen, mat_b, dim);
         matmul_fast(mat_b, tmp, gen_inv, dim);
     }
+}
+
+static inline const float* get_gen_inv_safe(const ProblemDescriptor* prob, int op) {
+    if (!prob || op < 0 || op >= NUM_OPCODES) return NULL;
+    uint8_t inv_op = prob->inverse_table[op];
+    if (inv_op >= NUM_OPCODES || inv_op == NO_INVERSE) return NULL;
+    return prob->generators[inv_op];
+}
+
+int matrix_rank_approx(const float* mat, int dim, float tol) {
+    float a[MAX_COEFFS];
+    int total = dim * dim;
+    for (int i = 0; i < total; i++) a[i] = mat[i];
+    int rank = 0;
+    for (int col = 0; col < dim; col++) {
+        int pivot_row = rank;
+        float max_val = fabsf(a[pivot_row * dim + col]);
+        for (int row = rank + 1; row < dim; row++) {
+            float val = fabsf(a[row * dim + col]);
+            if (val > max_val) {
+                max_val = val;
+                pivot_row = row;
+            }
+        }
+        if (max_val <= tol) continue;
+        if (pivot_row != rank) {
+            for (int c = col; c < dim; c++) {
+                float tmp = a[rank * dim + c];
+                a[rank * dim + c] = a[pivot_row * dim + c];
+                a[pivot_row * dim + c] = tmp;
+            }
+        }
+        float pivot = a[rank * dim + col];
+        for (int row = rank + 1; row < dim; row++) {
+            float factor = a[row * dim + col] / pivot;
+            a[row * dim + col] = 0.0f;
+            for (int c = col + 1; c < dim; c++) {
+                a[row * dim + c] -= factor * a[rank * dim + c];
+            }
+        }
+        rank++;
+        if (rank == dim) break;
+    }
+    return rank;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,19 +234,47 @@ float loss_spectral_diagonal(const float* a, const float* b, int dim, float base
     return sum / (base_norm > 0.0f ? base_norm : (float)dim);
 }
 
+float loss_target_matrix(const float* s, const float* target, int dim, float base_norm) {
+    float sum = 0.0f;
+    int total = dim * dim;
+    for (int i = 0; i < total; i++) {
+        float diff = s[i] - target[i];
+        sum += diff * diff;
+    }
+    return sum / (base_norm > 0.0f ? base_norm : (float)dim);
+}
+
+float loss_subspace_containment(const float* s, const float* pi, int dim, float base_norm) {
+    float defect = 0.0f;
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            float pi_s = 0.0f;
+            for (int k = 0; k < dim; k++) {
+                pi_s += pi[i * dim + k] * s[k * dim + j];
+            }
+            float diff = s[i * dim + j] - pi_s;
+            defect += diff * diff;
+        }
+    }
+    return defect / (base_norm > 0.0f ? base_norm : (float)dim);
+}
+
 float compute_loss(LossMode mode, const float* a, const float* b, const float* target_mask, int dim, float base_norm) {
     switch (mode) {
-        case LOSS_LIE_SOLVABILITY:     return loss_lie_solvability(a, b, dim, base_norm);
-        case LOSS_SYMPLECTIC_IDENTITY: return loss_symplectic_identity(a, dim);
-        case LOSS_INVARIANT_SUBSPACE:  return loss_invariant_subspace(a, target_mask, dim);
-        case LOSS_SPECTRAL_DIAGONAL:   return loss_spectral_diagonal(a, b, dim, base_norm);
-        default:                       return loss_lie_solvability(a, b, dim, base_norm);
+        case LOSS_LIE_SOLVABILITY:      return loss_lie_solvability(a, b, dim, base_norm);
+        case LOSS_SYMPLECTIC_IDENTITY:  return loss_symplectic_identity(a, dim);
+        case LOSS_INVARIANT_SUBSPACE:   return loss_invariant_subspace(a, target_mask, dim);
+        case LOSS_SPECTRAL_DIAGONAL:    return loss_spectral_diagonal(a, b, dim, base_norm);
+        case LOSS_TARGET_MATRIX:        return loss_target_matrix(a, target_mask, dim, base_norm);
+        case LOSS_SUBSPACE_CONTAINMENT: return loss_subspace_containment(a, target_mask, dim, base_norm);
+        default:                        return loss_lie_solvability(a, b, dim, base_norm);
     }
 }
 
 float compute_total_loss(LossMode mode, const float* a, const float* b, const float* target_mask, int dim, float base_norm, float geo_weight, TransformType transform_type) {
     float defect = compute_loss(mode, a, b, target_mask, dim, base_norm);
     if (geo_weight <= 0.0f) return defect;
+    if (mode == LOSS_TARGET_MATRIX || mode == LOSS_SUBSPACE_CONTAINMENT) return defect;
     float geo = 0.0f;
     if (transform_type == TRANSFORM_LEFT_MULT) {
         geo = loss_symplectic_identity(a, dim);
@@ -231,17 +304,27 @@ float compute_log_candidate_delta(float current_loss, float cand_loss) {
 // ---------------------------------------------------------------------------
 // Online Peephole Word Rewriter
 // ---------------------------------------------------------------------------
-int peephole_push(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table) {
+int peephole_push_ex(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table, uint16_t idempotent_mask) {
     if (op == OP_NOOP) return 0;
-    if (*tape_len > 0 && op == inv_table[tape[*tape_len - 1]]) {
-        (*tape_len)--;
-        return -1;
+    if (*tape_len > 0) {
+        uint8_t prev = tape[*tape_len - 1];
+        if (prev == op && (idempotent_mask & (1 << op))) {
+            return 0; // Idempotent collapse: P^2 = P
+        }
+        if (inv_table && prev < NUM_OPCODES && inv_table[prev] != NO_INVERSE && inv_table[prev] == op) {
+            (*tape_len)--;
+            return -1; // Inverse pair cancellation: G * G_inv = I
+        }
     }
     if (*tape_len < max_len) {
         tape[(*tape_len)++] = op;
         return 1;
     }
     return 0;
+}
+
+int peephole_push(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table) {
+    return peephole_push_ex(tape, tape_len, max_len, op, inv_table, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +656,7 @@ bool go_explore_check_local_attractor(GoExploreArchive* archive, const ProblemDe
         memcpy(test_a, s_star_a, coeffs * sizeof(float));
         memcpy(test_b, s_star_b, coeffs * sizeof(float));
         apply_group_action(test_a, test_b, prob->generators[a],
-                           prob->generators[prob->inverse_table[a]], dim, tt);
+                           get_gen_inv_safe(prob, a), dim, tt);
         float l1 = compute_loss(lm, test_a, test_b, target_mask, dim, base_norm);
         if (a != OP_NOOP && l1 < min_neighbor_loss) min_neighbor_loss = l1;
         if (l1 < improvement_threshold) return false;
@@ -583,13 +666,13 @@ bool go_explore_check_local_attractor(GoExploreArchive* archive, const ProblemDe
         memcpy(test_a, s_star_a, coeffs * sizeof(float));
         memcpy(test_b, s_star_b, coeffs * sizeof(float));
         apply_group_action(test_a, test_b, prob->generators[a],
-                           prob->generators[prob->inverse_table[a]], dim, tt);
+                           get_gen_inv_safe(prob, a), dim, tt);
         for (int b = 1; b < NUM_OPCODES; b++) {
-            if (b == prob->inverse_table[a]) continue;
+            if (prob->inverse_table[a] != NO_INVERSE && b == prob->inverse_table[a]) continue;
             memcpy(test_a2, test_a, coeffs * sizeof(float));
             memcpy(test_b2, test_b, coeffs * sizeof(float));
             apply_group_action(test_a2, test_b2, prob->generators[b],
-                               prob->generators[prob->inverse_table[b]], dim, tt);
+                               get_gen_inv_safe(prob, b), dim, tt);
             float l2 = compute_loss(lm, test_a2, test_b2, target_mask, dim, base_norm);
             if (l2 < min_neighbor_loss) min_neighbor_loss = l2;
             if (l2 < improvement_threshold) return false;
@@ -674,7 +757,7 @@ void write_observation(Noyer* env, float current_loss, float loss_delta) {
             memcpy(cand_a, env->mat_a, d * d * sizeof(float));
             memcpy(cand_b, env->mat_b, d * d * sizeof(float));
             apply_group_action(cand_a, cand_b, env->problem->generators[k],
-                               env->problem->generators[env->problem->inverse_table[k]],
+                               get_gen_inv_safe(env->problem, k),
                                d, env->transform_type);
             float cand_l = compute_total_loss(env->loss_mode, cand_a, cand_b,
                                               env->problem->target_mask, d, env->base_norm,
@@ -728,7 +811,7 @@ void reset_instance_env(Noyer* env) {
             env->rng = (env->rng * 1664525u) + 1013904223u;
             int act = 1 + (int)((env->rng >> 16) % (NUM_OPCODES - 1));
             apply_group_action(env->mat_a, env->mat_b, env->problem->generators[act],
-                               env->problem->generators[env->problem->inverse_table[act]],
+                               get_gen_inv_safe(env->problem, act),
                                d, env->transform_type);
         }
         env->agent_tape_len = 0;
@@ -756,6 +839,20 @@ void reset_instance_env(Noyer* env) {
             env->prev_loss = compute_total_loss(env->loss_mode, env->mat_a, env->mat_b,
                                                 env->problem->target_mask, d, env->base_norm,
                                                 env->geo_weight, env->transform_type);
+        }
+    }
+    if (env->problem) {
+        if (env->singular_mask == 0) {
+            for (int k = 0; k < env->problem->num_opcodes; k++) {
+                if (matrix_rank_approx(env->problem->generators[k], d, 1e-4f) < d) {
+                    env->singular_mask |= (1 << k);
+                }
+            }
+        }
+        if (env->problem->algebra_type == ALGEBRA_MONOID) {
+            env->current_rank = (uint8_t)matrix_rank_approx(env->mat_a, d, 1e-4f);
+        } else {
+            env->current_rank = (uint8_t)d;
         }
     }
     sync_agent_buffers(env);
@@ -803,6 +900,20 @@ void c_reset(Noyer* env) {
     env->prev_loss = compute_total_loss(env->loss_mode, env->mat_a, env->mat_b,
                                         env->problem->target_mask, env->dim, env->base_norm,
                                         env->geo_weight, env->transform_type);
+    if (env->problem) {
+        if (env->singular_mask == 0) {
+            for (int k = 0; k < env->problem->num_opcodes; k++) {
+                if (matrix_rank_approx(env->problem->generators[k], env->dim, 1e-4f) < env->dim) {
+                    env->singular_mask |= (1 << k);
+                }
+            }
+        }
+        if (env->problem->algebra_type == ALGEBRA_MONOID) {
+            env->current_rank = (uint8_t)matrix_rank_approx(env->mat_a, env->dim, 1e-4f);
+        } else {
+            env->current_rank = (uint8_t)env->dim;
+        }
+    }
     sync_agent_buffers(env);
     write_observation_full(env, env->prev_loss, 0.0f);
 }
@@ -813,11 +924,26 @@ void c_step(Noyer* env) {
     if (action < 0 || action >= NUM_OPCODES) action = OP_NOOP;
     env->last_action = action;
 
+    const float* gen_inv = get_gen_inv_safe(env->problem, action);
     apply_group_action(env->mat_a, env->mat_b, env->problem->generators[action],
-                       env->problem->generators[env->problem->inverse_table[action]],
-                       env->dim, env->transform_type);
-    peephole_push(env->agent_tape, &env->agent_tape_len, sizeof(env->agent_tape),
-                  (uint8_t)action, env->problem->inverse_table);
+                       gen_inv, env->dim, env->transform_type);
+
+    uint16_t idemp_mask = env->problem ? env->problem->idempotent_mask : 0;
+    const uint8_t* inv_tbl = env->problem ? env->problem->inverse_table : NULL;
+    peephole_push_ex(env->agent_tape, &env->agent_tape_len, sizeof(env->agent_tape),
+                     (uint8_t)action, inv_tbl, idemp_mask);
+
+    // High-performance selective rank check:
+    // Only recompute rank if action is singular AND problem is ALGEBRA_MONOID
+    bool rank_collapsed = false;
+    if (env->problem && env->problem->algebra_type == ALGEBRA_MONOID) {
+        if ((env->singular_mask & (1 << action)) != 0) {
+            env->current_rank = (uint8_t)matrix_rank_approx(env->mat_a, env->dim, 1e-4f);
+        }
+        if (env->problem->target_rank > 0 && env->current_rank < env->problem->target_rank) {
+            rank_collapsed = true;
+        }
+    }
 
     float defect_loss = compute_loss(env->loss_mode, env->mat_a, env->mat_b,
                                      env->problem->target_mask, env->dim, env->base_norm);
@@ -827,23 +953,23 @@ void c_step(Noyer* env) {
 
     bool diverged = !(defect_loss >= 0.0f && defect_loss <= 100.0f) || !(current_loss >= 0.0f && current_loss <= 1000.0f);
     bool board_jam = (!diverged) && is_manifold_dilated(env->mat_a, env->dim, env->base_norm);
-    bool solved = (!diverged) && (!board_jam) && (defect_loss < env->solve_threshold);
+    bool solved = (!diverged) && (!board_jam) && (!rank_collapsed) && (defect_loss < env->solve_threshold);
 
     // Lookahead bypass for instance mode
-    if (!diverged && !board_jam && !solved && !env->is_scaffolding && env->problem && env->problem->is_instance) {
+    if (!diverged && !board_jam && !rank_collapsed && !solved && !env->is_scaffolding && env->problem && env->problem->is_instance) {
         float cand_a[MAX_COEFFS], cand_b[MAX_COEFFS];
         int d = env->dim;
         for (int k = 0; k < NUM_OPCODES; k++) {
             memcpy(cand_a, env->mat_a, d * d * sizeof(float));
             memcpy(cand_b, env->mat_b, d * d * sizeof(float));
             apply_group_action(cand_a, cand_b, env->problem->generators[k],
-                               env->problem->generators[env->problem->inverse_table[k]],
+                               get_gen_inv_safe(env->problem, k),
                                d, env->transform_type);
             float cand_defect = compute_loss(env->loss_mode, cand_a, cand_b,
                                              env->problem->target_mask, d, env->base_norm);
             if (cand_defect < env->solve_threshold) {
-                peephole_push(env->agent_tape, &env->agent_tape_len, sizeof(env->agent_tape),
-                              (uint8_t)k, env->problem->inverse_table);
+                peephole_push_ex(env->agent_tape, &env->agent_tape_len, sizeof(env->agent_tape),
+                                 (uint8_t)k, inv_tbl, idemp_mask);
                 solved = true;
                 break;
             }
@@ -851,10 +977,10 @@ void c_step(Noyer* env) {
     }
 
     bool tape_overflow = (env->agent_tape_len >= MAX_TAPE_LEN);
-    bool truncated = (!diverged) && (!board_jam) && (!solved) && (env->tick >= env->max_steps || tape_overflow);
-    bool terminated = (diverged || board_jam || solved || truncated);
+    bool truncated = (!diverged) && (!board_jam) && (!rank_collapsed) && (!solved) && (env->tick >= env->max_steps || tape_overflow);
+    bool terminated = (diverged || board_jam || rank_collapsed || solved || truncated);
 
-    if (!diverged && !board_jam && !env->is_scaffolding && env->archive && env->archive->enabled && env->problem && env->problem->is_instance) {
+    if (!diverged && !board_jam && !rank_collapsed && !env->is_scaffolding && env->archive && env->archive->enabled && env->problem && env->problem->is_instance) {
         go_explore_try_insert(env->archive, env->mat_a, env->mat_b, defect_loss,
                               env->agent_tape, (uint16_t)env->agent_tape_len,
                               env->dim, (uint32_t)env->tick);
@@ -867,6 +993,11 @@ void c_step(Noyer* env) {
         env->terminals[0] = 1.0f;
     } else if (board_jam) {
         step_rew = BOARD_JAM_PENALTY;
+        env->terminals[0] = 1.0f;
+    } else if (rank_collapsed) {
+        // Option A: Absorbing Black Hole Trap penalty and termination
+        float deficit = (float)(env->problem->target_rank - env->current_rank);
+        step_rew = -5.0f - deficit;
         env->terminals[0] = 1.0f;
     } else {
         step_rew = compute_log_ratio_reward(env->prev_loss, current_loss, env->step_penalty);
@@ -944,6 +1075,8 @@ void init_noyer_env(Noyer* env, int benchmark, int dim, int max_steps, float lam
     env->geo_weight = DEFAULT_GEO_WEIGHT;
     env->scaffolding_ratio = 0.0f;
     env->is_scaffolding = false;
+    env->current_rank = (uint8_t)env->dim;
+    env->singular_mask = 0;
     env->client = NULL;
     env->archive = NULL;
     memset(&env->log, 0, sizeof(Log));
@@ -1125,7 +1258,7 @@ int noyer_vec_check_local_attractor(NoyerVec* vec, float* out_mat_a, float* out_
         memcpy(cand_a, best_cell->mat_a, d * d * sizeof(float));
         memcpy(cand_b, best_cell->mat_b, d * d * sizeof(float));
         apply_group_action(cand_a, cand_b, GLOBAL_PROBLEM.generators[op],
-                           GLOBAL_PROBLEM.generators[GLOBAL_PROBLEM.inverse_table[op]],
+                           get_gen_inv_safe(&GLOBAL_PROBLEM, op),
                            d, (TransformType)GLOBAL_PROBLEM.transform_type);
         float l = compute_loss((LossMode)GLOBAL_PROBLEM.loss_mode, cand_a, cand_b,
                                GLOBAL_PROBLEM.target_mask, d, GLOBAL_PROBLEM.base_norm);

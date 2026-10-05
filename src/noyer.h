@@ -82,6 +82,13 @@ enum {
     OP_8 = 8, OP_9 = 9, OP_10 = 10, OP_11 = 11, OP_12 = 12, OP_13 = 13, OP_14 = 14
 };
 
+#define NO_INVERSE 255
+
+typedef enum {
+    ALGEBRA_GROUP  = 0,
+    ALGEBRA_MONOID = 1
+} AlgebraType;
+
 extern const uint8_t INVERSE_TABLE_SOLVABLE[NUM_OPCODES];
 extern const uint8_t INVERSE_TABLE_SYMPLECTIC[NUM_OPCODES];
 
@@ -91,10 +98,12 @@ typedef enum {
 } TransformType;
 
 typedef enum {
-    LOSS_LIE_SOLVABILITY     = 0,
-    LOSS_SYMPLECTIC_IDENTITY = 1,
-    LOSS_INVARIANT_SUBSPACE  = 2,
-    LOSS_SPECTRAL_DIAGONAL   = 3
+    LOSS_LIE_SOLVABILITY      = 0,
+    LOSS_SYMPLECTIC_IDENTITY  = 1,
+    LOSS_INVARIANT_SUBSPACE   = 2,
+    LOSS_SPECTRAL_DIAGONAL    = 3,
+    LOSS_TARGET_MATRIX        = 4,
+    LOSS_SUBSPACE_CONTAINMENT = 5
 } LossMode;
 
 #define TELEM_LAMBDA          0
@@ -156,7 +165,10 @@ typedef struct __attribute__((aligned(64))) {
     uint8_t num_opcodes;
     uint8_t benchmark_id;
     uint8_t is_instance;
-    uint8_t reserved[5];
+    uint8_t algebra_type;
+    uint8_t target_rank;
+    uint8_t reserved0;
+    uint16_t idempotent_mask;
 
     uint8_t inverse_table[NUM_OPCODES];
     uint8_t pad0;
@@ -280,6 +292,9 @@ typedef struct Env {
     float trunc_loss_cap;
     float geo_weight;
 
+    uint8_t current_rank;
+    uint16_t singular_mask;
+
     Client* client;
 } Env;
 typedef struct Env Noyer;
@@ -302,6 +317,7 @@ void matmul_d(double* out, const double* a, const double* b, int dim);
 void mat_identity_f(float* m, int dim);
 void mat_identity_d(double* m, int dim);
 void apply_group_action(float* mat_a, float* mat_b, const float* gen, const float* gen_inv, int dim, TransformType transform_type);
+int matrix_rank_approx(const float* mat, int dim, float tol);
 
 static inline void matmul_fast(float* restrict out, const float* restrict a, const float* restrict b, int dim) {
 #if defined(__AVX2__) && defined(__FMA__)
@@ -319,6 +335,8 @@ float symplectic_defect_sq(const float* s, int dim);
 float loss_symplectic_identity(const float* s, int dim);
 float loss_invariant_subspace(const float* s, const float* pi, int dim);
 float loss_spectral_diagonal(const float* a, const float* b, int dim, float base_norm);
+float loss_target_matrix(const float* s, const float* target, int dim, float base_norm);
+float loss_subspace_containment(const float* s, const float* pi, int dim, float base_norm);
 float compute_loss(LossMode mode, const float* a, const float* b, const float* target_mask, int dim, float base_norm);
 float compute_total_loss(LossMode mode, const float* a, const float* b, const float* target_mask, int dim, float base_norm, float geo_weight, TransformType transform_type);
 bool is_manifold_dilated(const float* s, int dim, float base_norm);
@@ -327,6 +345,7 @@ float compute_log_candidate_delta(float current_loss, float cand_loss);
 
 // Peephole Rewriter
 int peephole_push(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table);
+int peephole_push_ex(uint8_t* tape, int* tape_len, int max_len, uint8_t op, const uint8_t* inv_table, uint16_t idempotent_mask);
 
 // Problem Loading & Synthetic Generators
 bool load_problem_descriptor(const char* filename);

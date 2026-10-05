@@ -154,6 +154,40 @@ def discover_group_relations(
             ):
                 triple_reductions[(a_op, b_op, c_op)] = d_i
 
+    # Absorbing Zero Element Detection: 0 matrix or Z @ G == Z and G @ Z == Z for all G
+    zero_op: int | None = None
+    for i in range(N):
+        if np.max(np.abs(gens_tensor[i])) < tol:
+            zero_op = i
+            break
+    if zero_op is None:
+        for i in range(N):
+            is_absorbing = True
+            for j in range(N):
+                if np.max(np.abs(gens_tensor[i] @ gens_tensor[j] - gens_tensor[i])) >= tol:
+                    is_absorbing = False
+                    break
+                if np.max(np.abs(gens_tensor[j] @ gens_tensor[i] - gens_tensor[i])) >= tol:
+                    is_absorbing = False
+                    break
+            if is_absorbing:
+                zero_op = i
+                break
+
+    # Idempotent Detection: G @ G == G (non-identity)
+    idempotents: set[int] = set()
+    for i in range(N):
+        if i == identity_op:
+            continue
+        if np.max(np.abs(gens_tensor[i] @ gens_tensor[i] - gens_tensor[i])) < tol:
+            idempotents.add(i)
+
+    # Singular Generators Detection: det(G) == 0
+    singular_generators: set[int] = set()
+    for i in range(N):
+        if abs(float(np.linalg.det(gens_tensor[i]))) < tol:
+            singular_generators.add(i)
+
     return {
         "orders": orders,
         "inverses": inverses,
@@ -164,6 +198,9 @@ def discover_group_relations(
         "order3_cycles": order3_cycles,
         "triple_reductions": triple_reductions,
         "identity_op": identity_op,
+        "zero_op": zero_op,
+        "idempotents": sorted(idempotents),
+        "singular_generators": sorted(singular_generators),
     }
 
 
@@ -204,6 +241,9 @@ class GroupTermRewriter:
             "triple_reductions", {}
         )
         self.identity_op: int | None = self.relations.get("identity_op")
+        self.zero_op: int | None = self.relations.get("zero_op")
+        self.idempotents: set[int] = set(self.relations.get("idempotents", []))
+        self.singular_generators: set[int] = set(self.relations.get("singular_generators", []))
         self.eye = np.eye(self.dim, dtype=np.float64)
 
     @classmethod
@@ -220,7 +260,7 @@ class GroupTermRewriter:
             else:
                 gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
 
-        cached_rel = spec_data.get("group_relations")
+        cached_rel = spec_data.get("group_relations") or spec_data.get("monoid_relations")
         return cls(gens, dim, relations=cached_rel)
 
     def get_word_matrix(self, word: list[int]) -> np.ndarray:
@@ -250,6 +290,8 @@ class GroupTermRewriter:
         """
         Applies confluent rewrite rules until reaching an algebraic fixed point:
         - Removes identity tokens
+        - Collapses absorbing zero elements (w -> [zero_op])
+        - Collapses idempotent runs (P^k -> P for k >= 2)
         - Cancels adjacent inverses (g * g_inv -> epsilon)
         - Torsion modding (g^p -> epsilon, g^k -> g^{k mod p})
         - Pair reductions (g_a * g_b -> g_c)
@@ -274,11 +316,43 @@ class GroupTermRewriter:
                     changed = True
                     continue
 
-            # 2. Adjacent inverse cancellation
+            # 2. Absorbing zero element collapse
+            if self.zero_op is not None and self.zero_op in cur:
+                if len(cur) > 1:
+                    cur = [self.zero_op]
+                    changed = True
+                    continue
+
+            # 3. Idempotent collapse: P^k -> P (for k >= 2)
             i = 0
             new_w = []
             while i < len(cur):
-                if i + 1 < len(cur) and self.inverses.get(cur[i]) == cur[i + 1]:
+                if cur[i] in self.idempotents:
+                    new_w.append(cur[i])
+                    j = i + 1
+                    while j < len(cur) and cur[j] == cur[i]:
+                        j += 1
+                    if j > i + 1:
+                        changed = True
+                    i = j
+                else:
+                    new_w.append(cur[i])
+                    i += 1
+            if changed:
+                cur = new_w
+                continue
+
+            # 4. Adjacent inverse cancellation
+            i = 0
+            new_w = []
+            while i < len(cur):
+                inv_target = self.inverses.get(cur[i])
+                if (
+                    i + 1 < len(cur)
+                    and inv_target is not None
+                    and inv_target not in (255, -1)
+                    and inv_target == cur[i + 1]
+                ):
                     i += 2
                     changed = True
                 else:
@@ -288,7 +362,7 @@ class GroupTermRewriter:
                 cur = new_w
                 continue
 
-            # 3. Torsion / Order modding on consecutive identical opcodes
+            # 5. Torsion / Order modding on consecutive identical opcodes
             i = 0
             new_w = []
             while i < len(cur):
@@ -470,3 +544,14 @@ class GroupTermRewriter:
         else:
             discrete_set = set(discrete_skeleton_opcodes)
         return [op for op in word if op in discrete_set]
+
+
+discover_monoid_relations = discover_group_relations
+
+
+class MonoidTermRewriter(GroupTermRewriter):
+    """
+    Term Rewriting System for monoids and semigroups (supporting idempotents and non-invertible elements).
+    """
+
+    pass
