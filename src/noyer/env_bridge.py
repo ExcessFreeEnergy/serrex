@@ -264,6 +264,8 @@ class NoyerVecEnv:
 
     def get_first_winning_tape(self) -> list[int] | None:
         """Returns the action tape of the first winning environment, or None."""
+        if self._vec is None or not hasattr(self, "np_win") or self.np_win is None:
+            return None
         win_indices = np.where(self.np_win > 0)[0]
         if len(win_indices) == 0:
             return None
@@ -276,6 +278,8 @@ class NoyerVecEnv:
 
     def get_best_archive_tape(self) -> list[int]:
         """Returns the action tape of the best archive cell or winning environment."""
+        if self._vec is None:
+            return []
         attractor = self.check_local_attractor()
         if attractor and attractor.get("tape"):
             return attractor["tape"]
@@ -289,6 +293,8 @@ class NoyerVecEnv:
         Sweeps 1-hop (15) and 2-hop (225) discrete neighbors around the best Go-Explore milestone
         to verify if it is an unshakeable discrete local attractor.
         """
+        if self._vec is None:
+            return None
         coeffs = self.dim * self.dim
         mat_a_buf = (ctypes.c_float * coeffs)()
         mat_b_buf = (ctypes.c_float * coeffs)()
@@ -350,6 +356,17 @@ class NoyerVecEnv:
         if hasattr(self, "_vec") and self._vec:
             self._lib.noyer_vec_destroy(self._vec)
             self._vec = None
+        self.np_obs = None
+        self.np_act = None
+        self.np_rew = None
+        self.np_term = None
+        self.np_win = None
+        self.np_win_tapes = None
+        self.np_win_tape_lens = None
+        self.obs_tensor = None
+        self.act_tensor = None
+        self.rew_tensor = None
+        self.term_tensor = None
 
     def __del__(self):
         self.close()

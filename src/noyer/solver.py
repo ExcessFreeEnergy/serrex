@@ -197,15 +197,6 @@ def solve_instance(
     Returns:
         Verification report dictionary.
     """
-    if device_str is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(device_str)
-
-    if torch.cuda.is_available():
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-
     spec_dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8))) if spec_data else 8
 
     if backend == "auto":
@@ -225,6 +216,19 @@ def solve_instance(
             f"C backend canceled: problem dimension d={spec_dim} exceeds maximum C dimension (16). "
             f"Anything with d > 16 must run on GPU using the CUDA backend."
         )
+
+    if device_str is None:
+        # CUDA is universal default if available; only pure C backend defaults to CPU if device not explicitly set
+        if backend == "c":
+            device = torch.device("cpu")
+        else:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device_str)
+
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
     if num_envs is None:
         if use_cuda_env:
@@ -499,7 +503,11 @@ def solve_instance(
             target_mb_size = (
                 32768
                 if effective_depth >= 12
-                else (131072 if (device.type == "cuda" and batch_size >= 1_000_000) else 32768)
+                else (
+                    131072
+                    if (device.type == "cuda" and batch_size >= 500_000)
+                    else (65536 if (device.type == "cuda" and batch_size >= 250_000) else 32768)
+                )
             )
             num_minibatches = max(4, min(32, batch_size // target_mb_size))
             minibatch_size = max(1, batch_size // num_minibatches)
@@ -507,7 +515,7 @@ def solve_instance(
             p_loss_epoch = torch.zeros(1, device=device)
             v_loss_epoch = torch.zeros(1, device=device)
             ent_epoch = torch.zeros(1, device=device)
-            ppo_epochs = 1 if (device.type == "cuda" and batch_size >= 1_000_000) else 2
+            ppo_epochs = 1 if (device.type == "cuda" and batch_size >= 500_000) else 2
             use_autocast = enable_amp and (device.type == "cuda")
 
             for _ in range(ppo_epochs):
@@ -669,8 +677,15 @@ def solve_instance(
                     refutation_report = obstruction_report
                     tui_stats["status_override"] = "REFUTED (OBSTRUCTION)"
 
-    finally:
-        vec.close()
+        # Retrieve the true optimal trajectory while environment is still active
+        raw_tape: list[int] = []
+        if hasattr(vec, "get_best_archive_tape"):
+            raw_tape = vec.get_best_archive_tape()
+        if not raw_tape and winning_tape:
+            raw_tape = winning_tape
+        elif not raw_tape and attractor and attractor.get("tape"):
+            raw_tape = attractor["tape"]
+
         if should_track:
             if not exp_series.get("agent_steps"):
                 elapsed = time.time() - start_time
@@ -706,6 +721,8 @@ def solve_instance(
                 f_run.write("[metrics]\n")
                 for mk, mv in exp_series.items():
                     f_run.write(f"{mk} = {','.join(map(str, mv))}\n")
+    finally:
+        vec.close()
 
     if solved and console is not None:
         console.print(
@@ -719,14 +736,9 @@ def solve_instance(
             save_certificate_report(refutation_report, certificate_out)
         return refutation_report
 
-    # Retrieve the true optimal trajectory from the Go-Explore archive / global best tracker
-    raw_tape: list[int] = []
-    if hasattr(vec, "get_best_archive_tape"):
-        raw_tape = vec.get_best_archive_tape()
-    if not raw_tape and winning_tape:
-        raw_tape = winning_tape
-    elif not raw_tape and attractor and attractor.get("tape"):
-        raw_tape = attractor["tape"]
+    # Sanitize raw trajectory against spec inverse table bounds
+    inv_table_len = len(spec_data.get("inverse_table", [])) or 19
+    raw_tape = [int(op) for op in raw_tape if 0 < int(op) < inv_table_len]
 
     # Canonicalize raw trajectory with Abstract Term Rewriting System (TRS)
     canonical_tape = list(raw_tape)
@@ -749,6 +761,8 @@ def solve_instance(
 
     # Replay verification in double precision (np.float64)
     report = verify_certificate(spec_data, winning_tape)
+    report["sps"] = sps
+    report["total_steps"] = global_step
     if irreducible_skel:
         report["extracted_cnot_skeleton"] = irreducible_skel
 
@@ -776,6 +790,7 @@ def solve_instance(
                 spec_data=spec_data,
                 num_starts=num_starts,
                 max_iter=max_iter,
+                device=str(device),
             )
             report["continuous_variety"] = cont_res
             if cont_res.get("exact_synthesis"):

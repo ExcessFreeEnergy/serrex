@@ -44,9 +44,9 @@ def simplify_word(
     while changed:
         stack: list[int] = []
         for op in current:
-            if op == 0:
+            if op <= 0 or op >= len(inv_table):
                 continue
-            if stack and inv_table[stack[-1]] == op:
+            if stack and 0 <= stack[-1] < len(inv_table) and inv_table[stack[-1]] == op:
                 stack.pop()
             else:
                 stack.append(op)

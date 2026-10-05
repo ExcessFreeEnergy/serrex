@@ -348,17 +348,26 @@ def certify_topological_variety_bounds(
     results: list[dict[str, Any]] = []
     chunksize = max(1, total_classes // (num_workers * 4))
 
-    with mp.Pool(
-        processes=num_workers,
-        initializer=_init_worker,
-        initargs=(target_mat, gens, spec, basis),
-    ) as pool:
-        for i, res in enumerate(
-            pool.imap_unordered(_worker_eval_skeleton, worker_args, chunksize=chunksize)
-        ):
+    if num_workers <= 1:
+        _init_worker(target_mat, gens, spec, basis)
+        for i, args in enumerate(worker_args):
+            res = _worker_eval_skeleton(args)
             results.append(res)
             if progress_callback is not None:
                 progress_callback(i + 1, total_classes, res)
+    else:
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(
+            processes=num_workers,
+            initializer=_init_worker,
+            initargs=(target_mat, gens, spec, basis),
+        ) as pool:
+            for i, res in enumerate(
+                pool.imap_unordered(_worker_eval_skeleton, worker_args, chunksize=chunksize)
+            ):
+                results.append(res)
+                if progress_callback is not None:
+                    progress_callback(i + 1, total_classes, res)
 
     opt_duration = time.time() - t0_opt
 

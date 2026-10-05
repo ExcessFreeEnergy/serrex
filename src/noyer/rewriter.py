@@ -230,6 +230,8 @@ class GroupTermRewriter:
         """
         M = self.eye.copy()
         for op in word:
+            if op not in self.gens:
+                continue
             M = self.gens[op] @ M
         return M
 

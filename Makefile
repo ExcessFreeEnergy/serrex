@@ -126,6 +126,7 @@ test: all build_test_fixtures $(TEST_BINS)
 	@echo "Running test_putnam_1986_b6..."
 	./$(BIN_DIR)/test_putnam_1986_b6
 	@uv run python tests/test_deep_horizon.py
+	@uv run python -m unittest discover tests/
 	@echo "All tests passed successfully!"
 
 lint-c:
