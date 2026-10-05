@@ -10,7 +10,6 @@ from pathlib import Path
 import torch
 
 from noyer.cuda_env import NoyerCudaVecEnv
-from noyer.env_bridge import NoyerVecEnv
 
 
 class TestLookaheadAndScaffolding(unittest.TestCase):
@@ -75,29 +74,6 @@ class TestLookaheadAndScaffolding(unittest.TestCase):
         self.assertEqual(any_win, 0)
         self.assertEqual(int(env.win_buf.sum().item()), 0)
         self.assertIsNone(env.winning_tape)
-
-    def test_c_vec_env_scaffolding_abi(self):
-        """Verify C vector environment correctly accepts scaffolding_ratio via ctypes ABI."""
-        num_envs = 32
-        vec = NoyerVecEnv(
-            num_envs=num_envs,
-            bin_path=self.bin_path,
-            num_threads=2,
-            enable_archive=False,
-            scaffolding_ratio=0.5,
-        )
-        self.assertEqual(vec.scaffolding_ratio, 0.5)
-        obs = vec.reset()
-        self.assertEqual(obs.shape[0], num_envs)
-
-        # Step 3 times
-        actions = torch.zeros(num_envs, dtype=torch.long)
-        for _ in range(3):
-            next_obs, rew, _term, _win = vec.step(actions)
-            self.assertEqual(next_obs.shape[0], num_envs)
-            self.assertTrue(torch.isfinite(rew).all())
-
-        vec.close()
 
 
 if __name__ == "__main__":

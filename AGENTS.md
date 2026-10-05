@@ -19,7 +19,7 @@ This document defines core operational constraints and rules that all AI coding 
 ## 2. Self-Sufficient & Isolated Repository
 
 - **Noyer is 100% Self-Sufficient**: All source code, build scripts, environments, and tests reside entirely within `/home/gauss/code/noyer`.
-- **Submodules**: `vendor/pufferlib` is the official Git submodule tracking PufferLib 5.0. Do not duplicate or copy PufferLib files outside this submodule.
+- **Dependencies**: `vendor/raylib` provides static Raylib 5.5 for the retro Atari-2600 UI.
 - **Reference Directories are Read-Only**: External repositories or sibling directories outside `/home/gauss/code/noyer` are available **strictly for read-only reference**.
 - **No External Linking or Cross-Directory Execution**:
   - NEVER execute commands inside external directories.
@@ -32,25 +32,28 @@ This document defines core operational constraints and rules that all AI coding 
 
 - **Source Code vs. Generated Artifacts**:
   - The repository source tree contains **only framework files** and **canonical mathematical problem definitions in JSON** (`problems/*.json`).
-  - All generated artifacts—including compiled binaries (`build/bin/`), shared libraries (`build/lib/`), intermediate C files (`*.c`), binary problem descriptors (`*.bin`), neural network checkpoints/models (`*.pt`, `*.pth`, `*.onnx`), and proof certificate reports (`*_certificate.json`)—belong strictly in the `build/` directory (e.g., `build/problems/`).
+  - All generated artifacts—including compiled binaries (`build/bin/`), shared libraries (`build/lib/`), intermediate C files (`*.c`), binary problem descriptors (`*.bin`, `*.gui.bin`), and proof certificate reports (`*_certificate.json`)—belong strictly in the `build/` directory (e.g., `build/problems/`).
 - **Never Commit Generated Artifacts**:
-  - Binary descriptors (`.bin`), compiled executables, generated problem C structs (`.c` in `problems/`), and model weights must **NEVER** be committed or added to git source control.
+  - Binary descriptors (`.bin`), compiled executables, generated problem C structs (`.c` in `problems/`), and certificate reports must **NEVER** be committed or added to git source control.
   - Verify `git status` before committing to ensure no compiled binaries or generated problem code are staged.
 
 ---
 
 ## 4. Single-Command Problem Solving Pipeline
 
-To compile, train, and certify mathematical problems:
+To compile, search, and certify mathematical problems:
 ```bash
 # One-shot solve arbitrary JSON problem specification:
 uv run noyer solve problems/<problem_name>.json
 
-# Standalone compilation to build/problems/ (no training):
+# Standalone compilation to build/problems/:
 uv run noyer compile problems/<problem_name>.json
+
+# High-throughput Tensor Core Cayley expansion benchmark:
+uv run noyer bench
 ```
 
 All test binaries and fixtures must be built dynamically via:
 ```bash
-make build_test_fixtures && make test
+make test
 ```

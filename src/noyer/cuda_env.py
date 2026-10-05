@@ -832,6 +832,12 @@ class NoyerCudaVecEnv:
             self.action_tapes.scatter_(1, bypass_indices, new_tape_vals)
             self.tape_lens += (bypass_mask & (self.tape_lens < self.max_tape_len)).int()
 
+        if legitimate_solved.any() and self.winning_tape is None:
+            win_indices = torch.where(legitimate_solved)[0]
+            first_idx = int(win_indices[0].item())
+            length = int(self.tape_lens[first_idx].item())
+            self.winning_tape = self.action_tapes[first_idx, :length].tolist()
+
         # Optimistic Go-Explore archive insertion (pure tensor operations)
         if getattr(self, "is_instance", 0) == 1 and self.enable_archive:
             valid = (
@@ -939,7 +945,7 @@ class NoyerCudaVecEnv:
         self.prev_loss.copy_(current_loss)
         self._write_observations(current_loss, loss_delta, cand_deltas)
 
-        return self.obs_buf, self.rew_buf, self.term_buf, 0
+        return self.obs_buf, self.rew_buf, self.term_buf, (1 if legitimate_solved.any() else 0)
 
     @property
     def min_loss(self) -> float:

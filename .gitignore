@@ -10,9 +10,10 @@ __pycache__/
 *.o
 *.so
 *.a
-bin/
-lib/
+/bin/
+/lib/
 build/
+!vendor/raylib/lib/libraylib.a
 
 # Mathematical problem generated artifacts (c, bin, models, certificates)
 problems/*.c

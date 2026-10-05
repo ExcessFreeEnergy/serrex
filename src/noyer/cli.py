@@ -80,18 +80,19 @@ def solve_single_problem(
             )
 
     # Pre-Flight Geodesic Bound Validation
-    req_steps = args.horizon if (args.horizon is not None) else int(meta.get("max_steps", 64))
+    req_steps = (
+        args.horizon
+        if (args.horizon is not None)
+        else getattr(args, "max_depth", int(meta.get("max_steps", 64)))
+    )
     preflight_info = preflight_check(meta, requested_max_steps=req_steps)
     auto_scale = getattr(args, "auto_scale_horizon", True)
     if auto_scale:
         effective_max_steps = preflight_info["effective_max_steps"]
         meta["max_steps"] = effective_max_steps
-        problem_horizon = (
-            max(args.horizon, effective_max_steps) if args.horizon is not None else None
-        )
+        effective_depth = max(req_steps, effective_max_steps)
     else:
-        effective_max_steps = req_steps
-        problem_horizon = args.horizon
+        effective_depth = req_steps
 
     if not is_batch and not getattr(args, "quiet", False):
         console.print(format_preflight_panel(preflight_info))
@@ -104,16 +105,10 @@ def solve_single_problem(
         else str(certs_dir / f"{name}_certificate.json")
     )
 
-    backend_name = getattr(args, "backend", "auto")
-    is_gpu = backend_name == "cuda" or (backend_name == "auto" and torch.cuda.is_available())
-    display_envs = args.envs
-    if display_envs is None:
-        display_envs = 4096 if (is_gpu and dim >= 64) else (8192 if is_gpu else 1024)
-
+    beam_w = getattr(args, "beam_width", 16384)
     if not is_batch:
-        backend_desc = "CUDA Tensor Core GPU" if is_gpu else "OpenMP CPU"
         console.print(
-            f"[2/3] Launching vectorized RL solver ({display_envs} parallel environments, Backend: {backend_desc}, Arch: {args.arch})..."
+            f"[2/3] Launching Cayley Graph Search Swarm (Beam Width: {beam_w:,}, Device: {args.device or 'cuda'})..."
         )
 
     t0 = time.time()
@@ -121,32 +116,14 @@ def solve_single_problem(
         report = solve_instance(
             bin_path=bin_path,
             spec_data=meta,
-            total_timesteps=args.timesteps,
-            num_envs=display_envs,
-            horizon=problem_horizon,
-            num_threads=args.threads,
-            arch=args.arch,
-            depth=args.depth,
-            hidden_dim=args.hidden_dim,
-            enable_archive=not args.no_archive,
-            archive_reset_prob=args.archive_reset_prob,
-            stagnation_patience=args.stagnation_patience,
-            enable_counterexample=not args.no_counterexample,
-            device_str=args.device,
-            quiet=args.quiet,
+            beam_width=beam_w,
+            max_depth=effective_depth,
+            timeout=getattr(args, "timeout", 30.0),
+            archive_ratio=getattr(args, "archive_ratio", 0.20),
+            stagnation_limit=getattr(args, "stagnation_limit", 3),
+            quiet=getattr(args, "quiet", False),
             certificate_out=cert_out,
-            track=getattr(args, "track", False),
-            experiment_name=getattr(args, "experiment", None),
-            logdir=getattr(args, "logdir", "experiments"),
-            backend=getattr(args, "backend", "auto"),
-            scaffolding_ratio=getattr(args, "scaffolding_ratio", 0.0),
-            max_dilation=getattr(args, "max_dilation", 10.0),
-            enable_lookahead=getattr(args, "lookahead", True),
-            geo_weight=getattr(args, "geo_weight", 0.05),
-            enable_compile=getattr(args, "compile", True),
-            enable_amp=getattr(args, "amp", True),
-            max_skeleton_bridges=getattr(args, "max_skeleton_bridges", None),
-            bridge_penalty=getattr(args, "bridge_penalty", 0.0),
+            device=getattr(args, "device", None),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -281,11 +258,6 @@ def launch_gui_playback(
     report: dict[str, Any] | None = None,
     word: str | None = None,
     cert_path: str | None = None,
-    policy_path: str | None = None,
-    mode: str = "cert",
-    sample: bool = False,
-    temperature: float = 1.0,
-    max_steps: int = 64,
     autoplay: bool = False,
     fps: int = 60,
     smoke_test: bool = False,
@@ -320,74 +292,14 @@ def launch_gui_playback(
                 trajectory_actions.append(int(tok))
 
     # 2. Replay report object (e.g. from noyer solve --render)
-    elif report and mode != "policy":
+    elif report:
         if report.get("certificate_word"):
             trajectory_actions = [int(x) for x in report["certificate_word"]]
         elif report.get("trajectory"):
             trajectory_actions = [int(s["action"]) for s in report["trajectory"] if "action" in s]
 
-    # 3. Policy mode rollout
-    if not trajectory_actions and mode == "policy":
-        resolved_policy = None
-        if policy_path:
-            candidates = [
-                Path(policy_path),
-                Path("build/checkpoints") / Path(policy_path).name,
-                Path("build/checkpoints") / f"{spec_path.stem}_policy.pt",
-                Path("build/checkpoints") / f"{name}_policy.pt",
-            ]
-            for cand in candidates:
-                if cand.exists() and cand.is_file():
-                    resolved_policy = cand
-                    break
-        else:
-            candidates = [
-                Path("build/checkpoints") / f"{name}_policy.pt",
-                Path("build/checkpoints") / f"{spec_path.stem}_policy.pt",
-            ]
-            candidates.extend(Path("build/checkpoints").glob(f"*{name}*_policy.pt"))
-            candidates.extend(Path("build/checkpoints").glob(f"*{spec_path.stem}*_policy.pt"))
-            for cand in candidates:
-                if cand.exists() and cand.is_file():
-                    resolved_policy = cand
-                    break
-
-        if resolved_policy:
-            console.print(
-                f"[bold cyan]Rolling out trained neural network policy from '{resolved_policy.name}'...[/bold cyan]"
-            )
-            try:
-                from noyer.solver import rollout_policy
-
-                p_actions, p_losses, p_solved = rollout_policy(
-                    spec_data=spec_data,
-                    checkpoint_path=resolved_policy,
-                    bin_path=str(gui_bin_path),
-                    max_steps=max_steps,
-                    greedy=not sample,
-                    temperature=temperature,
-                )
-                trajectory_actions = p_actions
-                solv_str = (
-                    "[bold green]SOLVED[/bold green]"
-                    if p_solved
-                    else "[bold yellow]INCOMPLETE[/bold yellow]"
-                )
-                console.print(
-                    f"[green]Policy rollout ({solv_str}): {len(trajectory_actions)} steps {trajectory_actions} (final loss: {p_losses[-1]:.6f})[/green]"
-                )
-            except Exception as e:
-                console.print(
-                    f"[bold red]Failed to rollout policy '{resolved_policy}': {e}[/bold red]"
-                )
-        else:
-            p_desc = f"'{policy_path}'" if policy_path else f"for '{name}'"
-            console.print(
-                f"[bold red]Error:[/bold red] Policy checkpoint {p_desc} not found in build/checkpoints/."
-            )
-
-    # 4. Certificate mode (replay verified certificate JSON file)
-    if not trajectory_actions and mode == "cert":
+    # 3. Locate certificate JSON file
+    if not trajectory_actions:
         resolved_cert = None
         if cert_path:
             candidates = [
@@ -446,10 +358,9 @@ def launch_gui_playback(
                 f"[bold red]Warning:[/bold red] Certificate file '{cert_path}' not found."
             )
 
-    # 5. Canonical Fallback for standard benchmark problems if unsolved/empty in cert mode
+    # 4. Canonical Fallback for standard benchmark problems if unsolved/empty
     if (
         not trajectory_actions
-        and mode == "cert"
         and not word
         and not cert_path
         and (spec_path.stem == "putnam_1986_b6" or name.startswith("putnam_1986_b6"))
@@ -484,20 +395,10 @@ def play_command(args):
         console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' not found.")
         sys.exit(1)
 
-    mode = getattr(args, "mode", "cert")
-    policy_path = getattr(args, "policy", None)
-    if policy_path and mode == "cert" and not getattr(args, "certificate", None):
-        mode = "policy"
-
     launch_gui_playback(
         spec_path=spec_path,
         word=getattr(args, "word", None),
         cert_path=getattr(args, "certificate", None),
-        policy_path=policy_path,
-        mode=mode,
-        sample=getattr(args, "sample", False),
-        temperature=getattr(args, "temperature", 1.0),
-        max_steps=getattr(args, "max_steps", 64),
         autoplay=getattr(args, "autoplay", False),
         fps=getattr(args, "fps", 60),
         smoke_test=getattr(args, "smoke_test", False),
@@ -656,6 +557,11 @@ def constellation_command(args):
     seethestars_bin = bin_dir / "seethestars"
 
     if not cache_data_bin.exists() or not seethestars_bin.exists():
+        if not Path("vendor/pufferlib").exists():
+            console.print(
+                "[bold yellow]Notice: Constellation 3D viewer is decoupled in this release.[/bold yellow]"
+            )
+            return
         console.print("[bold cyan]Building Constellation native tools...[/bold cyan]")
         res = subprocess.run(["make", "constellation"])
         if res.returncode != 0:
@@ -718,58 +624,104 @@ def constellation_command(args):
 
 
 def bench_command(args):
-    """Executes high-throughput multi-environment C vector SPS benchmark."""
+    """Executes high-throughput CUDA Tensor Core Cayley graph expansion benchmark."""
     dim = args.dim
-    benchmark_id = args.benchmark
-    num_threads = args.threads
-
-    bin_name = "bench_sps_16" if dim > 8 else "bench_sps"
-    candidates = [
-        Path("build") / "bin" / bin_name,
-        Path("bin") / bin_name,
-    ]
-    bin_path = next((c for c in candidates if c.exists()), candidates[0])
-    if not bin_path.exists():
-        console.print(f"[yellow]Building {bin_name} binary...[/yellow]")
-        subprocess.run(["make", bin_name], check=True)
-
-    if benchmark_id == 0:
-        bench_name = f"Lie Solvability SL({dim}, R)"
-    elif dim == 16:
-        bench_name = "Symplectic Sp(16, R) [Flagship]"
-    else:
-        bench_name = f"Symplectic Sp({dim}, R)"
+    num_gens = args.generators
+    beam_width = args.beam_width
+    num_steps = args.steps
+    dev_str = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(dev_str)
 
     console.print(
         Panel.fit(
-            f"[bold cyan]PROJECT NOYER: 4,096-Parallel Vector Environment SPS Benchmark[/bold cyan]\n"
-            f"Benchmark: [bold yellow]{bench_name}[/bold yellow] | Dim: [bold green]{dim}[/bold green] | Threads: [bold magenta]{num_threads}[/bold magenta]",
+            f"[bold cyan]PROJECT NOYER: Cayley Graph Search Swarm Tensor Core Benchmark[/bold cyan]\n"
+            f"Dim (d): [bold green]{dim}[/bold green] | Generators (K): [bold yellow]{num_gens}[/bold yellow] | Beam Width (B): [bold magenta]{beam_width:,}[/bold magenta] | Device: [bold cyan]{device}[/bold cyan]",
             border_style="cyan",
         )
     )
 
-    cmd = [str(bin_path), str(benchmark_id), str(dim), str(num_threads)]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    # 1. Benchmark Batched Tensor Core GEMM Branching Expansions
+    torch.manual_seed(42)
+    gens = []
+    for _ in range(num_gens):
+        A = torch.randn(dim, dim, device=device)
+        Q, _ = torch.linalg.qr(A)
+        gens.append(Q)
+    G = torch.stack(gens, dim=0)  # (K, d, d)
+    S = torch.eye(dim, device=device).unsqueeze(0).expand(beam_width, -1, -1).contiguous()
 
-    if res.returncode != 0:
-        console.print(f"[bold red]Benchmark failed:[/bold red]\n{res.stderr}")
-        sys.exit(1)
+    # Warmup
+    for _ in range(5):
+        _ = torch.einsum("k i j, b j l -> b k i l", G, S)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
 
-    lines = res.stdout.strip().split("\n")
-    sps_line = [line for line in lines if "Throughput" in line]
-    time_line = [line for line in lines if "Elapsed Time" in line]
-    steps_line = [line for line in lines if "Total Steps" in line]
+    t0 = time.perf_counter()
+    total_gemm_expansions = 0
+    for _ in range(num_steps):
+        _ = torch.einsum("k i j, b j l -> b k i l", G, S)
+        total_gemm_expansions += beam_width * num_gens
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elapsed_gemm = time.perf_counter() - t0
+    gemm_sps = total_gemm_expansions / max(elapsed_gemm, 1e-6)
 
-    table = Table(title="Throughput Summary", border_style="green")
-    table.add_column("Metric", style="cyan")
-    table.add_column("Value", style="bold white")
+    # 2. Benchmark Full CayleySearchSwarm Pipeline (GEMM + Defect + Random Projection Hash + Pruning)
+    spec_data = {
+        "name": f"synthetic_bench_d{dim}_k{num_gens}",
+        "active_dim": dim,
+        "generators": [g.cpu().tolist() for g in gens],
+        "canonical_a": torch.eye(dim).tolist(),
+        "canonical_b": torch.zeros((dim, dim)).tolist(),
+        "target_mask": torch.eye(dim).tolist(),
+        "loss_mode": 0,
+        "max_steps": num_steps,
+    }
+    from noyer.cayley_search import CayleySearchSwarm
 
-    if time_line:
-        table.add_row("Elapsed Time", time_line[0].split(":")[-1].strip())
-    if steps_line:
-        table.add_row("Total Steps Executed", steps_line[0].split(":")[-1].strip())
-    if sps_line:
-        table.add_row("Throughput (SPS)", sps_line[0].split(":")[-1].strip())
+    swarm = CayleySearchSwarm(
+        spec_data=spec_data,
+        beam_width=beam_width,
+        max_depth=num_steps,
+        device=device,
+    )
+
+    # Warmup step
+    swarm.step()
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+
+    t1 = time.perf_counter()
+    total_swarm_expansions = 0
+    for _ in range(num_steps):
+        swarm.step()
+        total_swarm_expansions += beam_width * num_gens
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    elapsed_swarm = time.perf_counter() - t1
+    swarm_sps = total_swarm_expansions / max(elapsed_swarm, 1e-6)
+
+    table = Table(title="Cayley Search Swarm Benchmark Results", border_style="green")
+    table.add_column("Benchmark Phase", style="cyan")
+    table.add_column("Expansions", style="white")
+    table.add_column("Elapsed Time", style="white")
+    table.add_column("Throughput (Expansions/sec)", style="bold yellow")
+    table.add_column("MNPS", style="bold green")
+
+    table.add_row(
+        "Tensor Core GEMM Branching",
+        f"{total_gemm_expansions:,}",
+        f"{elapsed_gemm:.3f} s",
+        f"{gemm_sps:,.0f} expansions/s",
+        f"{gemm_sps / 1e6:.2f} M/s",
+    )
+    table.add_row(
+        "End-to-End Swarm Search (GEMM+Hash+Prune)",
+        f"{total_swarm_expansions:,}",
+        f"{elapsed_swarm:.3f} s",
+        f"{swarm_sps:,.0f} expansions/s",
+        f"{swarm_sps / 1e6:.2f} M/s",
+    )
 
     console.print(table)
 
@@ -791,134 +743,54 @@ def main():
         help="Path(s) to JSON problem specifications or directories",
     )
     solve_parser.add_argument(
-        "--timesteps",
+        "--beam-width",
+        "-b",
         type=int,
-        default=10_000_000,
-        help="Total step budget per problem (default 10,000,000)",
+        default=16384,
+        help="Beam width B: frontier states retained per depth level (default: 16,384)",
     )
     solve_parser.add_argument(
-        "--envs",
+        "--max-depth",
+        "-d",
         type=int,
-        default=None,
-        help="Number of parallel environments (default: 8192 for CUDA, 4096 for d>=64, 1024 for C)",
+        default=64,
+        help="Maximum search depth horizon (default: 64)",
+    )
+    solve_parser.add_argument(
+        "--timeout",
+        "-t",
+        type=float,
+        default=30.0,
+        help="Search timeout in seconds (default: 30.0)",
+    )
+    solve_parser.add_argument(
+        "--archive-ratio",
+        type=float,
+        default=0.20,
+        help="Fraction of frontier reseeded from Go-Explore archive upon stagnation (default: 0.20)",
+    )
+    solve_parser.add_argument(
+        "--stagnation-limit",
+        type=int,
+        default=3,
+        help="Consecutive depths with <1% loss improvement before archive injection (default: 3)",
     )
     solve_parser.add_argument(
         "--horizon",
         type=int,
         default=None,
-        help="Rollout horizon length (default: 16 for d>=64 on CUDA, 32 otherwise)",
-    )
-    solve_parser.add_argument("--threads", type=int, default=16, help="OpenMP threads (default 16)")
-    solve_parser.add_argument(
-        "--arch",
-        type=str,
-        default="resnet",
-        choices=["resnet", "mlp"],
-        help="Policy network architecture",
-    )
-    solve_parser.add_argument(
-        "--depth", type=int, default=8, help="Number of residual blocks for ResNet (default 8)"
-    )
-    solve_parser.add_argument(
-        "--hidden-dim", type=int, default=128, help="Hidden dimension (default 128)"
-    )
-    solve_parser.add_argument(
-        "--no-archive", action="store_true", help="Disable Go-Explore stepping-stone archive"
-    )
-    solve_parser.add_argument(
-        "--archive-reset-prob",
-        type=float,
-        default=0.80,
-        help="Stepping-stone reset probability (default 0.80)",
-    )
-    solve_parser.add_argument(
-        "--stagnation-patience",
-        type=int,
-        default=8,
-        help="Number of dual stagnation epochs before checking attractor (default 8)",
-    )
-    solve_parser.add_argument(
-        "--no-counterexample",
-        action="store_true",
-        help="Disable automatic counterexample certification mode",
-    )
-    solve_parser.add_argument(
-        "--lookahead",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable 1-step candidate afterstate lookahead (default: enabled)",
-    )
-    solve_parser.add_argument(
-        "--scaffolding-ratio",
-        type=float,
-        default=0.0,
-        help="Fraction of environments initialized via reverse scaffolding near ground state (default: 0.0)",
-    )
-    solve_parser.add_argument(
-        "--max-dilation",
-        type=float,
-        default=10.0,
-        help="Maximum Frobenius dilation ratio before board jam termination (default: 10.0)",
-    )
-    solve_parser.add_argument(
-        "--geo-weight",
-        type=float,
-        default=0.05,
-        help="Riemannian / Cartan geodesic distance loss weight lambda_geo (default: 0.05)",
+        help="Explicit search horizon (alias for --max-depth)",
     )
     solve_parser.add_argument(
         "--auto-scale-horizon",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Automatically scale --horizon / --max-steps based on preflight geodesic lower bound k_min (default: enabled)",
+        help="Automatically scale search horizon based on preflight geodesic lower bound k_min (default: enabled)",
     )
     solve_parser.add_argument(
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
     )
-    solve_parser.add_argument(
-        "--max-skeleton-bridges",
-        type=int,
-        default=None,
-        help="Hard cap on discrete skeleton bridge operations per episode (e.g. 6 CNOTs)",
-    )
-    solve_parser.add_argument(
-        "--bridge-penalty",
-        type=float,
-        default=0.0,
-        help="Step penalty applied strictly when taking discrete bridge actions",
-    )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
-    solve_parser.add_argument(
-        "--backend",
-        type=str,
-        default="auto",
-        choices=["auto", "cuda", "c"],
-        help="Simulation backend: 'auto' (default: cuda if available, else c), 'cuda' (native GPU Tensor Core engine), or 'c' (OpenMP CPU engine)",
-    )
-    solve_parser.add_argument(
-        "--compile",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable PyTorch 2.x kernel fusion via torch.compile (default: enabled on CUDA)",
-    )
-    solve_parser.add_argument(
-        "--amp",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Enable bfloat16 automatic mixed precision for policy training (default: enabled on CUDA)",
-    )
-    solve_parser.add_argument(
-        "--track", action="store_true", help="Log experiment metrics for Constellation 3D analysis"
-    )
-    solve_parser.add_argument(
-        "--experiment", type=str, default=None, help="Experiment name for Constellation logging"
-    )
-    solve_parser.add_argument(
-        "--logdir",
-        type=str,
-        default="experiments",
-        help="Directory for experiment run logs (default: 'experiments')",
-    )
     solve_parser.add_argument(
         "--build-dir",
         type=str,
@@ -955,35 +827,6 @@ def main():
         type=str,
         default=None,
         help="Comma-separated generator action sequence (e.g. '1,5,2')",
-    )
-    play_parser.add_argument(
-        "--mode",
-        choices=["cert", "policy"],
-        default="cert",
-        help="Playback trajectory source: 'cert' (verified certificate word) or 'policy' (trained .pt neural network rollout)",
-    )
-    play_parser.add_argument(
-        "--policy",
-        type=str,
-        default=None,
-        help="Path to trained PyTorch policy checkpoint (.pt) to evaluate and replay",
-    )
-    play_parser.add_argument(
-        "--sample",
-        action="store_true",
-        help="Sample actions stochastically from policy logits instead of greedy argmax",
-    )
-    play_parser.add_argument(
-        "--temperature",
-        type=float,
-        default=1.0,
-        help="Sampling temperature for stochastic policy rollout (default: 1.0)",
-    )
-    play_parser.add_argument(
-        "--max-steps",
-        type=int,
-        default=64,
-        help="Maximum rollout steps for policy trajectory generation (default: 64)",
     )
     play_parser.add_argument(
         "--autoplay",
@@ -1064,24 +907,37 @@ def main():
 
     # bench subcommand
     bench_parser = subparsers.add_parser(
-        "bench", help="Run high-throughput multi-environment C vector SPS benchmark"
-    )
-    bench_parser.add_argument(
-        "--benchmark",
-        type=int,
-        default=1,
-        choices=[0, 1],
-        help="0: Solvability, 1: Symplectic (default: 1)",
+        "bench", help="Benchmark CUDA Tensor Core Cayley graph expansion and search throughput"
     )
     bench_parser.add_argument(
         "--dim",
         type=int,
         default=8,
-        choices=[8, 16],
-        help="Matrix dimension (8 or 16, default: 8)",
+        help="Matrix dimension d (default: 8)",
     )
     bench_parser.add_argument(
-        "--threads", type=int, default=16, help="OpenMP threads (default: 16)"
+        "--generators",
+        "-k",
+        type=int,
+        default=38,
+        help="Number of generators K (default: 38)",
+    )
+    bench_parser.add_argument(
+        "--beam-width",
+        "-b",
+        type=int,
+        default=16384,
+        help="Beam width B: frontier states per depth level (default: 16,384)",
+    )
+    bench_parser.add_argument(
+        "--steps",
+        "-s",
+        type=int,
+        default=50,
+        help="Number of expansion steps to benchmark (default: 50)",
+    )
+    bench_parser.add_argument(
+        "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
     )
 
     # quotient subcommand

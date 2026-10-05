@@ -3,12 +3,13 @@ Integration benchmark test verifying high-throughput throughput (>= 1,000,000 SP
 with 16,384 vectorized environments on CUDA backend.
 """
 
+import time
 import unittest
 
 import torch
 
-from noyer.compiler import compile_problem_spec, load_json_spec
-from noyer.solver import solve_instance
+from noyer.compiler import compile_problem_spec
+from noyer.cuda_env import NoyerCudaVecEnv
 
 
 class TestHighThroughput16k(unittest.TestCase):
@@ -21,19 +22,25 @@ class TestHighThroughput16k(unittest.TestCase):
         """Validates that 16,384 vectorized environments achieve at least 1,000,000 SPS."""
         spec_path = "problems/6_cnot_fedkin_synthesis_gap.json"
         meta = compile_problem_spec(spec_path, build_dir="build")
-        spec_data = load_json_spec(spec_path)
 
-        res = solve_instance(
-            bin_path=meta["bin_path"],
-            spec_data=spec_data,
-            num_envs=16384,
-            horizon=32,
-            total_timesteps=2097152,
-            backend="cuda",
-            quiet=True,
-        )
+        num_envs = 16384
+        env = NoyerCudaVecEnv(num_envs=num_envs, bin_path=meta["bin_path"])
+        env.reset()
 
-        sps = res.get("sps", 0.0)
+        # Warmup
+        actions = torch.zeros(num_envs, device=env.device, dtype=torch.long)
+        for _ in range(5):
+            env.step(actions)
+        torch.cuda.synchronize()
+
+        t0 = time.perf_counter()
+        steps = 100
+        for _ in range(steps):
+            env.step(actions)
+        torch.cuda.synchronize()
+        elapsed = time.perf_counter() - t0
+        sps = (num_envs * steps) / max(elapsed, 1e-6)
+
         self.assertGreaterEqual(
             sps,
             1_000_000,
