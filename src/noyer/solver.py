@@ -1,7 +1,7 @@
 """
 Noyer High-Speed PPO Instance Solver:
 Trains a Deep Residual Actor-Critic neural network across thousands of vectorized C environments
-to minimize Lie group obstruction loss, renders the authentic PufferLib Rich TUI dashboard,
+to minimize Lie group obstruction loss, logs real-time Rich telemetry,
 accumulates intermediate stepping stones via Go-Explore, and captures winning discrete generator words.
 """
 
@@ -17,10 +17,10 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from rich.console import Console
 
 from noyer.cuda_env import NoyerCudaVecEnv
 from noyer.env_bridge import NoyerVecEnv
-from noyer.tui import PufferDashboard
 from noyer.verifier import (
     print_certificate_report,
     save_certificate_report,
@@ -317,13 +317,12 @@ def solve_instance(
                 print(f"[solver] torch.compile unavailable, falling back to eager: {e}")
     problem_name = spec_data.get("name", "noyer_problem")
 
-    dashboard = (
-        None
-        if quiet
-        else PufferDashboard(
-            env_name=problem_name, total_timesteps=total_timesteps, model_params=param_count
+    console = Console() if not quiet else None
+    if console is not None:
+        console.print(
+            f"[bold cyan][solver][/bold cyan] Solving [bold green]{problem_name}[/bold green] "
+            f"([cyan]{param_count:,}[/cyan] params, [cyan]{num_envs:,}[/cyan] envs, device=[magenta]{device.type}[/magenta])"
         )
-    )
 
     # Rollout storage
     obs_buf = torch.zeros((horizon, num_envs, obs_dim), dtype=torch.float32, device=device)
@@ -422,9 +421,7 @@ def solve_instance(
                         else next_obs.to(device, non_blocking=True)
                     )
                     rew_buf[t] = (
-                        rew
-                        if rew_buf.device == rew.device
-                        else rew.to(device, non_blocking=True)
+                        rew if rew_buf.device == rew.device else rew.to(device, non_blocking=True)
                     )
                     term_buf[t] = (
                         term
@@ -592,9 +589,18 @@ def solve_instance(
                     1024**3
                 )
 
-            # Live TUI update
-            if dashboard is not None:
-                dashboard.render(tui_stats)
+            # Live progress log
+            if console is not None:
+                console.print(
+                    f"[dim]{time.strftime('%H:%M:%S')}[/dim] "
+                    f"[bold cyan]Epoch {epoch:03d}[/bold cyan] | "
+                    f"Steps: [yellow]{global_step:,}[/yellow]/{total_timesteps:,} | "
+                    f"SPS: [green]{sps:,.0f}[/green] | "
+                    f"Min Loss: [magenta]{best_loss:.6f}[/magenta] | "
+                    f"Archive: [cyan]{vec.archive_cells}[/cyan] cells ({vec.archive_min_loss:.6f}) | "
+                    f"P-Loss: {p_loss_val:.4f} | "
+                    f"V-Loss: {v_loss_val:.4f}"
+                )
 
             # Record series metrics for Constellation
             if should_track:
@@ -637,8 +643,10 @@ def solve_instance(
                         refuted = True
                         refutation_report = obstruction_report
                         tui_stats["status_override"] = "REFUTED (OBSTRUCTION)"
-                        if dashboard is not None:
-                            dashboard.render(tui_stats, force=True)
+                        if console is not None:
+                            console.print(
+                                "[bold red][solver] REFUTED (ANALYTICAL INVARIANT OBSTRUCTION CERTIFIED)[/bold red]"
+                            )
                         break
                     else:
                         # Problem is theoretically solvable! Trigger Go-Explore backtracking
@@ -646,8 +654,10 @@ def solve_instance(
                         vec.penalize_attractor(attractor["bin_idx"], 500)
                         stagnation_epochs = 0
                         tui_stats["status_override"] = "BACKTRACKING"
-                        if dashboard is not None:
-                            dashboard.render(tui_stats, force=True)
+                        if console is not None:
+                            console.print(
+                                f"[bold yellow][solver] Stagnation detected; BACKTRACKING from attractor bin {attractor['bin_idx']}[/bold yellow]"
+                            )
 
         # Final invariant check if budget ended without solution
         if not solved and not refuted and enable_counterexample:
@@ -697,8 +707,10 @@ def solve_instance(
                 for mk, mv in exp_series.items():
                     f_run.write(f"{mk} = {','.join(map(str, mv))}\n")
 
-    if dashboard is not None:
-        dashboard.render(tui_stats, force=True)
+    if solved and console is not None:
+        console.print(
+            f"[bold green][solver] SOLVED at step {global_step:,}![/bold green] Min loss: {best_loss:.6e}"
+        )
 
     if refuted and refutation_report is not None:
         if not quiet:

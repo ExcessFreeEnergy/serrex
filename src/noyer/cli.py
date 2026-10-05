@@ -310,6 +310,74 @@ def compile_command(args):
         )
 
 
+def constellation_command(args):
+    """Compile Constellation experiment telemetry cache and launch native 3D viewer."""
+    bin_dir = Path("build/bin")
+    cache_data_bin = bin_dir / "cache_data"
+    seethestars_bin = bin_dir / "seethestars"
+
+    if not cache_data_bin.exists() or not seethestars_bin.exists():
+        console.print("[bold cyan]Building Constellation native tools...[/bold cyan]")
+        res = subprocess.run(["make", "constellation"])
+        if res.returncode != 0:
+            console.print("[bold red]Failed to build Constellation tools via make.[/bold red]")
+            sys.exit(1)
+
+    # Ensure isolated resources directory exists for Raylib shaders/textures during run
+    resources_dir = Path("resources")
+    created_resources = False
+    vendor_resources = Path("vendor/pufferlib/resources")
+    if not resources_dir.exists() and vendor_resources.exists():
+        try:
+            constellation_res = resources_dir / "constellation"
+            shared_res = resources_dir / "shared"
+            constellation_res.mkdir(parents=True, exist_ok=True)
+            for item in (vendor_resources / "constellation").iterdir():
+                if item.name != "experiments.ini":
+                    (constellation_res / item.name).symlink_to(item.resolve())
+            if (vendor_resources / "shared").exists():
+                shared_res.symlink_to(
+                    (vendor_resources / "shared").resolve(), target_is_directory=True
+                )
+            created_resources = True
+        except Exception:
+            pass
+
+    # Ensure logs directory exists if logdir specified
+    logdir_path = Path(args.logdir)
+    logs_symlink = Path("logs")
+    created_logs_link = False
+    if args.logdir != "logs" and logdir_path.exists() and not logs_symlink.exists():
+        try:
+            logs_symlink.symlink_to(logdir_path.resolve(), target_is_directory=True)
+            created_logs_link = True
+        except Exception:
+            pass
+
+    try:
+        cmd = [str(cache_data_bin.resolve())]
+        if args.full:
+            cmd.append("--full")
+        console.print(f"[bold cyan]Compiling telemetry cache with {cache_data_bin}...[/bold cyan]")
+        subprocess.run(cmd, check=True)
+
+        if not args.no_launch:
+            console.print(
+                f"[bold green]Launching Constellation 3D viewer: {seethestars_bin}...[/bold green]"
+            )
+            subprocess.run([str(seethestars_bin.resolve())], check=True)
+    finally:
+        if created_resources and resources_dir.exists():
+            import shutil
+
+            shutil.rmtree(resources_dir, ignore_errors=True)
+        if created_logs_link and logs_symlink.is_symlink():
+            try:
+                logs_symlink.unlink()
+            except Exception:
+                pass
+
+
 def bench_command(args):
     """Executes high-throughput multi-environment C vector SPS benchmark."""
     dim = args.dim
@@ -664,11 +732,7 @@ def main():
     elif args.command == "compile":
         compile_command(args)
     elif args.command == "constellation":
-        from noyer.constellation import compile_constellation_cache, launch_constellation_viewer
-
-        compile_constellation_cache(logdir=args.logdir, out_dir=args.out, full=args.full)
-        if not args.no_launch:
-            launch_constellation_viewer()
+        constellation_command(args)
     elif args.command == "bench":
         bench_command(args)
     elif args.command == "quotient":

@@ -1159,3 +1159,42 @@ void noyer_vec_set_geo_weight(NoyerVec* vec, float weight) {
     if (!vec) return;
     for (int i = 0; i < vec->num_envs; i++) vec->envs[i].geo_weight = weight;
 }
+
+#if defined(PUFFERLIB_BUILD_MAIN)
+void puf_init(Env* env, Dict* kwargs) {
+    (void)kwargs;
+    int benchmark = 1;
+    int dim = NOYER_DIM;
+    int max_steps = 64;
+    float lambda = 0.2f;
+    float step_penalty = 0.01f;
+    float shaping_weight = 0.05f;
+    init_noyer_env(env, benchmark, dim, max_steps, lambda, step_penalty, shaping_weight);
+}
+
+void puf_reset(Env* env) {
+    c_reset(env);
+}
+
+void puf_step(Env* env) {
+    c_step(env);
+}
+
+void puf_render(Env* env) {
+    c_render(env);
+}
+
+void puf_close(Env* env) {
+    c_close(env);
+}
+
+void puf_log(Log* log, Dict* out) {
+    if (!log || !out) return;
+    dict_set(out, "perf", log->perf);
+    dict_set(out, "score", log->score);
+    dict_set(out, "episode_return", log->episode_return);
+    dict_set(out, "episode_length", log->episode_length);
+    dict_set(out, "n", log->n);
+}
+#endif
+

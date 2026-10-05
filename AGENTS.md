@@ -19,7 +19,8 @@ This document defines core operational constraints and rules that all AI coding 
 ## 2. Self-Sufficient & Isolated Repository
 
 - **Noyer is 100% Self-Sufficient**: All source code, build scripts, environments, and tests reside entirely within `/home/gauss/code/noyer`.
-- **Reference Directories are Read-Only**: External repositories or sibling directories (such as `/home/gauss/code/pufferlib`) are available **strictly for read-only reference**.
+- **Submodules**: `vendor/pufferlib` is the official Git submodule tracking PufferLib 5.0. Do not duplicate or copy PufferLib files outside this submodule.
+- **Reference Directories are Read-Only**: External repositories or sibling directories outside `/home/gauss/code/noyer` are available **strictly for read-only reference**.
 - **No External Linking or Cross-Directory Execution**:
   - NEVER execute commands inside external directories.
   - NEVER import, link to, or create code dependencies on files located outside the `noyer` workspace directory.

@@ -49,6 +49,19 @@ extern "C" {
 #define RAW_OBS_SIZE (3 * NOYER_DIM * NOYER_DIM + NUM_TELEMETRY + NUM_LOOKAHEAD)
 #define OBS_PADDING ((8 - (RAW_OBS_SIZE % 8)) % 8)
 #define OBS_SIZE (RAW_OBS_SIZE + OBS_PADDING)
+#define NUM_ATNS 1
+#define ACT_SIZES {NUM_OPCODES}
+
+#if defined(from_float) && !defined(PRECISION_FLOAT)
+typedef precision_t obs_t;
+#else
+typedef float obs_t;
+#endif
+
+#if defined(PUFFERLIB_BUILD_MAIN)
+#include "ini.h"
+#include "pufferenv.h"
+#endif
 
 #if defined(__cplusplus)
 static_assert(NOYER_DIM % 2 == 0, "NOYER_DIM must be an even integer");
@@ -95,16 +108,18 @@ typedef enum {
 // ---------------------------------------------------------------------------
 // Struct Definitions (PufferLib Ocean ABI)
 // ---------------------------------------------------------------------------
+#if !defined(PUFFERENV_H) && !defined(PUFFERLIB_BUILD_MAIN)
 #ifndef PUF_AGENT_DEFINED
 #define PUF_AGENT_DEFINED
 typedef struct Agent {
-    float* observations;
+    obs_t* observations;
     float* actions;
     float* rewards;
     float* terminals;
     unsigned char* action_mask;
     int policy;
 } Agent;
+#endif
 #endif
 
 // 40-byte float-packed Log struct adhering strictly to PufferLib ABI

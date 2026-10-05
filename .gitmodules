@@ -1,0 +1,4 @@
+[submodule "vendor/pufferlib"]
+	path = vendor/pufferlib
+	url = https://github.com/pufferai/pufferlib
+	branch = 5.0

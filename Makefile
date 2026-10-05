@@ -22,7 +22,7 @@ BENCH_BINS = $(BIN_DIR)/bench_sps \
 
 ALL_TARGETS = $(LIB_SHARED) $(TEST_BINS) $(BENCH_BINS)
 
-.PHONY: all clean test build_test_fixtures constellation bench_sps bench_sps_16 lint lint-c lint-py
+.PHONY: all clean test build_test_fixtures constellation bench_sps bench_sps_16 puffer_noyer lint lint-c lint-py
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
@@ -56,12 +56,60 @@ $(BIN_DIR)/bench_sps_16: $(BENCH_DIR)/bench_sps.c $(OBJS) | $(BIN_DIR)
 bench_sps: $(BIN_DIR)/bench_sps
 bench_sps_16: $(BIN_DIR)/bench_sps_16
 
-constellation: $(BIN_DIR)/seethestars
+PUFFER_DIR ?= vendor/pufferlib
+RAYLIB_DIR ?= $(PUFFER_DIR)/raylib-5.5_linux_amd64
+RAYLIB_A    = $(RAYLIB_DIR)/lib/libraylib.a
 
-$(BIN_DIR)/seethestars: vendor/constellation/constellation.c vendor/constellation/cJSON.c | $(BIN_DIR)
-	$(CC) -O2 vendor/constellation/constellation.c vendor/constellation/cJSON.c \
-		-Ivendor/constellation -I/usr/local/include -L/usr/local/lib \
-		-lraylib -lGL -lX11 -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
+constellation: $(BIN_DIR)/cache_data $(BIN_DIR)/seethestars
+
+$(BIN_DIR)/cache_data: $(PUFFER_DIR)/src/constellation.c | $(BIN_DIR)
+	$(CC) -O2 -I$(PUFFER_DIR)/src $(PUFFER_DIR)/src/constellation.c -DPUFFER_CACHE_DATA -o $@
+
+$(RAYLIB_A):
+	@echo "Fetching Raylib for Constellation..."
+	@cd $(PUFFER_DIR) && ./build.sh constellation && rm -f seethestars
+
+$(BIN_DIR)/seethestars: $(PUFFER_DIR)/src/constellation.c $(RAYLIB_A) | $(BIN_DIR)
+	$(CC) -O2 -I$(PUFFER_DIR)/src -I$(PUFFER_DIR)/vendor -I$(RAYLIB_DIR)/include \
+		$(PUFFER_DIR)/src/constellation.c $(RAYLIB_A) \
+		-lGL -lm -lpthread -ldl -DPLATFORM_DESKTOP -o $@
+
+CUDA_HOME  ?= /usr/local/cuda
+ENV_NAME   = noyer
+ENV_HEADER = $(CURDIR)/src/noyer.h
+
+NVCC       ?= nvcc
+NVCC_FLAGS ?= -O2 --threads 0 -std=c++17 -arch=native \
+              -DPUFFERLIB_BUILD_MAIN \
+              -DENV_HEADER=\"$(ENV_HEADER)\" \
+              -DENV_NAME=$(ENV_NAME) \
+              -DPUFFER_ENV_NAME=\"$(ENV_NAME)\" \
+              -Xcompiler=-DPLATFORM_DESKTOP \
+              -Xcompiler=-fopenmp \
+              -Xcompiler=-Wno-narrowing \
+              -Xcompiler=-Wno-unreachable-code \
+              --diag-suppress=2361 --diag-suppress=111 --diag-suppress=128
+
+PUFFER_INCLUDES = -I$(PUFFER_DIR) \
+                  -I$(PUFFER_DIR)/src \
+                  -I$(PUFFER_DIR)/vendor \
+                  -I$(RAYLIB_DIR)/include \
+                  -I$(CUDA_HOME)/include \
+                  -I$(CURDIR)/src
+
+PUFFER_LDFLAGS  = -L$(CUDA_HOME)/lib64 \
+                  $(RAYLIB_A) \
+                  -lcudart -lnccl -lnvidia-ml -lcublas -lcusolver -lcurand \
+                  -lm -lpthread -lomp5 -lGL
+
+$(BIN_DIR)/puffer_noyer: $(SRC_DIR)/noyer.h $(SRC_DIR)/noyer.c $(RAYLIB_A) config/default.ini config/noyer.ini | $(BIN_DIR)
+	@if [ -x "$$(which $(NVCC))" ]; then \
+		$(NVCC) $(NVCC_FLAGS) $(PUFFER_INCLUDES) $(PUFFER_DIR)/src/pufferl.cu $(PUFFER_LDFLAGS) -o $@; \
+	else \
+		echo "NVCC not found, skipping puffer_noyer"; \
+	fi
+
+puffer_noyer: $(BIN_DIR)/puffer_noyer
 
 build_test_fixtures:
 	@mkdir -p build/problems build/gen build/certs
