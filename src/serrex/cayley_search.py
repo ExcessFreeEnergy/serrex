@@ -750,7 +750,12 @@ class CayleySearchSwarm:
         Expands tens of millions of nodes per second until goal discovery or search budget exhaustion.
         """
         cuda_lib = Path("build/lib/libserrex_cuda_swarm.so")
-        if self.device.type == "cuda" and cuda_lib.exists() and self.dim <= 16:
+        if (
+            self.device.type == "cuda"
+            and cuda_lib.exists()
+            and self.dim <= 16
+            and self.transform_type == TRANSFORM_LEFT_MULT
+        ):
             try:
                 return self._search_native_cuda(timeout=timeout, console=console)
             except Exception as e:

@@ -18,7 +18,6 @@ import torch
 from rich.console import Console
 
 from serrex.cayley_search import CayleySearchSwarm
-from serrex.preflight import preflight_check
 from serrex.verifier import (
     print_certificate_report,
     save_certificate_report,
@@ -58,10 +57,12 @@ def solve_instance(
     refuted = False
     refutation_report = None
     try:
-        pre_res = preflight_check(spec_data)
-        if pre_res.get("refuted"):
+        obs_check = verify_counterexample_obstruction(
+            spec_data, {"attractor_loss": 1.0, "tape": []}
+        )
+        if obs_check.get("refuted"):
             refuted = True
-            refutation_report = verify_counterexample_obstruction(spec_data)
+            refutation_report = obs_check
             if console is not None:
                 console.print(
                     "[bold red][solver] REFUTED (ANALYTICAL INVARIANT OBSTRUCTION CERTIFIED)[/bold red]"
@@ -198,7 +199,20 @@ def solve_instance(
                         f"Strict topological variety lower bound proved (L >= {cont_res['best_loss']:.6f} > 0)."
                     )
 
-    # 6. Unresolved search verdict packaging
+    # 6. Check Invariant Obstruction Refutation (if not solved or already refuted)
+    if not report.get("solved") and not report.get("refuted"):
+        try:
+            attractor_data = {
+                "attractor_loss": float(final_defect),
+                "tape": canonical_tape,
+            }
+            obs_res = verify_counterexample_obstruction(spec_data, attractor_data)
+            if obs_res.get("refuted"):
+                report.update(obs_res)
+        except Exception:
+            pass
+
+    # 7. Unresolved search verdict packaging
     if not report.get("solved") and not report.get("refuted"):
         report["verdict"] = "UNRESOLVED"
         report["status"] = "SEARCH_BUDGET_EXHAUSTED"
