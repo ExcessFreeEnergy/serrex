@@ -85,11 +85,14 @@ def solve_single_problem(
             )
 
     horizon_val = getattr(args, "horizon", None)
-    req_steps = (
-        horizon_val
-        if horizon_val is not None
-        else getattr(args, "max_depth", int(meta.get("max_steps", 64)))
-    )
+    explicit_depth = getattr(args, "max_depth", None)
+    if horizon_val is not None:
+        req_steps = horizon_val
+    elif explicit_depth is not None:
+        req_steps = explicit_depth
+    else:
+        req_steps = max(int(meta.get("max_steps", 256)), 256)
+
     preflight_info = preflight_check(meta, requested_max_steps=req_steps)
     auto_scale = getattr(args, "auto_scale_horizon", True)
     if auto_scale:
@@ -110,8 +113,8 @@ def solve_single_problem(
         else str(certs_dir / f"{name}_certificate.json")
     )
 
-    beam_w = getattr(args, "beam_width", 16384)
-    if getattr(args, "turbo", False) and beam_w == 16384:
+    beam_w = getattr(args, "beam_width", 65536)
+    if getattr(args, "turbo", False) and beam_w <= 65536:
         beam_w = 131072
     if not is_batch:
         console.print(
@@ -659,15 +662,15 @@ def main():
         "--beam-width",
         "-b",
         type=int,
-        default=16384,
-        help="Beam width B: frontier states retained per depth level (default: 16,384)",
+        default=65536,
+        help="Beam width B: frontier states retained per depth level (default: 65,536)",
     )
     solve_parser.add_argument(
         "--max-depth",
         "-d",
         type=int,
-        default=64,
-        help="Maximum search depth horizon (default: 64)",
+        default=None,
+        help="Maximum search depth horizon (default: 256 or problem spec)",
     )
     solve_parser.add_argument(
         "--timeout",
@@ -817,8 +820,8 @@ def main():
         "--beam-width",
         "-b",
         type=int,
-        default=16384,
-        help="Beam width B: frontier states per depth level (default: 16,384)",
+        default=65536,
+        help="Beam width B: frontier states per depth level (default: 65,536)",
     )
     bench_parser.add_argument(
         "--steps",

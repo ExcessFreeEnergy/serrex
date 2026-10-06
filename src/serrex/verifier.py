@@ -557,13 +557,23 @@ def print_certificate_report(report: dict[str, Any]):
         # Certified Refutation / Counterexample
         title = "[bold red]PROOF VERDICT: REFUTATION CERTIFIED (COUNTEREXAMPLE VERIFIED)[/]"
         console.print()
+        p_name = report.get("name", "problem")
+        attr_l = float(report.get("attractor_loss", report.get("best_loss", 0.0)))
+        floor_l = float(report.get("analytical_min_loss", attr_l))
+        obs_t = report.get("obstruction_type", "OBSTRUCTION")
+        n_checked = report.get("num_neighbors_checked", "All tangent directions checked")
+        if isinstance(n_checked, int):
+            n_str = f"{n_checked} forward neighbors (all Loss >= Attractor)"
+        else:
+            n_str = str(n_checked)
+
         console.print(
             Panel(
-                f"[bold cyan]Problem Name[/bold cyan]       : [bold white]{report['name']}[/bold white]\n"
-                f"[bold cyan]Attractor Loss[/bold cyan]     : [yellow]{report['attractor_loss']:.8f}[/yellow] (Strict Local Discrete Attractor)\n"
-                f"[bold cyan]Analytical Floor[/bold cyan]   : [bold red]L >= {report['analytical_min_loss']:.8f} > 0[/bold red]\n"
-                f"[bold cyan]Obstruction Type[/bold cyan]   : [bold magenta]{report['obstruction_type']}[/bold magenta]\n"
-                f"[bold cyan]Neighbors Verified[/bold cyan] : [bold green]{report['num_neighbors_checked']} forward neighbors[/bold green] (all Loss >= Attractor)\n"
+                f"[bold cyan]Problem Name[/bold cyan]       : [bold white]{p_name}[/bold white]\n"
+                f"[bold cyan]Attractor Loss[/bold cyan]     : [yellow]{attr_l:.8f}[/yellow] (Strict Local Attractor)\n"
+                f"[bold cyan]Analytical Floor[/bold cyan]   : [bold red]L >= {floor_l:.8f} > 0[/bold red]\n"
+                f"[bold cyan]Obstruction Type[/bold cyan]   : [bold magenta]{obs_t}[/bold magenta]\n"
+                f"[bold cyan]Neighbors Verified[/bold cyan] : [bold green]{n_str}[/bold green]\n"
                 f"[bold cyan]Status[/bold cyan]             : [bold red]MATHEMATICALLY IMPOSSIBLE OVER SPECIFIED MANIFOLD[/bold red]",
                 title=title,
                 border_style="red",

@@ -311,6 +311,7 @@ def optimize_skeleton_variety(
     progress_callback: Any = None,
     cnot_generators: dict[int, np.ndarray | torch.Tensor] | None = None,
     compute_hessian: bool = True,
+    compute_per_start_hessian: bool = False,
     loss_mode: int | None = None,
     is_projector: bool | None = None,
 ) -> dict[str, Any]:
@@ -484,7 +485,7 @@ def optimize_skeleton_variety(
 
         # Compute Riemannian Hessian eigenvalue
         start_min_eig: float | None = None
-        if compute_hessian:
+        if compute_per_start_hessian:
             try:
                 H_start = torch.autograd.functional.hessian(loss_eval, init_xi)
                 eigs_start = torch.linalg.eigvalsh(H_start)
