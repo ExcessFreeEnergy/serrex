@@ -183,44 +183,6 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertEqual(report["trajectory"][0]["rank"], 4)
         self.assertEqual(report["trajectory"][1]["rank"], 4)
 
-    def test_dynamic_gui_binary_export_and_smoke_test(self):
-        """Verifies dynamic GUI binary serialization and Raylib smoke test execution for 8D and 48D."""
-        import subprocess
-
-        from serrex.cli import export_gui_problem_binary
-        from serrex.compiler import load_json_spec
-
-        # 1. Test 8D Monoid
-        spec_8d = load_json_spec("problems/boolean_and_logic_monoid_dim8.json")
-        out_8d = Path("build/problems/boolean_and_logic_monoid_dim8.gui.bin")
-        export_gui_problem_binary(spec_8d, out_8d)
-        self.assertTrue(out_8d.exists())
-        self.assertGreater(out_8d.stat().st_size, 512)
-
-        # 2. Test 48D Rubik Symmetry Wheel
-        spec_48d = load_json_spec("problems/rubik_slice_48.json")
-        out_48d = Path("build/problems/rubik_slice_48.gui.bin")
-        export_gui_problem_binary(spec_48d, out_48d)
-        self.assertTrue(out_48d.exists())
-        self.assertGreater(out_48d.stat().st_size, 4096)
-
-        # 3. Test serrex_gui smoke test execution
-        gui_bin = Path("build/bin/serrex_gui")
-        if not gui_bin.exists():
-            subprocess.run(["make", "gui"], check=True)
-
-        res_8d = subprocess.run(
-            [str(gui_bin), str(out_8d), "--smoke-test"], capture_output=True, text=True
-        )
-        self.assertEqual(res_8d.returncode, 0)
-        self.assertIn("Smoke test passed cleanly", res_8d.stdout)
-
-        res_48d = subprocess.run(
-            [str(gui_bin), str(out_48d), "--smoke-test"], capture_output=True, text=True
-        )
-        self.assertEqual(res_48d.returncode, 0)
-        self.assertIn("Smoke test passed cleanly", res_48d.stdout)
-
     def test_certificate_generation(self):
         """Verifies Cayley search swarm solves problem and outputs valid certificate."""
         cert_path = Path("build/certs/boolean_and_logic_monoid_dim8_certificate.json")

@@ -8,7 +8,6 @@ runs high-speed PPO solver with authentic PufferLib TUI, and certifies proofs or
 """
 
 import argparse
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -161,251 +160,6 @@ def solve_single_problem(
     return report
 
 
-def export_gui_problem_binary(spec_data: dict, out_path: Path) -> Path:
-    """Exports dynamic GuiProblem binary (.gui.bin) supporting any dimension d in [2, 64]."""
-    import struct
-
-    import numpy as np
-
-    from serrex.compiler import LOSS_MAP
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8)))
-    raw_gens = spec_data.get("generators", [])
-    if len(raw_gens) == 0:
-        raise ValueError("Problem specification has no generators.")
-
-    # In Serrex, opcode 0 is always OP_NOOP (Identity matrix).
-    first_mat = np.array(raw_gens[0], dtype=np.float32)
-    has_identity_0 = bool(np.allclose(first_mat, np.eye(dim, dtype=np.float32)))
-    if has_identity_0:
-        gens = [np.array(g, dtype=np.float32) for g in raw_gens]
-    else:
-        gens = [np.eye(dim, dtype=np.float32)] + [np.array(g, dtype=np.float32) for g in raw_gens]
-
-    num_gens = len(gens)
-    loss_mode = spec_data.get("loss_mode", 0)
-    lm = LOSS_MAP.get(loss_mode, 0)
-    alg_type = (
-        1 if spec_data.get("algebra_type", 0) in [1, "ALGEBRA_MONOID", "monoid", "semigroup"] else 0
-    )
-    target_rank = int(spec_data.get("target_rank", dim))
-    max_steps = int(spec_data.get("max_steps", 64))
-    base_norm = float(spec_data.get("base_norm", float(dim)))
-    name = str(spec_data.get("name", "serrex_puzzle"))[:63]
-
-    header = struct.pack(
-        "<II64sIIIIIIf",
-        0x4E594755,  # SERREX_GUI_MAGIC
-        1,  # version
-        name.encode("utf-8").ljust(64, b"\x00"),
-        dim,
-        num_gens,
-        lm,
-        alg_type,
-        target_rank,
-        max_steps,
-        base_norm,
-    )
-
-    is_singular = bytearray(num_gens)
-    gen_names = bytearray()
-    gen_bytes = bytearray()
-    log_bytes = bytearray()
-
-    named_list = list(spec_data.get("generator_names", []))
-    if not has_identity_0:
-        named_list = ["NOOP", *named_list]
-    elif not named_list and "generator_meanings" in spec_data:
-        meanings = spec_data["generator_meanings"]
-        named_list = [meanings.get(f"G_{k}", f"G{k}") for k in range(num_gens)]
-
-    for k, g_mat in enumerate(gens):
-        r = int(np.linalg.matrix_rank(g_mat))
-        is_sing = 1 if (r < dim) else 0
-        is_singular[k] = is_sing
-
-        if k == 0:
-            lbl = "NOOP"
-        elif k < len(named_list):
-            lbl = named_list[k]
-        else:
-            lbl = f"G{k}"
-        gen_names.extend(lbl.encode("utf-8").ljust(32, b"\x00")[:32])
-        gen_bytes.extend(g_mat.tobytes())
-
-        # Precompute Lie algebra generator logarithm A_k = log(G_k) for geodesic interpolation
-        if not is_sing:
-            try:
-                from scipy.linalg import logm
-
-                log_mat = np.real(logm(g_mat.astype(np.float64))).astype(np.float32)
-                if np.isnan(log_mat).any() or np.isinf(log_mat).any():
-                    log_mat = 0.5 * (g_mat - g_mat.T)
-            except Exception:
-                log_mat = 0.5 * (g_mat - g_mat.T)
-        else:
-            log_mat = np.zeros_like(g_mat)
-        log_bytes.extend(log_mat.tobytes())
-
-    mat_a = np.array(spec_data.get("canonical_a", np.eye(dim)), dtype=np.float32)
-    mat_b = np.array(spec_data.get("canonical_b", np.eye(dim)), dtype=np.float32)
-    target = np.array(spec_data.get("target_mask", np.eye(dim)), dtype=np.float32)
-
-    with open(out_path, "wb") as f:
-        f.write(header)
-        f.write(is_singular)
-        f.write(gen_names)
-        f.write(mat_a.tobytes())
-        f.write(mat_b.tobytes())
-        f.write(target.tobytes())
-        f.write(gen_bytes)
-        f.write(log_bytes)
-
-    return out_path
-
-
-def launch_gui_playback(
-    spec_path: Path,
-    report: dict[str, Any] | None = None,
-    word: str | None = None,
-    cert_path: str | None = None,
-    autoplay: bool = False,
-    fps: int = 60,
-    smoke_test: bool = False,
-    max_frames: int | None = None,
-):
-    """Spawns the serrex_gui Raylib executable for interactive or trajectory playback."""
-    import json
-
-    from serrex.compiler import load_json_spec
-
-    spec_data = load_json_spec(str(spec_path))
-    name = spec_data.get("name", spec_path.stem)
-    gui_bin_path = Path("build/problems") / f"{name}.gui.bin"
-    export_gui_problem_binary(spec_data, gui_bin_path)
-
-    gui_exec = Path("build/bin/serrex_gui")
-    if not gui_exec.exists():
-        console.print("[cyan]Building serrex_gui...[/cyan]")
-        subprocess.run(["make", "gui"], check=True)
-
-    trajectory_actions: list[int] = []
-
-    # 1. Direct word argument takes top priority
-    if word:
-        for tok in word.replace(" ", ",").split(","):
-            tok = tok.strip()
-            if not tok:
-                continue
-            if tok.startswith("G") or tok.startswith("g"):
-                tok = tok[1:]
-            if tok.isdigit():
-                trajectory_actions.append(int(tok))
-
-    # 2. Replay report object (e.g. from serrex solve --render)
-    elif report:
-        if report.get("certificate_word"):
-            trajectory_actions = [int(x) for x in report["certificate_word"]]
-        elif report.get("trajectory"):
-            trajectory_actions = [int(s["action"]) for s in report["trajectory"] if "action" in s]
-
-    # 3. Locate certificate JSON file
-    if not trajectory_actions:
-        resolved_cert = None
-        if cert_path:
-            candidates = [
-                Path(cert_path),
-                Path("build/certs") / Path(cert_path).name,
-                Path("build/certs") / f"{spec_path.stem}_certificate.json",
-                Path("build/certs") / f"{name}_certificate.json",
-            ]
-            candidates.extend(Path("build/certs").glob(f"*{spec_path.stem}*certificate.json"))
-            candidates.extend(Path("build/certs").glob(f"*{name}*certificate.json"))
-            for cand in candidates:
-                if cand.exists() and cand.is_file():
-                    resolved_cert = cand
-                    break
-        else:
-            candidates = [
-                Path("build/certs") / f"{name}_certificate.json",
-                Path("build/certs") / f"{spec_path.stem}_certificate.json",
-            ]
-            candidates.extend(Path("build/certs").glob(f"*{spec_path.stem}*certificate.json"))
-            candidates.extend(Path("build/certs").glob(f"*{name}*certificate.json"))
-            for cand in candidates:
-                if cand.exists() and cand.is_file():
-                    resolved_cert = cand
-                    break
-
-        if resolved_cert:
-            try:
-                with open(resolved_cert) as f:
-                    cdata = json.load(f)
-                if cdata.get("certificate_word"):
-                    trajectory_actions = [int(x) for x in cdata["certificate_word"]]
-                elif cdata.get("trajectory"):
-                    trajectory_actions = [
-                        int(s["action"]) for s in cdata["trajectory"] if "action" in s
-                    ]
-                elif cdata.get("winning_tape"):
-                    trajectory_actions = [int(x) for x in cdata["winning_tape"]]
-                elif cdata.get("raw_tape"):
-                    trajectory_actions = [int(x) for x in cdata["raw_tape"]]
-
-                if trajectory_actions:
-                    console.print(
-                        f"[bold green]Loaded certificate from '{resolved_cert.name}': {len(trajectory_actions)} steps ({trajectory_actions})[/bold green]"
-                    )
-                else:
-                    console.print(
-                        f"[bold yellow]Certificate '{resolved_cert.name}' loaded, but contains no actions (status: {cdata.get('status', 'UNRESOLVED')}).[/bold yellow]"
-                    )
-            except Exception as e:
-                console.print(
-                    f"[bold yellow]Warning: Failed to parse certificate '{resolved_cert}': {e}[/bold yellow]"
-                )
-        elif cert_path:
-            console.print(
-                f"[bold red]Warning:[/bold red] Certificate file '{cert_path}' not found."
-            )
-
-    cmd = [str(gui_exec), str(gui_bin_path)]
-    if trajectory_actions:
-        tape_str = ",".join(str(op) for op in trajectory_actions)
-        cmd.extend(["--word", tape_str])
-
-    if autoplay:
-        cmd.append("--autoplay")
-    if fps:
-        cmd.extend(["--fps", str(fps)])
-    if smoke_test:
-        cmd.append("--smoke-test")
-    if max_frames:
-        cmd.extend(["--max-frames", str(max_frames)])
-
-    console.print(f"[bold green]Launching Atari-2600 Arcade UI for '{name}'...[/bold green]")
-    return subprocess.run(cmd)
-
-
-def play_command(args):
-    """Handles the 'serrex play <problem.json>' CLI subcommand."""
-    spec_path = Path(args.problem)
-    if not spec_path.exists():
-        console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' not found.")
-        sys.exit(1)
-
-    launch_gui_playback(
-        spec_path=spec_path,
-        word=getattr(args, "word", None),
-        cert_path=getattr(args, "certificate", None),
-        autoplay=getattr(args, "autoplay", False),
-        fps=getattr(args, "fps", 60),
-        smoke_test=getattr(args, "smoke_test", False),
-        max_frames=getattr(args, "max_frames", None),
-    )
-
-
 def solve_command(args):
     target_specs = collect_problem_specs(args.problem_specs)
     if not target_specs:
@@ -437,11 +191,6 @@ def solve_command(args):
 
     if not is_batch:
         rep = reports[0]
-        if getattr(args, "render", False):
-            try:
-                launch_gui_playback(target_specs[0], rep, autoplay=True)
-            except Exception as e:
-                console.print(f"[bold yellow]Warning:[/bold yellow] GUI playback ended: {e}")
 
         if rep.get("solved"):
             console.print(
@@ -743,57 +492,6 @@ def main():
     solve_parser.add_argument(
         "--out", type=str, default=None, help="Output certificate report JSON path (single problem)"
     )
-    solve_parser.add_argument(
-        "--render",
-        action="store_true",
-        help="Launch the Atari-2600 Raylib UI after solving to watch the agent walk through its solution",
-    )
-
-    # play subcommand
-    play_parser = subparsers.add_parser(
-        "play", help="Launch interactive or trajectory playback in Atari-2600 Raylib Arcade UI"
-    )
-    play_parser.add_argument(
-        "problem",
-        type=str,
-        help="Path to problem JSON specification",
-    )
-    play_parser.add_argument(
-        "--certificate",
-        "--cert",
-        type=str,
-        default=None,
-        help="Path to certificate JSON report to replay",
-    )
-    play_parser.add_argument(
-        "--word",
-        type=str,
-        default=None,
-        help="Comma-separated generator action sequence (e.g. '1,5,2')",
-    )
-    play_parser.add_argument(
-        "--autoplay",
-        action="store_true",
-        help="Automatically advance steps in trajectory playback",
-    )
-    play_parser.add_argument(
-        "--fps",
-        type=int,
-        default=60,
-        help="Target frame rate (default: 60)",
-    )
-    play_parser.add_argument(
-        "--smoke-test",
-        "--test",
-        action="store_true",
-        help="Run 5 frames and exit immediately (for automated verification)",
-    )
-    play_parser.add_argument(
-        "--max-frames",
-        type=int,
-        default=None,
-        help="Maximum frames to render before closing window (default: unlimited)",
-    )
 
     # compile subcommand
     compile_parser = subparsers.add_parser(
@@ -907,7 +605,6 @@ def main():
     # Support shorthand: serrex <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in [
         "solve",
-        "play",
         "compile",
         "bench",
         "quotient",
@@ -920,8 +617,6 @@ def main():
 
     if args.command == "solve":
         solve_command(args)
-    elif args.command == "play":
-        play_command(args)
     elif args.command == "compile":
         compile_command(args)
     elif args.command == "bench":

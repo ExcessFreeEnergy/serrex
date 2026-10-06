@@ -11,27 +11,17 @@ LIB_DIR = build/lib
 OBJ_DIR = build/obj
 TEST_DIR = tests
 
-RAYLIB_DIR ?= vendor/raylib
-RAYLIB_A    = $(RAYLIB_DIR)/lib/libraylib.a
-
-GUI_BIN = $(BIN_DIR)/serrex_gui
 CUDA_LIB = $(LIB_DIR)/libserrex_cuda_swarm.so
 
-ALL_TARGETS = $(GUI_BIN) $(CUDA_LIB)
+ALL_TARGETS = $(CUDA_LIB)
 
-.PHONY: all clean test build_test_fixtures gui cuda_swarm lint lint-c lint-py
+.PHONY: all clean test build_test_fixtures cuda_swarm lint lint-py
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
 $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR):
 	mkdir -p $@
 
-$(BIN_DIR)/serrex_gui: $(SRC_DIR)/serrex_render.c $(SRC_DIR)/serrex_render.h $(RAYLIB_A) | $(BIN_DIR)
-	$(CC) $(CFLAGS) -DSERREX_GUI_MAIN -I$(SRC_DIR) -I$(RAYLIB_DIR)/include \
-		$(SRC_DIR)/serrex_render.c $(RAYLIB_A) \
-		-lGL -lm -lpthread -ldl -o $@
-
-gui: $(BIN_DIR)/serrex_gui
 cuda_swarm: $(CUDA_LIB)
 
 $(CUDA_LIB): $(SRC_DIR)/serrex_cuda_swarm.cu $(SRC_DIR)/serrex_cuda_swarm.h | $(LIB_DIR)
@@ -48,18 +38,13 @@ test: build_test_fixtures
 	@uv run python -m unittest discover tests/
 	@echo "All tests passed successfully!"
 
-lint-c:
-	@echo "Running strict C compiler check on serrex_render.c (-Werror)..."
-	@$(CC) $(CFLAGS) -Werror -I$(RAYLIB_DIR)/include -c $(SRC_DIR)/serrex_render.c -o /dev/null
-	@echo "C linting passed cleanly!"
-
 lint-py:
 	@echo "Running ruff linter and format checks..."
 	@uv run ruff check src/ utils/ tests/
 	@uv run ruff format --check src/ utils/ tests/
 	@echo "Python linting passed cleanly!"
 
-lint: lint-c lint-py
+lint: lint-py
 	@echo "All lint checks passed successfully!"
 
 clean:

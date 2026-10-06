@@ -92,13 +92,13 @@ __device__ inline bool gpu_hash_insert(unsigned long long* __restrict__ table, u
 
 // ---------------------------------------------------------------------------
 // Fused Defect, Random Projection Hash & Deduplication Kernel (Arbitrary d)
+// ---------------------------------------------------------------------------
+// Unified Generic Fused Defect, Projection Hash & Prune Kernel
 // Reads directly from contiguous cuBLAS GEMM output without transpose memory traffic
 // ---------------------------------------------------------------------------
 __global__ void fused_defect_hash_prune_kernel(
     const float* __restrict__ gemm_out_a,    // (K * d, B * d)
-    const float* __restrict__ gemm_out_b,    // (K * d, B * d)
     const int* __restrict__ parent_actions,   // (B)
-    float* __restrict__ out_defects,          // (B * K)
     unsigned long long* __restrict__ out_sort_keys, // (B * K)
     int* __restrict__ out_cand_indices,       // (B * K)
     unsigned long long* __restrict__ hash_table,
@@ -133,7 +133,6 @@ __global__ void fused_defect_hash_prune_kernel(
 
     // 1. Basic Action Pruning Rules
     if (gen_idx == 0) {
-        out_defects[cand_idx] = 1e9f; // Reject OP_NOOP
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -141,13 +140,11 @@ __global__ void fused_defect_hash_prune_kernel(
     int p_act = parent_actions[parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
-        out_defects[cand_idx] = 1e9f; // Reject inverse cycle G * G^-1
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
     if (c_idempotent[gen_idx] && gen_idx == p_act) {
-        out_defects[cand_idx] = 1e9f; // Reject idempotent repeat P * P = P
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -173,13 +170,15 @@ __global__ void fused_defect_hash_prune_kernel(
             float val = row_ptr[c];
             norm_sq += val * val;
             if (r == c) tr += val;
-            if (r > c) tril_norm += val * val;
+            if (loss_mode == LOSS_LIE_SOLVABILITY) {
+                if (r > c) tril_norm += val * val;
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_SPECTRAL_DIAGONAL) {
+                int flat_idx = r * dim + c;
+                float diff = val - c_target_mask[flat_idx];
+                diff_target_sq += diff * diff;
+            }
 
             int flat_idx = r * dim + c;
-            float t_val = c_target_mask[flat_idx];
-            float diff = val - t_val;
-            diff_target_sq += diff * diff;
-
             #pragma unroll 4
             for (int m = 0; m < HASH_M; m++) {
                 proj_dots[m] += val * c_proj[m * MAX_COEFFS + flat_idx];
@@ -190,7 +189,6 @@ __global__ void fused_defect_hash_prune_kernel(
     // Dilation boundary guard
     float ref_norm = (base_norm > 1e-4f) ? base_norm : (float)dim;
     if (norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -220,12 +218,10 @@ __global__ void fused_defect_hash_prune_kernel(
     bool is_unique = gpu_hash_insert(hash_table, h);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
-        out_defects[cand_idx] = 1e9f; // Duplicate transposition
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
-    out_defects[cand_idx] = defect;
     int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
     unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
@@ -249,9 +245,7 @@ __global__ void fused_defect_hash_prune_kernel(
 // ---------------------------------------------------------------------------
 __global__ void vectorized_defect_hash_kernel_d16(
     const float* __restrict__ gemm_out_a,
-    const float* __restrict__ gemm_out_b,
     const int* __restrict__ parent_actions,
-    float* __restrict__ out_defects,
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
@@ -284,7 +278,6 @@ __global__ void vectorized_defect_hash_kernel_d16(
     int gen_idx = cand_idx % K;
 
     if (gen_idx == 0) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -292,13 +285,11 @@ __global__ void vectorized_defect_hash_kernel_d16(
     int p_act = parent_actions[parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
     if (c_idempotent[gen_idx] && gen_idx == p_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -334,11 +325,13 @@ __global__ void vectorized_defect_hash_kernel_d16(
         for (int c = 0; c < 16; c++) {
             float val = rv[c];
             norm_sq += val * val;
-            if (r > c) tril_norm += val * val;
-
-            int flat_idx = r * 16 + c;
-            float diff = val - c_target_mask[flat_idx];
-            diff_target_sq += diff * diff;
+            if (loss_mode == LOSS_LIE_SOLVABILITY) {
+                if (r > c) tril_norm += val * val;
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY) {
+                int flat_idx = r * 16 + c;
+                float diff = val - c_target_mask[flat_idx];
+                diff_target_sq += diff * diff;
+            }
         }
 
         #pragma unroll 4
@@ -355,7 +348,6 @@ __global__ void vectorized_defect_hash_kernel_d16(
 
     float ref_norm = (base_norm > 1e-4f) ? base_norm : 16.0f;
     if (norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -382,12 +374,10 @@ __global__ void vectorized_defect_hash_kernel_d16(
     bool is_unique = gpu_hash_insert(hash_table, h);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
-    out_defects[cand_idx] = defect;
     int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
     unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
@@ -409,9 +399,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
 // ---------------------------------------------------------------------------
 __global__ void vectorized_defect_hash_kernel_d8(
     const float* __restrict__ gemm_out_a,
-    const float* __restrict__ gemm_out_b,
     const int* __restrict__ parent_actions,
-    float* __restrict__ out_defects,
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
@@ -444,7 +432,6 @@ __global__ void vectorized_defect_hash_kernel_d8(
     int gen_idx = cand_idx % K;
 
     if (gen_idx == 0) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -452,13 +439,11 @@ __global__ void vectorized_defect_hash_kernel_d8(
     int p_act = parent_actions[parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
     if (c_idempotent[gen_idx] && gen_idx == p_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -490,11 +475,13 @@ __global__ void vectorized_defect_hash_kernel_d8(
         for (int c = 0; c < 8; c++) {
             float val = rv[c];
             norm_sq += val * val;
-            if (r > c) tril_norm += val * val;
-
-            int flat_idx = r * 8 + c;
-            float diff = val - c_target_mask[flat_idx];
-            diff_target_sq += diff * diff;
+            if (loss_mode == LOSS_LIE_SOLVABILITY) {
+                if (r > c) tril_norm += val * val;
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY) {
+                int flat_idx = r * 8 + c;
+                float diff = val - c_target_mask[flat_idx];
+                diff_target_sq += diff * diff;
+            }
         }
 
         #pragma unroll 4
@@ -509,7 +496,6 @@ __global__ void vectorized_defect_hash_kernel_d8(
 
     float ref_norm = (base_norm > 1e-4f) ? base_norm : 8.0f;
     if (norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -536,12 +522,10 @@ __global__ void vectorized_defect_hash_kernel_d8(
     bool is_unique = gpu_hash_insert(hash_table, h);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
-    out_defects[cand_idx] = defect;
     int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
     unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
@@ -570,7 +554,6 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     float* __restrict__ gemm_out_a,
     float* __restrict__ gemm_out_b,
     const int* __restrict__ parent_actions,
-    float* __restrict__ out_defects,
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
@@ -602,7 +585,6 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     int gen_idx = cand_idx % K;
 
     if (gen_idx == 0) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -610,13 +592,11 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     int p_act = parent_actions[parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
     if (c_idempotent[gen_idx] && gen_idx == p_act) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -687,12 +667,13 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
                 diag_sq += sum * sum;
                 tr += sum;
             }
-            if (r > c) {
-                tril_norm += sum * sum;
+            if (loss_mode == LOSS_LIE_SOLVABILITY) {
+                if (r > c) tril_norm += sum * sum;
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_SPECTRAL_DIAGONAL) {
+                int flat_idx = r * 8 + c;
+                float diff = sum - c_target_mask[flat_idx];
+                diff_target_sq += diff * diff;
             }
-            int flat_idx = r * 8 + c;
-            float diff = sum - c_target_mask[flat_idx];
-            diff_target_sq += diff * diff;
         }
 
         #pragma unroll 4
@@ -776,7 +757,6 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
 
     float ref_norm = (base_norm > 1e-4f) ? base_norm : 8.0f;
     if (norm_sq < 1e-4f || norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
@@ -807,12 +787,10 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     bool is_unique = gpu_hash_insert(hash_table, h);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
-        out_defects[cand_idx] = 1e9f;
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
-    out_defects[cand_idx] = defect;
     int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
     unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
@@ -952,12 +930,10 @@ __global__ void fused_gather_reseed_milestones_kernel(
     const int* __restrict__ parent_depths,           // (cur_B)
     const unsigned long long* __restrict__ sorted_sort_keys, // (sorted B * K)
     const int* __restrict__ sorted_cand_idx,         // (sorted B * K)
-    float* __restrict__ sorted_defects,              // (sorted B * K)
     float* __restrict__ next_frontier_a,             // (d, next_B * d)
     float* __restrict__ next_frontier_b,             // (d, next_B * d)
     int* __restrict__ next_depths,                   // (next_B)
     int* __restrict__ next_actions,                  // (next_B)
-    float* __restrict__ next_defects,                // (next_B)
     int* __restrict__ out_chosen_parents,            // (next_B)
     int* __restrict__ out_chosen_actions,            // (next_B)
     int* __restrict__ out_jump_depth,                // (next_B)
@@ -1006,8 +982,6 @@ __global__ void fused_gather_reseed_milestones_kernel(
 
         next_depths[new_b] = parent_depths[parent_idx] + 1;
         next_actions[new_b] = gen_idx;
-        next_defects[new_b] = defect_val;
-        sorted_defects[new_b] = defect_val;
 
         int src_cols = cur_B * dim;
         int dst_cols = next_B * dim;
@@ -1117,8 +1091,6 @@ __global__ void fused_gather_reseed_milestones_kernel(
 
         next_depths[new_b] = archive_depth[arch_slot];
         next_actions[new_b] = archive_action[arch_slot];
-        next_defects[new_b] = archive_defect[arch_slot];
-        sorted_defects[new_b] = archive_defect[arch_slot];
         out_chosen_parents[new_b] = archive_parent_idx[arch_slot];
         out_chosen_actions[new_b] = archive_action[arch_slot];
         out_jump_depth[new_b] = archive_depth[arch_slot];
@@ -1195,7 +1167,6 @@ struct CudaSwarmContext {
     float* d_frontier_b[2];
     int* d_frontier_depth[2];
     int* d_frontier_action[2];
-    float* d_frontier_defect[2];
 
     // Preallocated GEMM output buffer
     float* d_gemm_out_a;
@@ -1208,9 +1179,7 @@ struct CudaSwarmContext {
     // Pruning and sorting buffers (64-bit keys for secondary diversity tie-breaking)
     unsigned long long* d_cand_sort_keys;
     unsigned long long* d_sorted_sort_keys;
-    float* d_cand_defects;
     int* d_cand_indices;
-    float* d_sorted_defects;
     int* d_sorted_indices;
     void* d_temp_storage;
     size_t temp_storage_bytes;
@@ -1326,28 +1295,34 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     cudaMemcpy(ctx->d_stacked_gens, config->generators, K * d * d * sizeof(float), cudaMemcpyHostToDevice);
 
     // 3. Preallocate Ping-Pong Frontier Buffers (d, B * d)
+    bool needs_b = (config->transform_type == TRANSFORM_CONJUGACY_PAIR && config->init_b != nullptr);
     size_t frontier_bytes = d * (B * d) * sizeof(float);
     for (int i = 0; i < 2; i++) {
         cudaMalloc(&ctx->d_frontier_a[i], frontier_bytes);
-        cudaMalloc(&ctx->d_frontier_b[i], frontier_bytes);
+        if (needs_b) {
+            cudaMalloc(&ctx->d_frontier_b[i], frontier_bytes);
+            cudaMemset(ctx->d_frontier_b[i], 0, frontier_bytes);
+        } else {
+            ctx->d_frontier_b[i] = nullptr;
+        }
         cudaMalloc(&ctx->d_frontier_depth[i], B * sizeof(int));
         cudaMalloc(&ctx->d_frontier_action[i], B * sizeof(int));
-        cudaMalloc(&ctx->d_frontier_defect[i], B * sizeof(float));
         cudaMemset(ctx->d_frontier_a[i], 0, frontier_bytes);
-        cudaMemset(ctx->d_frontier_b[i], 0, frontier_bytes);
     }
 
     // 4. Preallocate Unified GEMM Output Buffer: (K * d) * (B * d)
     size_t gemm_bytes = (size_t)(K * d) * (B * d) * sizeof(float);
     cudaMalloc(&ctx->d_gemm_out_a, gemm_bytes);
-    cudaMalloc(&ctx->d_gemm_out_b, gemm_bytes);
+    if (needs_b) {
+        cudaMalloc(&ctx->d_gemm_out_b, gemm_bytes);
+    } else {
+        ctx->d_gemm_out_b = nullptr;
+    }
 
     // 5. Preallocate Candidate and Sorting Buffers (64-bit RadixSort Keys)
     cudaMalloc(&ctx->d_cand_sort_keys, total_cand * sizeof(unsigned long long));
     cudaMalloc(&ctx->d_sorted_sort_keys, total_cand * sizeof(unsigned long long));
-    cudaMalloc(&ctx->d_cand_defects, total_cand * sizeof(float));
     cudaMalloc(&ctx->d_cand_indices, total_cand * sizeof(int));
-    cudaMalloc(&ctx->d_sorted_defects, total_cand * sizeof(float));
     cudaMalloc(&ctx->d_sorted_indices, total_cand * sizeof(int));
     cudaMalloc(&ctx->d_chosen_parents, B * sizeof(int));
     cudaMalloc(&ctx->d_chosen_actions, B * sizeof(int));
@@ -1374,7 +1349,11 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     ctx->archive_capacity = ARCHIVE_CAPACITY;
     size_t arch_mat_bytes = (size_t)ctx->archive_capacity * d * d * sizeof(float);
     cudaMalloc(&ctx->d_archive_a, arch_mat_bytes);
-    cudaMalloc(&ctx->d_archive_b, arch_mat_bytes);
+    if (needs_b) {
+        cudaMalloc(&ctx->d_archive_b, arch_mat_bytes);
+    } else {
+        ctx->d_archive_b = nullptr;
+    }
     cudaMalloc(&ctx->d_archive_depth, ctx->archive_capacity * sizeof(int));
     cudaMalloc(&ctx->d_archive_action, ctx->archive_capacity * sizeof(int));
     cudaMalloc(&ctx->d_archive_defect, ctx->archive_capacity * sizeof(float));
@@ -1407,7 +1386,7 @@ CudaSwarmContext* serrex_cuda_swarm_create(
 
     // 11. Initialize Frontier 0 with Ground State (cur_B = 1, stride is d)
     cudaMemcpy(ctx->d_frontier_a[0], config->init_a, d * d * sizeof(float), cudaMemcpyHostToDevice);
-    if (config->init_b) {
+    if (needs_b) {
         cudaMemcpy(ctx->d_frontier_b[0], config->init_b, d * d * sizeof(float), cudaMemcpyHostToDevice);
     }
 
@@ -1481,7 +1460,6 @@ int serrex_cuda_swarm_search(
                 ctx->d_gemm_out_a,
                 ctx->d_gemm_out_b,
                 ctx->d_frontier_action[in_buf],
-                ctx->d_cand_defects,
                 ctx->d_cand_sort_keys,
                 ctx->d_cand_indices,
                 ctx->d_hash_table,
@@ -1518,9 +1496,7 @@ int serrex_cuda_swarm_search(
             if (d == 16) {
                 vectorized_defect_hash_kernel_d16<<<grid_size, block_size, 0, ctx->stream>>>(
                     ctx->d_gemm_out_a,
-                    ctx->d_gemm_out_b,
                     ctx->d_frontier_action[in_buf],
-                    ctx->d_cand_defects,
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
@@ -1541,9 +1517,7 @@ int serrex_cuda_swarm_search(
             } else if (d == 8) {
                 vectorized_defect_hash_kernel_d8<<<grid_size, block_size, 0, ctx->stream>>>(
                     ctx->d_gemm_out_a,
-                    ctx->d_gemm_out_b,
                     ctx->d_frontier_action[in_buf],
-                    ctx->d_cand_defects,
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
@@ -1564,9 +1538,7 @@ int serrex_cuda_swarm_search(
             } else {
                 fused_defect_hash_prune_kernel<<<grid_size, block_size, 0, ctx->stream>>>(
                     ctx->d_gemm_out_a,
-                    ctx->d_gemm_out_b,
                     ctx->d_frontier_action[in_buf],
-                    ctx->d_cand_defects,
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
@@ -1620,12 +1592,10 @@ int serrex_cuda_swarm_search(
             ctx->d_frontier_depth[in_buf],
             ctx->d_sorted_sort_keys,
             ctx->d_sorted_indices,
-            ctx->d_sorted_defects,
             ctx->d_frontier_a[out_buf],
             ctx->d_frontier_b[out_buf],
             ctx->d_frontier_depth[out_buf],
             ctx->d_frontier_action[out_buf],
-            ctx->d_frontier_defect[out_buf],
             ctx->d_chosen_parents,
             ctx->d_chosen_actions,
             ctx->d_jump_depth + depth * B,
@@ -1794,21 +1764,18 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     if (!ctx) return;
 
     for (int i = 0; i < 2; i++) {
-        cudaFree(ctx->d_frontier_a[i]);
-        cudaFree(ctx->d_frontier_b[i]);
-        cudaFree(ctx->d_frontier_depth[i]);
-        cudaFree(ctx->d_frontier_action[i]);
-        cudaFree(ctx->d_frontier_defect[i]);
+        if (ctx->d_frontier_a[i]) cudaFree(ctx->d_frontier_a[i]);
+        if (ctx->d_frontier_b[i]) cudaFree(ctx->d_frontier_b[i]);
+        if (ctx->d_frontier_depth[i]) cudaFree(ctx->d_frontier_depth[i]);
+        if (ctx->d_frontier_action[i]) cudaFree(ctx->d_frontier_action[i]);
     }
 
-    cudaFree(ctx->d_gemm_out_a);
-    cudaFree(ctx->d_gemm_out_b);
+    if (ctx->d_gemm_out_a) cudaFree(ctx->d_gemm_out_a);
+    if (ctx->d_gemm_out_b) cudaFree(ctx->d_gemm_out_b);
     cudaFree(ctx->d_stacked_gens);
     cudaFree(ctx->d_cand_sort_keys);
     cudaFree(ctx->d_sorted_sort_keys);
-    cudaFree(ctx->d_cand_defects);
     cudaFree(ctx->d_cand_indices);
-    cudaFree(ctx->d_sorted_defects);
     cudaFree(ctx->d_sorted_indices);
     cudaFree(ctx->d_chosen_parents);
     cudaFree(ctx->d_chosen_actions);
@@ -1819,8 +1786,8 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     cudaFree(ctx->d_controller_state);
     cudaFreeHost(ctx->h_pinned_controller_state);
 
-    cudaFree(ctx->d_archive_a);
-    cudaFree(ctx->d_archive_b);
+    if (ctx->d_archive_a) cudaFree(ctx->d_archive_a);
+    if (ctx->d_archive_b) cudaFree(ctx->d_archive_b);
     cudaFree(ctx->d_archive_depth);
     cudaFree(ctx->d_archive_action);
     cudaFree(ctx->d_archive_defect);

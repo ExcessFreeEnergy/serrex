@@ -112,33 +112,24 @@ class TestCayleySearch(unittest.TestCase):
                 self.assertLess(diff, 1e-6)
                 idx += 1
 
-    def test_host_backtracking(self):
-        """Verifies that parent indices and actions on host reconstruct exact trajectory."""
+    def test_cuda_backtracking(self):
+        """Verifies that native CUDA swarm reconstructs exact integer generator trajectory."""
         spec_path = "problems/putnam_1986_b6.json"
         compile_problem_spec(spec_path, build_dir="build")
         spec_data = load_json_spec(spec_path)
 
         swarm = CayleySearchSwarm(
             spec_data=spec_data,
-            beam_width=128,
+            beam_width=1024,
             max_depth=10,
             device=self.device,
         )
 
-        # Step 3 times
-        for _ in range(3):
-            swarm.step()
-
-        # Reconstruct word from node 0
-        word = swarm.backtrack_word(0, 3)
-        self.assertEqual(len(word), 3)
+        solved, word, defect, _meta = swarm.search(timeout=5.0)
+        self.assertTrue(solved)
+        self.assertGreater(len(word), 0)
         self.assertTrue(all(isinstance(a, int) for a in word))
-
-        # Check memory footprint of host backtracking
-        self.assertEqual(len(swarm.host_parents), 3)
-        self.assertEqual(len(swarm.host_actions), 3)
-        self.assertEqual(swarm.host_parents[0].device.type, "cpu")
-        self.assertEqual(swarm.host_actions[0].device.type, "cpu")
+        self.assertLess(defect, 1e-5)
 
     def test_solve_putnam_1986_b6(self):
         """Verifies Putnam 1986 B6 is solved to exact machine zero defect."""
