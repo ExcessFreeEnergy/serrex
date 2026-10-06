@@ -23,6 +23,11 @@ from serrex.compiler import compile_problem_spec
 from serrex.preflight import format_preflight_panel, preflight_check
 from serrex.solver import solve_instance
 
+# Ensure repository root is on sys.path so top-level packages like utils are resolvable
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "utils").is_dir():
+    sys.path.insert(0, str(_REPO_ROOT))
+
 console = Console()
 
 

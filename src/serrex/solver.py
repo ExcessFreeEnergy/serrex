@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -130,12 +131,24 @@ def solve_instance(
             or irreducible_skel
         )
         if skeleton:
-            from utils.continuous import optimize_skeleton_variety
+            try:
+                from utils.continuous import optimize_skeleton_variety
+            except ModuleNotFoundError:
+                import sys
 
-            target_mat = np.array(
-                spec_data.get("canonical_a", np.eye(spec_data.get("active_dim", 16))),
-                dtype=np.float64,
-            )
+                repo_root = Path(__file__).resolve().parent.parent.parent
+                if str(repo_root) not in sys.path and (repo_root / "utils").is_dir():
+                    sys.path.insert(0, str(repo_root))
+                try:
+                    from utils.continuous import optimize_skeleton_variety
+                except ModuleNotFoundError:
+                    optimize_skeleton_variety = None
+
+            if optimize_skeleton_variety is not None:
+                target_mat = np.array(
+                    spec_data.get("canonical_a", np.eye(spec_data.get("active_dim", 16))),
+                    dtype=np.float64,
+                )
             gens_list = spec_data.get("generators", [])
             gens_dict = {i: np.array(g, dtype=np.float64) for i, g in enumerate(gens_list)}
             num_starts = int(cont_config.get("num_starts", 5))
