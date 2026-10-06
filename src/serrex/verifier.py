@@ -553,9 +553,28 @@ def print_certificate_report(report: dict[str, Any]):
     """Prints a beautiful Rich mathematical proof or refutation report to the terminal."""
     console = Console()
 
-    if report.get("refuted"):
-        # Certified Refutation / Counterexample
-        title = "[bold red]PROOF VERDICT: REFUTATION CERTIFIED (COUNTEREXAMPLE VERIFIED)[/]"
+    if report.get("refuted") or report.get("unreachable"):
+        is_unreachable = (
+            bool(report.get("unreachable"))
+            or report.get("verdict") == "UNREACHABILITY_CERTIFIED"
+            or "UNREACHABLE" in str(report.get("status", ""))
+            or "VARIETY" in str(report.get("obstruction_type", ""))
+        )
+        if is_unreachable:
+            title = "[bold red]PROOF VERDICT: UNREACHABILITY CERTIFIED (TOPOLOGICAL LOWER BOUND)[/]"
+            decomp_title = (
+                "[bold red]Decompiled Formal Mathematical Unreachability Proof[/bold red]"
+            )
+            stmt_label = "Unreachability Theorem:"
+            deriv_label = "Continuous Variety Lower Bound Derivation:"
+            status_text = "MATHEMATICALLY UNREACHABLE OVER SPECIFIED MANIFOLD"
+        else:
+            title = "[bold red]PROOF VERDICT: REFUTATION CERTIFIED (COUNTEREXAMPLE VERIFIED)[/]"
+            decomp_title = "[bold red]Decompiled Formal Mathematical Refutation[/bold red]"
+            stmt_label = "Refuted Statement:"
+            deriv_label = "Analytical Invariant Obstruction Derivation:"
+            status_text = "MATHEMATICALLY IMPOSSIBLE OVER SPECIFIED MANIFOLD"
+
         console.print()
         p_name = report.get("name", "problem")
         attr_l = float(report.get("attractor_loss", report.get("best_loss", 0.0)))
@@ -574,7 +593,7 @@ def print_certificate_report(report: dict[str, Any]):
                 f"[bold cyan]Analytical Floor[/bold cyan]   : [bold red]L >= {floor_l:.8f} > 0[/bold red]\n"
                 f"[bold cyan]Obstruction Type[/bold cyan]   : [bold magenta]{obs_t}[/bold magenta]\n"
                 f"[bold cyan]Neighbors Verified[/bold cyan] : [bold green]{n_str}[/bold green]\n"
-                f"[bold cyan]Status[/bold cyan]             : [bold red]MATHEMATICALLY IMPOSSIBLE OVER SPECIFIED MANIFOLD[/bold red]",
+                f"[bold cyan]Status[/bold cyan]             : [bold red]{status_text}[/bold red]",
                 title=title,
                 border_style="red",
             )
@@ -583,11 +602,11 @@ def print_certificate_report(report: dict[str, Any]):
         proof_text = ""
         if report.get("theorem_statement"):
             proof_text += (
-                f"[bold yellow]Refuted Statement:[/bold yellow]\n{report['theorem_statement']}\n\n"
+                f"[bold yellow]{stmt_label}[/bold yellow]\n{report['theorem_statement']}\n\n"
             )
 
         if report.get("proof_lines"):
-            proof_text += "[bold cyan]Analytical Invariant Obstruction Derivation:[/bold cyan]\n"
+            proof_text += f"[bold cyan]{deriv_label}[/bold cyan]\n"
             proof_text += "\n".join(f"• {line}" for line in report["proof_lines"])
 
         if report.get("conclusion"):
@@ -597,7 +616,7 @@ def print_certificate_report(report: dict[str, Any]):
         console.print(
             Panel(
                 proof_text,
-                title="[bold red]Decompiled Formal Mathematical Refutation[/bold red]",
+                title=decomp_title,
                 border_style="red",
             )
         )

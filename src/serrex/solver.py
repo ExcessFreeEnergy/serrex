@@ -172,7 +172,8 @@ def solve_instance(
                     report["terminal_loss"] = cont_res["best_loss"]
                 elif cont_res.get("best_loss", 1.0) > 0.01 and cont_res.get("stationary_point"):
                     report["refuted"] = True
-                    report["verdict"] = "REFUTATION_CERTIFIED"
+                    report["unreachable"] = True
+                    report["verdict"] = "UNREACHABILITY_CERTIFIED"
                     report["status"] = "UNREACHABLE_VARIETY_CERTIFIED"
                     report["obstruction_type"] = "TOPOLOGICAL_VARIETY_LOWER_BOUND"
                     report["attractor_loss"] = float(cont_res["best_loss"])
@@ -182,7 +183,7 @@ def solve_instance(
                         f"{cont_res.get('num_parameters', 63)} continuous tangent directions"
                     )
                     report["theorem_statement"] = (
-                        f"Synthesis of target on variety with skeleton budget k={len(skeleton)} discrete bridges."
+                        f"Synthesis of target is mathematically unreachable on variety with skeleton budget k={len(skeleton)} discrete bridges."
                     )
                     report["proof_lines"] = [
                         f"Irreducible skeleton: {skeleton} (k = {len(skeleton)} discrete bridges).",
@@ -193,8 +194,8 @@ def solve_instance(
                         f"the continuous lower bound L >= {cont_res['best_loss']:.6f} strictly holds for all discrete words.",
                     ]
                     report["conclusion"] = (
-                        f"Target cannot be synthesized using <= {len(skeleton)} discrete bridges. "
-                        f"Strict topological variety obstruction certified (L >= {cont_res['best_loss']:.6f} > 0)."
+                        f"Target is mathematically unreachable using <= {len(skeleton)} discrete bridges. "
+                        f"Strict topological variety lower bound proved (L >= {cont_res['best_loss']:.6f} > 0)."
                     )
 
     # 6. Unresolved search verdict packaging

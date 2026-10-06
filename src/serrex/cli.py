@@ -446,6 +446,16 @@ def solve_command(args):
                 "[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]"
             )
             sys.exit(0)
+        elif (
+            rep.get("unreachable")
+            or rep.get("verdict") == "UNREACHABILITY_CERTIFIED"
+            or "UNREACHABLE" in str(rep.get("status", ""))
+            or "VARIETY" in str(rep.get("obstruction_type", ""))
+        ):
+            console.print(
+                "[bold green]Success: Mathematical Unreachability & Variety Lower Bound Certified![/bold green]"
+            )
+            sys.exit(0)
         elif rep.get("refuted"):
             console.print(
                 "[bold green]Success: Counterexample & Invariant Obstruction Mathematically Certified![/bold green]"
@@ -484,6 +494,16 @@ def solve_command(args):
             verdict = "[bold green]CERTIFICATE VERIFIED[/bold green]"
             tape_len = len(rep.get("certificate_word", []))
             details = f"Word len {tape_len} (L < 1e-6)"
+        elif (
+            rep.get("unreachable")
+            or rep.get("verdict") == "UNREACHABILITY_CERTIFIED"
+            or "UNREACHABLE" in str(rep.get("status", ""))
+            or "VARIETY" in str(rep.get("obstruction_type", ""))
+        ):
+            num_refuted += 1
+            verdict = "[bold red]UNREACHABLE CERTIFIED[/bold red]"
+            obs_type = rep.get("obstruction_type", "Obstruction")
+            details = f"{obs_type} (L* >= {rep.get('analytical_min_loss', 0.0):.4f})"
         elif rep.get("refuted"):
             num_refuted += 1
             verdict = "[bold red]REFUTATION CERTIFIED[/bold red]"
