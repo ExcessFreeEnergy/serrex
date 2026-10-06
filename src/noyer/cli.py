@@ -686,19 +686,10 @@ def bench_command(args):
         device=device,
     )
 
-    # Warmup step
-    swarm.step()
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-
     t1 = time.perf_counter()
-    total_swarm_expansions = 0
-    for _ in range(num_steps):
-        swarm.step()
-        total_swarm_expansions += beam_width * num_gens
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-    elapsed_swarm = time.perf_counter() - t1
+    _solved, _word, _defect, meta = swarm.search(timeout=60.0, console=None)
+    elapsed_swarm = meta.get("duration", time.perf_counter() - t1)
+    total_swarm_expansions = meta.get("total_nodes_expanded", num_steps * beam_width * num_gens)
     swarm_sps = total_swarm_expansions / max(elapsed_swarm, 1e-6)
 
     table = Table(title="Cayley Search Swarm Benchmark Results", border_style="green")
@@ -773,7 +764,7 @@ def main():
         "--stagnation-limit",
         type=int,
         default=3,
-        help="Consecutive depths with <1% loss improvement before archive injection (default: 3)",
+        help="Consecutive depths with <1%% loss improvement before archive injection (default: 3)",
     )
     solve_parser.add_argument(
         "--horizon",

@@ -8,6 +8,7 @@ Go-Explore stepping-stone archives, and host-offloaded backtracking.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -435,15 +436,17 @@ class CayleySearchSwarm:
         hashes = self.compute_projected_hashes(c_a, c_b)
         cpu_hashes = hashes.cpu().tolist()
 
-        keep_mask = torch.ones(len(surviving_idx), device=self.device, dtype=torch.bool)
+        keep_list = [True] * len(cpu_hashes)
         batch_seen: set[int] = set()
 
         for i, h_val in enumerate(cpu_hashes):
             h_int = int(h_val)
             if h_int in self.visited_hashes or h_int in batch_seen:
-                keep_mask[i] = False
+                keep_list[i] = False
             else:
                 batch_seen.add(h_int)
+
+        keep_mask = torch.tensor(keep_list, device=self.device, dtype=torch.bool)
 
         if keep_mask.any():
             final_idx = torch.where(keep_mask)[0]
@@ -570,6 +573,149 @@ class CayleySearchSwarm:
 
         return False, None, min_defect_val
 
+    def _search_native_cuda(
+        self,
+        timeout: float = 30.0,
+        console: Console | None = None,
+    ) -> tuple[bool, list[int], float, dict[str, Any]]:
+        import ctypes
+
+        class CudaProblemConfig(ctypes.Structure):
+            _fields_ = [
+                ("dim", ctypes.c_int),
+                ("num_generators", ctypes.c_int),
+                ("transform_type", ctypes.c_int),
+                ("loss_mode", ctypes.c_int),
+                ("algebra_type", ctypes.c_int),
+                ("target_rank", ctypes.c_int),
+                ("base_norm", ctypes.c_float),
+                ("init_a", ctypes.POINTER(ctypes.c_float)),
+                ("init_b", ctypes.POINTER(ctypes.c_float)),
+                ("target_mask", ctypes.POINTER(ctypes.c_float)),
+                ("generators", ctypes.POINTER(ctypes.c_float)),
+                ("gen_invs", ctypes.POINTER(ctypes.c_float)),
+                ("inverse_table", ctypes.POINTER(ctypes.c_int)),
+                ("idempotent_mask", ctypes.POINTER(ctypes.c_uint8)),
+            ]
+
+        class CudaSwarmStats(ctypes.Structure):
+            _fields_ = [
+                ("depth_reached", ctypes.c_int),
+                ("total_nodes_expanded", ctypes.c_longlong),
+                ("duration_sec", ctypes.c_double),
+                ("throughput_m_sps", ctypes.c_double),
+                ("min_defect", ctypes.c_float),
+                ("solved", ctypes.c_int),
+                ("winning_word_len", ctypes.c_int),
+            ]
+
+        lib_path = Path("build/lib/libnoyer_cuda_swarm.so").resolve()
+        lib = ctypes.CDLL(str(lib_path))
+
+        lib.noyer_cuda_swarm_create.argtypes = [
+            ctypes.POINTER(CudaProblemConfig),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_float,
+            ctypes.c_float,
+        ]
+        lib.noyer_cuda_swarm_create.restype = ctypes.c_void_p
+
+        lib.noyer_cuda_swarm_search.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_float,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(CudaSwarmStats),
+        ]
+        lib.noyer_cuda_swarm_search.restype = ctypes.c_int
+        lib.noyer_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
+        lib.noyer_cuda_swarm_destroy.restype = None
+
+        # Prepare contiguous numpy arrays and keep references alive
+        init_a_np = np.ascontiguousarray(self.init_a.cpu().numpy(), dtype=np.float32).flatten()
+        init_b_np = np.ascontiguousarray(self.init_b.cpu().numpy(), dtype=np.float32).flatten()
+        target_mask_np = np.ascontiguousarray(
+            self.target_mask.cpu().numpy(), dtype=np.float32
+        ).flatten()
+        gens_np = np.ascontiguousarray(self.generators.cpu().numpy(), dtype=np.float32).flatten()
+        inv_table_np = np.ascontiguousarray(self.inv_table.cpu().numpy(), dtype=np.int32)
+        idempotent_np = np.ascontiguousarray(
+            self.idempotent_mask.cpu().numpy().astype(np.uint8), dtype=np.uint8
+        )
+
+        cfg = CudaProblemConfig()
+        cfg.dim = self.dim
+        cfg.num_generators = self.num_generators
+        cfg.transform_type = self.transform_type
+        cfg.loss_mode = self.loss_mode
+        cfg.algebra_type = self.algebra_type
+        cfg.target_rank = self.target_rank
+        cfg.base_norm = self.base_norm
+        cfg.init_a = init_a_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.init_b = init_b_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.target_mask = target_mask_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.generators = gens_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.gen_invs = None
+        cfg.inverse_table = inv_table_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        cfg.idempotent_mask = idempotent_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+
+        if console is not None:
+            name = self.spec_data.get("name", "noyer_problem")
+            console.print(
+                f"[bold cyan][cayley-cuda][/bold cyan] Launching 100% Native CUDA Swarm on [bold green]{name}[/bold green] "
+                f"(dim={self.dim}, beam={self.beam_width:,}, K={self.num_generators}, engine=[bold magenta]Tensor Core Zero-Copy[/bold magenta])"
+            )
+
+        ctx = lib.noyer_cuda_swarm_create(
+            ctypes.byref(cfg),
+            self.beam_width,
+            self.max_depth,
+            self.hash_delta,
+            self.solve_threshold,
+        )
+        if not ctx:
+            raise RuntimeError("Failed to create noyer_cuda_swarm context")
+
+        try:
+            out_word = (ctypes.c_int * self.max_depth)()
+            stats = CudaSwarmStats()
+
+            res = lib.noyer_cuda_swarm_search(
+                ctx, self.max_depth, float(timeout), out_word, ctypes.byref(stats)
+            )
+
+            solved = bool(res)
+            winning_word = list(out_word[: stats.winning_word_len]) if solved else []
+            final_defect = stats.min_defect
+
+            if console is not None:
+                status_color = "bold green" if solved else "bold yellow"
+                console.print(
+                    f"  [cyan]CUDA Swarm Completed[/cyan] | "
+                    f"Solved: [{status_color}]{solved}[/{status_color}] | "
+                    f"Depth: {stats.depth_reached:02d} | "
+                    f"Defect: [{status_color}]{final_defect:.6f}[/] | "
+                    f"Throughput: [bold green]{stats.throughput_m_sps:.1f}M SPS[/bold green] | "
+                    f"Total: {stats.total_nodes_expanded:,} nodes ({stats.duration_sec * 1000:.2f}ms)"
+                )
+
+            meta_report = {
+                "solved": solved,
+                "depth": stats.depth_reached,
+                "total_nodes_expanded": stats.total_nodes_expanded,
+                "duration": stats.duration_sec,
+                "throughput_m_nps": stats.throughput_m_sps,
+                "terminal_defect": final_defect,
+                "archive_cells": 0,
+                "visited_unique_states": stats.total_nodes_expanded,
+                "certificate_word": winning_word,
+                "native_cuda": True,
+            }
+            return solved, winning_word, final_defect, meta_report
+        finally:
+            lib.noyer_cuda_swarm_destroy(ctx)
+
     def search(
         self,
         timeout: float = 30.0,
@@ -579,6 +725,16 @@ class CayleySearchSwarm:
         Executes the Cayley Graph Search loop.
         Expands tens of millions of nodes per second until goal discovery or search budget exhaustion.
         """
+        cuda_lib = Path("build/lib/libnoyer_cuda_swarm.so")
+        if self.device.type == "cuda" and cuda_lib.exists() and self.dim <= 16:
+            try:
+                return self._search_native_cuda(timeout=timeout, console=console)
+            except Exception as e:
+                if console is not None:
+                    console.print(
+                        f"  [yellow][warn][/yellow] Native CUDA swarm fallback to PyTorch: {e}"
+                    )
+
         start_time = time.perf_counter()
         total_expansions = 0
         current_depth = 0

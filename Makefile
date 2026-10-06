@@ -2,6 +2,9 @@ CC ?= clang
 CFLAGS ?= -O3 -Wall -Wextra -Isrc -mavx2 -mfma -fopenmp -fPIC
 LDFLAGS ?= -lm -fopenmp
 
+NVCC ?= nvcc
+NVCCFLAGS ?= -O3 -arch=native -Xcompiler -fPIC -Isrc
+
 SRC_DIR = src
 BIN_DIR = build/bin
 LIB_DIR = build/lib
@@ -12,10 +15,11 @@ RAYLIB_DIR ?= vendor/raylib
 RAYLIB_A    = $(RAYLIB_DIR)/lib/libraylib.a
 
 GUI_BIN = $(BIN_DIR)/noyer_gui
+CUDA_LIB = $(LIB_DIR)/libnoyer_cuda_swarm.so
 
-ALL_TARGETS = $(GUI_BIN)
+ALL_TARGETS = $(GUI_BIN) $(CUDA_LIB)
 
-.PHONY: all clean test build_test_fixtures gui lint lint-c lint-py
+.PHONY: all clean test build_test_fixtures gui cuda_swarm lint lint-c lint-py
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
@@ -28,6 +32,11 @@ $(BIN_DIR)/noyer_gui: $(SRC_DIR)/noyer_render.c $(SRC_DIR)/noyer_render.h $(RAYL
 		-lGL -lm -lpthread -ldl -o $@
 
 gui: $(BIN_DIR)/noyer_gui
+cuda_swarm: $(CUDA_LIB)
+
+$(CUDA_LIB): $(SRC_DIR)/noyer_cuda_swarm.cu $(SRC_DIR)/noyer_cuda_swarm.h | $(LIB_DIR)
+	@echo "Compiling Native CUDA Cayley Search Engine ($@)..."
+	$(NVCC) $(NVCCFLAGS) -shared -lcublas $< -o $@
 
 build_test_fixtures:
 	@mkdir -p build/problems build/gen build/certs
