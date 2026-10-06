@@ -34,12 +34,13 @@ typedef enum {
 } TransformType;
 
 typedef enum {
-    LOSS_LIE_SOLVABILITY      = 0,
-    LOSS_SYMPLECTIC_IDENTITY  = 1,
-    LOSS_INVARIANT_SUBSPACE   = 2,
-    LOSS_SPECTRAL_DIAGONAL    = 3,
-    LOSS_TARGET_MATRIX        = 4,
-    LOSS_SUBSPACE_CONTAINMENT = 5
+    LOSS_LIE_SOLVABILITY         = 0,
+    LOSS_SYMPLECTIC_IDENTITY     = 1,
+    LOSS_INVARIANT_SUBSPACE      = 2,
+    LOSS_SPECTRAL_DIAGONAL       = 3,
+    LOSS_TARGET_MATRIX           = 4,
+    LOSS_SUBSPACE_CONTAINMENT    = 5,
+    LOSS_PAIRWISE_SYNCHRONIZING  = 6
 } LossMode;
 
 // ---------------------------------------------------------------------------

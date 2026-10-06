@@ -116,10 +116,14 @@ def preflight_check(
     is_monoid = alg_type in [1, "ALGEBRA_MONOID", "monoid", "semigroup"] or loss_mode in [
         4,
         5,
+        6,
         "LOSS_TARGET_MATRIX",
         "LOSS_SUBSPACE_CONTAINMENT",
+        "LOSS_PAIRWISE_SYNCHRONIZING",
         "target_matrix",
         "subspace_containment",
+        "pairwise_synchronizing",
+        "quotient_invariant",
     ]
 
     # Monoid / Irreversible algebraic element (singular / projector matrices)
@@ -133,6 +137,12 @@ def preflight_check(
             dist = float(np.linalg.norm(mat_s0 - pi_s, "fro"))
         elif lm == 4:
             dist = float(np.linalg.norm(mat_s0 - target, "fro"))
+        elif lm == 6:
+            row_sums = np.sum(mat_s0, axis=1)
+            sum_v_sq = float(np.sum(row_sums * row_sums))
+            dim = mat_s0.shape[0]
+            denom = float(dim * (dim - 1)) if dim > 1 else 1.0
+            dist = float((float(dim * dim) - sum_v_sq) / denom)
         else:
             dist = float(np.linalg.norm(mat_s0, "fro"))
 

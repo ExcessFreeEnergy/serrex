@@ -19,6 +19,7 @@ from serrex.compiler import (
     ALGEBRA_MONOID,
     LOSS_INVARIANT_SUBSPACE,
     LOSS_LIE_SOLVABILITY,
+    LOSS_PAIRWISE_SYNCHRONIZING,
     LOSS_SPECTRAL_DIAGONAL,
     LOSS_SUBSPACE_CONTAINMENT,
     LOSS_SYMPLECTIC_IDENTITY,
@@ -88,6 +89,10 @@ class CayleySearchSwarm:
             "LOSS_SPECTRAL_DIAGONAL": LOSS_SPECTRAL_DIAGONAL,
             "LOSS_TARGET_MATRIX": LOSS_TARGET_MATRIX,
             "LOSS_SUBSPACE_CONTAINMENT": LOSS_SUBSPACE_CONTAINMENT,
+            "LOSS_PAIRWISE_SYNCHRONIZING": LOSS_PAIRWISE_SYNCHRONIZING,
+            "pairwise_synchronizing": LOSS_PAIRWISE_SYNCHRONIZING,
+            "quotient_invariant": LOSS_PAIRWISE_SYNCHRONIZING,
+            6: LOSS_PAIRWISE_SYNCHRONIZING,
         }
         self.loss_mode = loss_map.get(loss_mode_raw, loss_mode_raw)
 
@@ -241,6 +246,7 @@ class CayleySearchSwarm:
                 ("plateau_min_variance", ctypes.c_float),
                 ("adaptive_reseed_count", ctypes.c_int),
                 ("horizon_extended", ctypes.c_int),
+                ("stratum_flushes", ctypes.c_int),
             ]
 
         lib_path = Path("build/lib/libserrex_cuda_swarm.so").resolve()
@@ -335,13 +341,18 @@ class CayleySearchSwarm:
                     f"Throughput: [bold green]{stats.throughput_m_sps:.1f}M SPS[/bold green] | "
                     f"Total: {stats.total_nodes_expanded:,} nodes ({stats.duration_sec * 1000:.2f}ms)"
                 )
-                if stats.plateau_detected_steps > 0:
+                if stats.plateau_detected_steps > 0 or stats.stratum_flushes > 0:
                     ext_str = " (Extended 1.5x)" if stats.horizon_extended else ""
+                    flush_str = (
+                        f" | Stratum Flushes: [bold green]{stats.stratum_flushes}[/bold green]"
+                        if stats.stratum_flushes > 0
+                        else ""
+                    )
                     console.print(
                         f"  [yellow]Dynamic Plateau Controller[/yellow] | "
                         f"Plateau Steps: [bold magenta]{stats.plateau_detected_steps}[/bold magenta] | "
                         f"Min Variance: {stats.plateau_min_variance:.2e} | "
-                        f"Go-Explore Reseed: [bold cyan]{stats.adaptive_reseed_count:,}[/bold cyan] states{ext_str}"
+                        f"Go-Explore Reseed: [bold cyan]{stats.adaptive_reseed_count:,}[/bold cyan] states{ext_str}{flush_str}"
                     )
 
             meta_report = {
@@ -360,6 +371,7 @@ class CayleySearchSwarm:
                 "plateau_min_variance": stats.plateau_min_variance,
                 "adaptive_reseed_count": stats.adaptive_reseed_count,
                 "horizon_extended": bool(stats.horizon_extended),
+                "stratum_flushes": stats.stratum_flushes,
             }
             return solved, winning_word, final_defect, meta_report
         finally:
