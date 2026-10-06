@@ -58,6 +58,75 @@ def simplify_word(
     return current
 
 
+def compute_trajectory_loss(
+    A: np.ndarray,
+    B: np.ndarray,
+    loss_mode: Any,
+    dim: int,
+    target: np.ndarray,
+    base_norm: float,
+) -> float:
+    """Computes the scalar defect/loss metric for state (A, B)."""
+    if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+        diff = A - np.eye(dim, dtype=np.float64)
+        return float(np.sum(diff * diff) / dim)
+    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+        lower_a = np.tril(A, -1)
+        lower_b = np.tril(B, -1)
+        return float((np.sum(lower_a * lower_a) + np.sum(lower_b * lower_b)) / base_norm)
+    elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+        offdiag_a = A - np.diag(np.diag(A))
+        offdiag_b = B - np.diag(np.diag(B))
+        return float((np.sum(offdiag_a * offdiag_a) + np.sum(offdiag_b * offdiag_b)) / base_norm)
+    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+        diff = A - (target @ A)
+        return float(np.sum(diff * diff) / dim)
+    elif loss_mode in [
+        "LOSS_PAIRWISE_SYNCHRONIZING",
+        "pairwise_synchronizing",
+        "quotient_invariant",
+        6,
+    ]:
+        row_sums = np.sum(A, axis=1)
+        sum_v_sq = float(np.sum(row_sums * row_sums))
+        denom = float(dim * (dim - 1)) if dim > 1 else 1.0
+        return max(0.0, float((float(dim * dim) - sum_v_sq) / denom))
+    else:
+        diff = A - target
+        return float(np.sum(diff * diff) / dim)
+
+
+def compute_terminal_defect(
+    A: np.ndarray,
+    B: np.ndarray,
+    loss_mode: Any,
+    dim: int,
+    target: np.ndarray,
+) -> float:
+    """Computes the maximum element-wise (L_inf) or quotient defect at termination."""
+    if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+        return float(np.max(np.abs(A - np.eye(dim, dtype=np.float64))))
+    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+        return float(np.max(np.abs(np.tril(A, -1))) + np.max(np.abs(np.tril(B, -1))))
+    elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+        return float(
+            np.max(np.abs(A - np.diag(np.diag(A)))) + np.max(np.abs(B - np.diag(np.diag(B))))
+        )
+    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+        return float(np.max(np.abs(A - (target @ A))))
+    elif loss_mode in [
+        "LOSS_PAIRWISE_SYNCHRONIZING",
+        "pairwise_synchronizing",
+        "quotient_invariant",
+        6,
+    ]:
+        row_sums = np.sum(A, axis=1)
+        denom = float(dim * (dim - 1)) if dim > 1 else 1.0
+        return max(0.0, float((float(dim * dim) - float(np.sum(row_sums * row_sums))) / denom))
+    else:
+        return float(np.max(np.abs(A - target)))
+
+
 def verify_certificate(
     spec_data: str | Path | dict[str, Any], certificate_word: list[int]
 ) -> dict[str, Any]:
@@ -92,6 +161,10 @@ def verify_certificate(
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
     target = np.array(spec.get("target_mask", np.eye(dim)), dtype=np.float64)
 
+    base_norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
+    if base_norm < 1e-6:
+        base_norm = float(dim)
+
     # Simplify certificate word using Abstract Term Rewriting System (TRS)
     discrete_ops = spec.get("discrete_skeleton_opcodes", [])
     raw_skeleton = (
@@ -113,49 +186,9 @@ def verify_certificate(
             [int(op) for op in simplified if op in discrete_ops] if discrete_ops else []
         )
 
-    def compute_metric(A: np.ndarray, B: np.ndarray) -> float:
-        if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
-            # ||A - I||_F^2 / dim
-            diff = A - np.eye(dim, dtype=np.float64)
-            return float(np.sum(diff * diff) / dim)
-        elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
-            # Lower triangular Frobenius norm
-            lower_a = np.tril(A, -1)
-            lower_b = np.tril(B, -1)
-            norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
-            if norm < 1e-6:
-                norm = float(dim)
-            return float((np.sum(lower_a * lower_a) + np.sum(lower_b * lower_b)) / norm)
-        elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
-            # Off-diagonal Frobenius norm of A and B
-            offdiag_a = A - np.diag(np.diag(A))
-            offdiag_b = B - np.diag(np.diag(B))
-            norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
-            if norm < 1e-6:
-                norm = float(dim)
-            return float((np.sum(offdiag_a * offdiag_a) + np.sum(offdiag_b * offdiag_b)) / norm)
-        elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
-            pi_a = target @ A
-            diff = A - pi_a
-            return float(np.sum(diff * diff) / dim)
-        elif loss_mode in [
-            "LOSS_PAIRWISE_SYNCHRONIZING",
-            "pairwise_synchronizing",
-            "quotient_invariant",
-            6,
-        ]:
-            row_sums = np.sum(A, axis=1)
-            sum_v_sq = float(np.sum(row_sums * row_sums))
-            denom = float(dim * (dim - 1)) if dim > 1 else 1.0
-            defect = float((float(dim * dim) - sum_v_sq) / denom)
-            return max(0.0, defect)
-        else:
-            diff = A - target
-            return float(np.sum(diff * diff) / dim)
-
     cur_a = a0.copy()
     cur_b = b0.copy()
-    init_loss = compute_metric(cur_a, cur_b)
+    init_loss = compute_trajectory_loss(cur_a, cur_b, loss_mode, dim, target, base_norm)
 
     trajectory = []
     prev_loss = init_loss
@@ -177,7 +210,7 @@ def verify_certificate(
         else:
             cur_a = G @ cur_a
 
-        loss = compute_metric(cur_a, cur_b)
+        loss = compute_trajectory_loss(cur_a, cur_b, loss_mode, dim, target, base_norm)
         delta = prev_loss - loss
         cur_rank = int(np.linalg.matrix_rank(cur_a))
         trajectory.append(
@@ -194,33 +227,7 @@ def verify_certificate(
     term_loss = prev_loss
     solved = term_loss < 1e-4
 
-    # Terminal Frobenius defect
-    if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
-        terminal_defect = float(np.max(np.abs(cur_a - np.eye(dim, dtype=np.float64))))
-    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
-        terminal_defect = float(
-            np.max(np.abs(np.tril(cur_a, -1))) + np.max(np.abs(np.tril(cur_b, -1)))
-        )
-    elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
-        offdiag_a = cur_a - np.diag(np.diag(cur_a))
-        offdiag_b = cur_b - np.diag(np.diag(cur_b))
-        terminal_defect = float(np.max(np.abs(offdiag_a)) + np.max(np.abs(offdiag_b)))
-    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
-        pi_a = target @ cur_a
-        terminal_defect = float(np.max(np.abs(cur_a - pi_a)))
-    elif loss_mode in [
-        "LOSS_PAIRWISE_SYNCHRONIZING",
-        "pairwise_synchronizing",
-        "quotient_invariant",
-        6,
-    ]:
-        row_sums = np.sum(cur_a, axis=1)
-        sum_v_sq = float(np.sum(row_sums * row_sums))
-        denom = float(dim * (dim - 1)) if dim > 1 else 1.0
-        defect = float((float(dim * dim) - sum_v_sq) / denom)
-        terminal_defect = max(0.0, defect)
-    else:
-        terminal_defect = float(np.max(np.abs(cur_a - target)))
+    terminal_defect = compute_terminal_defect(cur_a, cur_b, loss_mode, dim, target)
 
     # Decompile human-readable proof if semantic dictionary is available
     sem_dict = spec.get("semantic_dictionary", {})

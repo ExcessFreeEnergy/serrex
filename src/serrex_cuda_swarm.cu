@@ -1335,7 +1335,6 @@ struct CudaSwarmContext {
 
     // Stacked generator matrices in VRAM
     float* d_stacked_gens;
-    float* d_stacked_invs;
 
     // Pruning and sorting buffers (64-bit keys for secondary diversity tie-breaking)
     unsigned long long* d_cand_sort_keys;

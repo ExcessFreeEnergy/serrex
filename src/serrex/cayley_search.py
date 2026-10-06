@@ -16,16 +16,10 @@ from rich.console import Console
 
 from serrex.compiler import (
     ALGEBRA_GROUP,
-    ALGEBRA_MONOID,
-    LOSS_INVARIANT_SUBSPACE,
-    LOSS_LIE_SOLVABILITY,
-    LOSS_PAIRWISE_SYNCHRONIZING,
-    LOSS_SPECTRAL_DIAGONAL,
-    LOSS_SUBSPACE_CONTAINMENT,
-    LOSS_SYMPLECTIC_IDENTITY,
-    LOSS_TARGET_MATRIX,
+    ALGEBRA_MAP,
+    LOSS_MAP,
     TRANSFORM_CONJUGACY_PAIR,
-    TRANSFORM_LEFT_MULT,
+    TRANSFORM_MAP,
     build_solvable_isa,
     build_symplectic_isa,
 )
@@ -47,8 +41,7 @@ class CayleySearchSwarm:
         solve_threshold: float = 1e-6,
         archive_ratio: float = 0.20,
         stagnation_limit: int = 3,
-        cost_weight: float = 0.001,
-        max_dilation: float = 10.0,
+        **_kwargs,
     ):
         if device is None:
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -68,62 +61,29 @@ class CayleySearchSwarm:
         self.max_depth = int(max_depth)
         self.hash_delta = float(hash_delta)
         self.solve_threshold = float(solve_threshold)
-        self.archive_ratio = float(archive_ratio)
-        self.stagnation_limit = int(stagnation_limit)
-        self.cost_weight = float(cost_weight)
-        self.max_dilation = float(max_dilation)
 
-        # Parse problem specification
-        self.dim = int(spec_data.get("active_dim", spec_data.get("dim", 8)))
-        self.transform_type = (
-            TRANSFORM_LEFT_MULT
-            if spec_data.get("transform_type") in [1, "TRANSFORM_LEFT_MULT"]
-            else TRANSFORM_CONJUGACY_PAIR
+        # Parse problem specification using canonical compiler maps
+        self.transform_type = TRANSFORM_MAP.get(
+            spec_data.get("transform_type", TRANSFORM_CONJUGACY_PAIR), TRANSFORM_CONJUGACY_PAIR
         )
-
         loss_mode_raw = spec_data.get("loss_mode", 0)
-        loss_map = {
-            "LOSS_LIE_SOLVABILITY": LOSS_LIE_SOLVABILITY,
-            "LOSS_SYMPLECTIC_IDENTITY": LOSS_SYMPLECTIC_IDENTITY,
-            "LOSS_INVARIANT_SUBSPACE": LOSS_INVARIANT_SUBSPACE,
-            "LOSS_SPECTRAL_DIAGONAL": LOSS_SPECTRAL_DIAGONAL,
-            "LOSS_TARGET_MATRIX": LOSS_TARGET_MATRIX,
-            "LOSS_SUBSPACE_CONTAINMENT": LOSS_SUBSPACE_CONTAINMENT,
-            "LOSS_PAIRWISE_SYNCHRONIZING": LOSS_PAIRWISE_SYNCHRONIZING,
-            "pairwise_synchronizing": LOSS_PAIRWISE_SYNCHRONIZING,
-            "quotient_invariant": LOSS_PAIRWISE_SYNCHRONIZING,
-            6: LOSS_PAIRWISE_SYNCHRONIZING,
-        }
-        self.loss_mode = loss_map.get(loss_mode_raw, loss_mode_raw)
-
+        self.loss_mode = LOSS_MAP.get(loss_mode_raw, loss_mode_raw)
         algebra_raw = spec_data.get("algebra_type", 0)
-        self.algebra_type = (
-            ALGEBRA_MONOID
-            if algebra_raw in [1, "ALGEBRA_MONOID", "monoid", "semigroup"]
-            else ALGEBRA_GROUP
-        )
+        self.algebra_type = ALGEBRA_MAP.get(algebra_raw, ALGEBRA_GROUP)
         self.target_rank = int(spec_data.get("target_rank", self.dim))
 
-        # Ground state initial matrices
-        init_a = np.array(spec_data.get("canonical_a", np.eye(self.dim)), dtype=np.float32)
-        if init_a.ndim == 1:
-            init_a = init_a.reshape(self.dim, self.dim)
-        self.init_a = torch.tensor(init_a, device=self.device, dtype=torch.float32)
-
-        init_b = np.array(
+        # Ground state initial matrices (preallocate contiguous flat arrays for ctypes)
+        self.init_a_np = np.ascontiguousarray(
+            spec_data.get("canonical_a", np.eye(self.dim)), dtype=np.float32
+        ).reshape(self.dim, self.dim)
+        self.init_b_np = np.ascontiguousarray(
             spec_data.get("canonical_b", np.zeros((self.dim, self.dim))), dtype=np.float32
-        )
-        if init_b.ndim == 1:
-            init_b = init_b.reshape(self.dim, self.dim)
-        self.init_b = torch.tensor(init_b, device=self.device, dtype=torch.float32)
+        ).reshape(self.dim, self.dim)
+        self.target_mask_np = np.ascontiguousarray(
+            spec_data.get("target_mask", np.eye(self.dim)), dtype=np.float32
+        ).reshape(self.dim, self.dim)
 
-        target_m = np.array(spec_data.get("target_mask", np.eye(self.dim)), dtype=np.float32)
-        if target_m.ndim == 1:
-            target_m = target_m.reshape(self.dim, self.dim)
-        self.target_mask = torch.tensor(target_m, device=self.device, dtype=torch.float32)
-
-        self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
-        self.base_norm = float((torch.sum(self.init_a**2) + torch.sum(self.init_b**2)).item())
+        self.base_norm = float(np.sum(self.init_a_np**2) + np.sum(self.init_b_np**2))
         if self.base_norm < 1e-4:
             self.base_norm = float(self.dim)
 
@@ -135,27 +95,29 @@ class CayleySearchSwarm:
             else:
                 raw_gens = build_symplectic_isa(self.dim)
 
-        gens_list: list[torch.Tensor] = []
-        for g in raw_gens:
-            ga = np.array(g, dtype=np.float32)
-            if ga.ndim == 1:
-                ga = ga.reshape(self.dim, self.dim)
-            gens_list.append(torch.tensor(ga, device=self.device, dtype=torch.float32))
+        self.num_generators = len(raw_gens)
+        gens_list = [
+            np.ascontiguousarray(g, dtype=np.float32).reshape(self.dim, self.dim) for g in raw_gens
+        ]
+        self.gens_np = np.ascontiguousarray(np.stack(gens_list, axis=0), dtype=np.float32)
 
-        self.num_generators = len(gens_list)
-        self.generators = torch.stack(gens_list, dim=0)  # (K, d, d)
+        # PyTorch generators tensor for testing/reflection compatibility
+        self.generators = torch.tensor(self.gens_np, device=self.device, dtype=torch.float32)
+        self.init_a = torch.tensor(self.init_a_np, device=self.device, dtype=torch.float32)
+        self.init_b = torch.tensor(self.init_b_np, device=self.device, dtype=torch.float32)
+        self.target_mask = torch.tensor(
+            self.target_mask_np, device=self.device, dtype=torch.float32
+        )
 
         # Inverses
         raw_inv = spec_data.get("inverse_table", [0] * self.num_generators)
-        self.inv_table = torch.tensor(raw_inv, device=self.device, dtype=torch.long)
+        self.inv_table_np = np.ascontiguousarray(raw_inv, dtype=np.int32)
+        self.inv_table = torch.tensor(self.inv_table_np, device=self.device, dtype=torch.long)
+
         # Idempotent mask
-        self.idempotent_mask = torch.zeros(
-            self.num_generators, device=self.device, dtype=torch.bool
-        )
-        for i, g in enumerate(self.generators):
-            diff = torch.matmul(g, g) - g
-            if float(torch.norm(diff).item()) < 1e-4:
-                self.idempotent_mask[i] = True
+        idempotent_list = [bool(float(np.max(np.abs(g @ g - g))) < 1e-4) for g in gens_list]
+        self.idempotent_np = np.ascontiguousarray(idempotent_list, dtype=np.uint8)
+        self.idempotent_mask = torch.tensor(idempotent_list, device=self.device, dtype=torch.bool)
 
         # Discretized Random Projection Hash setup (used for offline hash evaluation/testing)
         self.hash_m = 16
@@ -273,17 +235,6 @@ class CayleySearchSwarm:
         lib.serrex_cuda_swarm_destroy.restype = None
 
         # Prepare contiguous numpy arrays and keep references alive
-        init_a_np = np.ascontiguousarray(self.init_a.cpu().numpy(), dtype=np.float32).flatten()
-        init_b_np = np.ascontiguousarray(self.init_b.cpu().numpy(), dtype=np.float32).flatten()
-        target_mask_np = np.ascontiguousarray(
-            self.target_mask.cpu().numpy(), dtype=np.float32
-        ).flatten()
-        gens_np = np.ascontiguousarray(self.generators.cpu().numpy(), dtype=np.float32).flatten()
-        inv_table_np = np.ascontiguousarray(self.inv_table.cpu().numpy(), dtype=np.int32)
-        idempotent_np = np.ascontiguousarray(
-            self.idempotent_mask.cpu().numpy().astype(np.uint8), dtype=np.uint8
-        )
-
         cfg = CudaProblemConfig()
         cfg.dim = self.dim
         cfg.num_generators = self.num_generators
@@ -292,13 +243,13 @@ class CayleySearchSwarm:
         cfg.algebra_type = self.algebra_type
         cfg.target_rank = self.target_rank
         cfg.base_norm = self.base_norm
-        cfg.init_a = init_a_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        cfg.init_b = init_b_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        cfg.target_mask = target_mask_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-        cfg.generators = gens_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.init_a = self.init_a_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.init_b = self.init_b_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.target_mask = self.target_mask_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        cfg.generators = self.gens_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
         cfg.gen_invs = None
-        cfg.inverse_table = inv_table_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-        cfg.idempotent_mask = idempotent_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        cfg.inverse_table = self.inv_table_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        cfg.idempotent_mask = self.idempotent_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
 
         if console is not None:
             name = self.spec_data.get("name", "serrex_problem")
