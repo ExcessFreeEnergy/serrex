@@ -9,6 +9,14 @@
   "max_steps": 64,
   "is_instance": 1,
   "inverse_table": [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13],
+  "discrete_skeleton_opcodes": [7, 8, 9, 10, 11, 12, 13, 14],
+  "continuous_polishing": {
+    "enabled": true,
+    "parameter_manifold": "(SU(2)^3)^7",
+    "skeleton_budget": 6,
+    "extracted_skeleton": [7, 9, 11, 7, 9, 13],
+    "max_iterations": 50
+  },
   "canonical_a": [
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],

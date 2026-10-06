@@ -546,6 +546,169 @@ def optimize_skeleton_variety(
 
 
 # ---------------------------------------------------------------------------
+# Discrete Attractor Continuous Lie Retraction Polishing Engine
+# Relaxes discrete discretization errors down to machine zero (< 1e-6)
+# ---------------------------------------------------------------------------
+
+
+def polish_attractor_lie_retraction(
+    spec_data: dict[str, Any],
+    attractor_word: list[int] | None = None,
+    max_iter: int = 60,
+    device: str = "cpu",
+) -> dict[str, Any]:
+    """
+    Polishes a discrete attractor state via coordinate-free Lie algebra retraction exp(Omega).
+    Relaxes discrete discretization errors down to machine zero (< 1e-6) for continuous Lie varieties
+    and spectral diagonalization problems.
+    """
+    dim = int(spec_data.get("active_dim", 8))
+    transform_type = spec_data.get("transform_type", "TRANSFORM_LEFT_MULT")
+    loss_mode = spec_data.get("loss_mode", "LOSS_SYMPLECTIC_IDENTITY")
+
+    # Load initial matrices in double precision
+    a0 = np.array(spec_data.get("canonical_a", np.eye(dim)), dtype=np.float64)
+    b0 = np.array(spec_data.get("canonical_b", np.eye(dim)), dtype=np.float64)
+    target = np.array(spec_data.get("target_mask", np.eye(dim)), dtype=np.float64)
+
+    # Load generators
+    if "generators" in spec_data:
+        gens = [np.array(g, dtype=np.float64) for g in spec_data["generators"]]
+    else:
+        from serrex.compiler import build_solvable_isa, build_symplectic_isa
+
+        if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+            gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
+        else:
+            gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
+    inv_table = spec_data.get("inverse_table", list(range(len(gens))))
+
+    # Replay attractor word
+    cur_a = a0.copy()
+    cur_b = b0.copy()
+    if attractor_word:
+        for op in attractor_word:
+            if op < len(gens):
+                G = gens[op]
+                if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+                    inv_idx = inv_table[op] if op < len(inv_table) else 0
+                    G_inv = gens[inv_idx]
+                    cur_a = G @ cur_a @ G_inv
+                    cur_b = G @ cur_b @ G_inv
+                else:
+                    cur_a = G @ cur_a
+
+    base_norm = float(np.sum(a0**2) + np.sum(b0**2))
+    if base_norm < 1e-4:
+        base_norm = float(dim)
+
+    # Build Lie algebra basis
+    d = dim
+    basis: list[torch.Tensor] = []
+    if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+        # sl(d) Lie algebra: all traceless matrices
+        for i in range(d):
+            for j in range(d):
+                if i != j:
+                    X = torch.zeros((d, d), dtype=torch.float64, device=device)
+                    X[i, j] = 1.0
+                    basis.append(X)
+        for i in range(d - 1):
+            X = torch.zeros((d, d), dtype=torch.float64, device=device)
+            X[i, i] = 1.0
+            X[i + 1, i + 1] = -1.0
+            basis.append(X / np.sqrt(2.0))
+    else:
+        # so(d) Lie algebra: skew-symmetric matrices
+        for i in range(d):
+            for j in range(i + 1, d):
+                X = torch.zeros((d, d), dtype=torch.float64, device=device)
+                X[i, j] = 1.0 / np.sqrt(2.0)
+                X[j, i] = -1.0 / np.sqrt(2.0)
+                basis.append(X)
+
+    if not basis:
+        return {"solved": False, "terminal_loss": 1.0}
+
+    basis_tensor = torch.stack(basis)  # (P, d, d)
+    best_a = torch.tensor(cur_a, dtype=torch.float64, device=device)
+    best_b = torch.tensor(cur_b, dtype=torch.float64, device=device)
+    target_tensor = torch.tensor(target, dtype=torch.float64, device=device)
+    eye_d = torch.eye(d, dtype=torch.float64, device=device)
+
+    def eval_loss(xi_vec: torch.Tensor) -> torch.Tensor:
+        omega = torch.einsum("p,pij->ij", xi_vec, basis_tensor)
+        M = torch.linalg.matrix_exp(omega)
+        if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+            M_inv = torch.linalg.matrix_exp(-omega)
+            Ma = M @ best_a @ M_inv
+            Mb = M @ best_b @ M_inv
+        else:
+            Ma = M @ best_a
+            Mb = M @ best_b
+
+        if loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+            off_a = Ma - torch.diag(torch.diagonal(Ma))
+            off_b = Mb - torch.diag(torch.diagonal(Mb))
+            return ((off_a**2).sum() + (off_b**2).sum()) / (1.0 + base_norm)
+        elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+            low_a = torch.tril(Ma, -1)
+            low_b = torch.tril(Mb, -1)
+            return ((low_a**2).sum() + (low_b**2).sum()) / (1.0 + base_norm)
+        elif loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+            diff = Ma - eye_d
+            return (diff**2).sum() / float(d)
+        elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+            pi_a = target_tensor @ Ma
+            diff = Ma - pi_a
+            return (diff**2).sum() / float(d)
+        else:
+            diff = Ma - target_tensor
+            return (diff**2).sum() / float(d)
+
+    xi = torch.zeros(len(basis), dtype=torch.float64, device=device, requires_grad=True)
+    init_loss = float(eval_loss(xi).item())
+
+    if init_loss <= 1e-6:
+        return {
+            "solved": True,
+            "initial_loss": init_loss,
+            "terminal_loss": init_loss,
+            "grad_norm": 0.0,
+            "iterations": 0,
+        }
+
+    opt = torch.optim.LBFGS(
+        [xi],
+        lr=1.0,
+        max_iter=max_iter,
+        tolerance_grad=1e-12,
+        tolerance_change=1e-16,
+        line_search_fn="strong_wolfe",
+    )
+
+    def closure():
+        opt.zero_grad()
+        loss = eval_loss(xi)
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    final_loss = float(eval_loss(xi).item())
+    grad_norm = float(torch.norm(xi.grad).item()) if xi.grad is not None else 0.0
+
+    solved = bool(final_loss <= 1e-6)
+    return {
+        "solved": solved,
+        "initial_loss": init_loss,
+        "terminal_loss": final_loss,
+        "best_loss": final_loss,
+        "grad_norm": grad_norm,
+        "basis_dim": len(basis),
+    }
+
+
+# ---------------------------------------------------------------------------
 # CLI Command Runner
 # ---------------------------------------------------------------------------
 

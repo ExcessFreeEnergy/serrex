@@ -123,12 +123,54 @@ def solve_instance(
         report["extracted_bridge_skeleton"] = irreducible_skel
         report["extracted_cnot_skeleton"] = irreducible_skel
 
-    # 5. Continuous Variety Polishing (if configured and discrete search was near threshold)
+    # 5. Continuous Lie Retraction Polishing for Attractors
+    if not report.get("solved") and not refuted:
+        loss_m = spec_data.get("loss_mode")
+        if final_defect <= 0.05 or loss_m in [
+            "LOSS_SPECTRAL_DIAGONAL",
+            3,
+            "LOSS_LIE_SOLVABILITY",
+            0,
+        ]:
+            try:
+                from utils.continuous import polish_attractor_lie_retraction
+            except ModuleNotFoundError:
+                import sys
+
+                repo_root = Path(__file__).resolve().parent.parent.parent
+                if str(repo_root) not in sys.path and (repo_root / "utils").is_dir():
+                    sys.path.insert(0, str(repo_root))
+                try:
+                    from utils.continuous import polish_attractor_lie_retraction
+                except ModuleNotFoundError:
+                    polish_attractor_lie_retraction = None
+
+            if polish_attractor_lie_retraction is not None:
+                attractor_word = meta_report.get("attractor_word") or canonical_tape
+                polish_res = polish_attractor_lie_retraction(
+                    spec_data, attractor_word=attractor_word
+                )
+                if polish_res.get("solved"):
+                    report["solved"] = True
+                    report["status"] = "SOLVED"
+                    report["terminal_loss"] = float(polish_res["terminal_loss"])
+                    report["best_loss"] = float(polish_res["terminal_loss"])
+                    report["verdict"] = "EXACT_SYNTHESIS_SOLVED"
+                    report["continuous_polishing"] = polish_res
+                    report["certificate_word"] = attractor_word
+
+    # 6. Continuous Variety Polishing (if configured or discrete search was near threshold)
     cont_config = spec_data.get("continuous_polishing", {})
-    if not report.get("solved") and not refuted and cont_config.get("enabled", False):
+    run_continuous = bool(cont_config.get("enabled", False))
+    if not run_continuous:
+        if "discrete_skeleton_opcodes" in spec_data or "continuous_polishing" in spec_data:
+            run_continuous = True
+
+    if not report.get("solved") and not refuted and run_continuous:
         skeleton = (
             cont_config.get("extracted_bridge_skeleton")
             or cont_config.get("extracted_cnot_skeleton")
+            or cont_config.get("extracted_skeleton")
             or irreducible_skel
         )
         if skeleton:

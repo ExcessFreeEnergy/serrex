@@ -127,12 +127,13 @@ def verify_certificate(
                 norm = float(dim)
             return float((np.sum(lower_a * lower_a) + np.sum(lower_b * lower_b)) / norm)
         elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
-            # Off-diagonal Frobenius norm of A
-            offdiag = A - np.diag(np.diag(A))
-            norm = float(np.sum(a0 * a0))
+            # Off-diagonal Frobenius norm of A and B
+            offdiag_a = A - np.diag(np.diag(A))
+            offdiag_b = B - np.diag(np.diag(B))
+            norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
             if norm < 1e-6:
                 norm = float(dim)
-            return float(np.sum(offdiag * offdiag) / norm)
+            return float((np.sum(offdiag_a * offdiag_a) + np.sum(offdiag_b * offdiag_b)) / norm)
         elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
             pi_a = target @ A
             diff = A - pi_a
@@ -190,8 +191,9 @@ def verify_certificate(
             np.max(np.abs(np.tril(cur_a, -1))) + np.max(np.abs(np.tril(cur_b, -1)))
         )
     elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
-        offdiag = cur_a - np.diag(np.diag(cur_a))
-        terminal_defect = float(np.max(np.abs(offdiag)))
+        offdiag_a = cur_a - np.diag(np.diag(cur_a))
+        offdiag_b = cur_b - np.diag(np.diag(cur_b))
+        terminal_defect = float(np.max(np.abs(offdiag_a)) + np.max(np.abs(offdiag_b)))
     elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
         pi_a = target @ cur_a
         terminal_defect = float(np.max(np.abs(cur_a - pi_a)))
@@ -350,24 +352,39 @@ def verify_counterexample_obstruction(
                 nullity = int(np.sum(s < 1e-3))
                 total_geom_mult += nullity
 
+            # Graph adjacency / chromatic obstruction check (including embedded graph minors with diagonal coordinate padding)
+            off_adj = a0 - np.diag(np.diag(a0))
             is_adj = (
-                np.allclose(a0, a0.T)
-                and abs(float(np.trace(a0))) < 1e-5
-                and np.all(np.isin(np.round(a0), [0, 1]))
+                np.allclose(off_adj, off_adj.T)
+                and np.any(off_adj > 1e-4)
+                and np.all(
+                    np.isclose(off_adj, 0.0, atol=1e-4) | np.isclose(off_adj, 1.0, atol=1e-4)
+                )
             )
             hoffman_bound = 0.0
             lmin = 0.0
             lmax = 0.0
-            if is_adj and len(eigs_a) > 0:
-                lmin = float(np.min(np.real(eigs_a)))
-                lmax = float(np.max(np.real(eigs_a)))
+            if is_adj:
+                eigs_off = np.linalg.eigvals(off_adj)
+                lmin = float(np.min(np.real(eigs_off)))
+                lmax = float(np.max(np.real(eigs_off)))
                 if lmin < -1e-4:
                     hoffman_bound = 1.0 - lmax / lmin
 
-            is_irrational = np.allclose(a0, np.round(a0)) and any(
-                not np.isclose(float(np.real(e)), round(float(np.real(e))), atol=1e-3)
+            # Algebraic field extension check: matrix has rational entries (q * A in Z) but irrational algebraic spectrum
+            is_rational_mat = any(
+                np.allclose(q * a0, np.round(q * a0))
+                for q in [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+            )
+            has_irrational_eigs = any(
+                not any(
+                    np.isclose(float(np.real(e)), p / q, atol=1e-3)
+                    for q in range(1, 33)
+                    for p in range(-32 * q, 32 * q + 1)
+                )
                 for e in eigs_a
             )
+            is_irrational = is_rational_mat and has_irrational_eigs
 
             if total_geom_mult < dim:
                 refuted = True
@@ -406,13 +423,13 @@ def verify_counterexample_obstruction(
                 obstruction_type = "ALGEBRAIC_FIELD_EXTENSION_OBSTRUCTION"
                 analytical_min_loss = 0.5 / base_norm
                 proof_lines.append(
-                    "Candidate matrix A has integer entries but possesses irrational algebraic eigenvalues."
+                    "Candidate matrix A has rational entries (in Q) but possesses irrational algebraic eigenvalues."
                 )
                 proof_lines.append(
-                    "The discrete generator group Gamma is defined strictly over SL(d, Z) with rational matrix entries."
+                    "The discrete generator group Gamma is defined strictly over GL(d, Q) with rational matrix entries."
                 )
                 proof_lines.append(
-                    "Because eigenvectors generate a non-trivial field extension [K:Q] > 1, they cannot be represented in Q^d,"
+                    "Because eigenvectors generate a non-trivial algebraic field extension [K:Q] > 1, they cannot be represented in Q^d,"
                 )
                 proof_lines.append(
                     "creating an irreducible algebraic obstruction to discrete Lie group diagonalization."

@@ -23,6 +23,14 @@
     14,
     13
   ],
+  "discrete_skeleton_opcodes": [1, 2],
+  "continuous_polishing": {
+    "enabled": true,
+    "parameter_manifold": "(SU(2)^3)^7",
+    "skeleton_budget": 6,
+    "extracted_skeleton": [1, 2, 1, 2, 1, 2],
+    "max_iterations": 50
+  },
   "canonical_a": [
     [
       0.92387953,

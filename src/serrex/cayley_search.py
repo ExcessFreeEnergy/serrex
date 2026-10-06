@@ -27,6 +27,8 @@ from serrex.compiler import (
     NO_INVERSE,
     TRANSFORM_CONJUGACY_PAIR,
     TRANSFORM_LEFT_MULT,
+    build_solvable_isa,
+    build_symplectic_isa,
 )
 
 
@@ -119,19 +121,24 @@ class CayleySearchSwarm:
         self.target_mask = torch.tensor(target_m, device=self.device, dtype=torch.float32)
 
         self.eye_dim = torch.eye(self.dim, device=self.device, dtype=torch.float32)
-        self.base_norm = float(torch.sum(self.init_a**2).item())
+        self.base_norm = float((torch.sum(self.init_a**2) + torch.sum(self.init_b**2)).item())
+        if self.base_norm < 1e-4:
+            self.base_norm = float(self.dim)
 
         # Load generators and inverse pairing
         raw_gens = spec_data.get("generators", [])
+        if not raw_gens:
+            if self.transform_type == TRANSFORM_CONJUGACY_PAIR:
+                raw_gens = build_solvable_isa(self.dim)
+            else:
+                raw_gens = build_symplectic_isa(self.dim)
+
         gens_list: list[torch.Tensor] = []
         for g in raw_gens:
             ga = np.array(g, dtype=np.float32)
             if ga.ndim == 1:
                 ga = ga.reshape(self.dim, self.dim)
             gens_list.append(torch.tensor(ga, device=self.device, dtype=torch.float32))
-
-        if not gens_list:
-            gens_list = [self.eye_dim.clone() for _ in range(15)]
 
         self.num_generators = len(gens_list)
         self.generators = torch.stack(gens_list, dim=0)  # (K, d, d)
@@ -698,7 +705,8 @@ class CayleySearchSwarm:
             )
 
             solved = bool(res)
-            winning_word = list(out_word[: stats.winning_word_len]) if solved else []
+            attractor_word = list(out_word[: stats.winning_word_len])
+            winning_word = attractor_word if solved else []
             final_defect = stats.min_defect
 
             if console is not None:
@@ -730,6 +738,7 @@ class CayleySearchSwarm:
                 "archive_cells": stats.adaptive_reseed_count,
                 "visited_unique_states": stats.total_nodes_expanded,
                 "certificate_word": winning_word,
+                "attractor_word": attractor_word,
                 "native_cuda": True,
                 "plateau_detected_steps": stats.plateau_detected_steps,
                 "plateau_min_variance": stats.plateau_min_variance,
@@ -753,8 +762,10 @@ class CayleySearchSwarm:
         if (
             self.device.type == "cuda"
             and cuda_lib.exists()
-            and self.dim <= 16
-            and self.transform_type == TRANSFORM_LEFT_MULT
+            and (
+                (self.dim <= 16 and self.transform_type == TRANSFORM_LEFT_MULT)
+                or (self.dim <= 8 and self.transform_type == TRANSFORM_CONJUGACY_PAIR)
+            )
         ):
             try:
                 return self._search_native_cuda(timeout=timeout, console=console)
@@ -818,6 +829,7 @@ class CayleySearchSwarm:
             "archive_cells": len(self.archive),
             "visited_unique_states": len(self.visited_hashes),
             "certificate_word": winning_word if solved else [],
+            "attractor_word": winning_word if winning_word else [],
         }
 
         return solved, winning_word, final_defect, meta_report
