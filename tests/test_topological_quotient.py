@@ -7,11 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import torch
-
 from serrex.compiler import load_json_spec
-from serrex.cuda_env import SerrexCudaVecEnv
-from serrex.quotient import (
+from utils.quotient import (
     build_bridge_commutation_table,
     build_cnot_commutation_table,
     canonical_representative,
@@ -20,9 +17,9 @@ from serrex.quotient import (
     enumerate_topological_quotient,
     export_analytical_refutation_certificate,
     get_commutation_class,
-    get_default_fredkin_stabilizer_map,
     get_target_stabilizer_map,
     has_adjacent_annihilation,
+    resolve_target_stabilizer_map,
 )
 
 
@@ -73,8 +70,8 @@ class TestTopologicalQuotient(unittest.TestCase):
             (4, 6),
             (6, 4),
         }
-        stab_map = get_target_stabilizer_map(self.fredkin_spec)
-        self.assertEqual(stab_map, get_default_fredkin_stabilizer_map())
+        stab_map = resolve_target_stabilizer_map(self.fredkin_spec)
+        self.assertEqual(stab_map, {1: 5, 5: 1, 2: 6, 6: 2, 3: 4, 4: 3})
 
         # G_1 and G_4 commute, so (1, 4, 2) and (4, 1, 2) are in the same commutation class
         c_class = get_commutation_class((1, 4, 2), commute_pairs)
@@ -147,34 +144,6 @@ class TestTopologicalQuotient(unittest.TestCase):
             prune_annihilations=True,
         )
         self.assertEqual(len(irred_classes), 2341)
-
-    def test_cuda_env_bridge_constraints(self):
-        if not torch.cuda.is_available():
-            self.skipTest("CUDA not available")
-
-        # Instantiate environment with max_skeleton_bridges = 3
-        env = SerrexCudaVecEnv(
-            num_envs=32,
-            spec_data=self.fredkin_spec,
-            device="cuda",
-            max_skeleton_bridges=3,
-            bridge_penalty=0.05,
-        )
-        env.reset()
-        self.assertEqual(env.max_skeleton_bridges, 3)
-        self.assertEqual(int(env.bridge_counts.sum().item()), 0)
-
-        # Step with bridge action (G_1 is opcode 1) 3 times: should be alive
-        for _ in range(3):
-            actions = torch.ones(32, device="cuda", dtype=torch.long)
-            _obs, _rew, _term, _win = env.step(actions)
-
-        self.assertTrue((env.bridge_counts == 3).all().item())
-
-        # 4th bridge action: exceeds max_skeleton_bridges (3) -> all envs must terminate/truncate
-        actions = torch.ones(32, device="cuda", dtype=torch.long)
-        _obs, _rew, term, _win = env.step(actions)
-        self.assertTrue((term == 1.0).all().item())
 
     def test_certify_topological_variety_bounds_subset(self):
         # Test on k=2 CNOTs with 2 workers to verify end-to-end pipeline

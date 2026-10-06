@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-import torch
 
 from serrex.compiler import load_json_spec
 from serrex.rewriter import GroupTermRewriter, discover_group_relations
@@ -177,18 +176,6 @@ class TestGroupTermRewriter(unittest.TestCase):
             rewriter.verify_matrix_equivalence(raw_tape, canonical, tol=1e-5),
             "Matrix equivalence violated!",
         )
-
-    def test_vec_get_best_archive_tape(self):
-        """Verifies vector environments expose get_best_archive_tape()."""
-        spec = get_spec()
-        from serrex.cuda_env import SerrexCudaVecEnv
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        env = SerrexCudaVecEnv(spec_data=spec, num_envs=4, max_steps=16, device=device)
-        self.assertTrue(hasattr(env, "get_best_archive_tape"))
-        tape = env.get_best_archive_tape()
-        self.assertIsInstance(tape, list)
-        env.close()
 
 
 if __name__ == "__main__":

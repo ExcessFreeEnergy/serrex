@@ -55,8 +55,8 @@ lint-c:
 
 lint-py:
 	@echo "Running ruff linter and format checks..."
-	@uv run ruff check src/ tests/
-	@uv run ruff format --check src/ tests/
+	@uv run ruff check src/ utils/ tests/
+	@uv run ruff format --check src/ utils/ tests/
 	@echo "Python linting passed cleanly!"
 
 lint: lint-c lint-py

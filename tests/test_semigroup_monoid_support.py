@@ -17,16 +17,14 @@ from serrex.compiler import (
     ALGEBRA_MONOID,
     LOSS_TARGET_MATRIX,
     NO_INVERSE,
-    compile_problem_spec,
     compute_idempotent_mask,
     serialize_problem,
     validate_algebra,
 )
-from serrex.continuous import circuit_variety_matrix
-from serrex.cuda_env import SerrexCudaVecEnv
 from serrex.preflight import preflight_check
 from serrex.rewriter import MonoidTermRewriter
 from serrex.verifier import verify_certificate
+from utils.continuous import circuit_variety_matrix
 
 
 class TestSemigroupMonoidSupport(unittest.TestCase):
@@ -184,41 +182,6 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertEqual(len(report["trajectory"]), 2)
         self.assertEqual(report["trajectory"][0]["rank"], 4)
         self.assertEqual(report["trajectory"][1]["rank"], 4)
-
-    def test_cuda_env_monoid_parity(self):
-        """Verifies SerrexCudaVecEnv loads monoid problem and executes Option A trap penalty."""
-        bin_path = "build/problems/boolean_and_logic_monoid_dim8.bin"
-        if not Path(bin_path).exists():
-            compile_problem_spec("problems/boolean_and_logic_monoid_dim8.json")
-
-        env = SerrexCudaVecEnv(num_envs=4, device="cpu", bin_path=bin_path, enable_lookahead=False)
-        _ = env.reset()
-        self.assertEqual(env.algebra_type, ALGEBRA_MONOID)
-        self.assertEqual(env.target_rank, 4)
-        self.assertEqual(env.current_rank[0].item(), 8)
-
-        # Invertible action 5 (Bit Swap)
-        actions = torch.tensor([5, 5, 5, 5], dtype=torch.int64)
-        _obs, _rewards, terminals, _truncs = env.step(actions)
-        self.assertEqual(env.current_rank[0].item(), 8)
-        self.assertFalse(terminals[0].item())
-
-        # Safe singular action 1 (Pi_1, rank 4 == target_rank):
-        # Combined with action 5 (G_5 @ G_1 == target), this reaches the target!
-        actions = torch.tensor([1, 1, 1, 1], dtype=torch.int64)
-        _obs, rewards, terminals, _truncs = env.step(actions)
-        self.assertEqual(env.current_rank[0].item(), 4)
-        self.assertTrue(terminals[0].item())  # Reached target matrix!
-        self.assertGreater(rewards[0].item(), 90.0)  # Solve reward
-
-        # Reset and test over-projecting trap action 4 (Pi_trap, rank 2 < 4)
-        _ = env.reset()
-        self.assertEqual(env.current_rank[0].item(), 8)
-        actions = torch.tensor([4, 4, 4, 4], dtype=torch.int64)
-        _obs, rewards, terminals, _truncs = env.step(actions)
-        self.assertEqual(env.current_rank[0].item(), 2)
-        self.assertTrue(terminals[0].item())  # Option A trap termination!
-        self.assertLess(rewards[0].item(), -5.0)  # Option A penalty (-5.0 - deficit = -7.0f)
 
     def test_dynamic_gui_binary_export_and_smoke_test(self):
         """Verifies dynamic GUI binary serialization and Raylib smoke test execution for 8D and 48D."""

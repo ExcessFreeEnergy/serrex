@@ -118,14 +118,19 @@ def solve_instance(
     report["unique_visited"] = meta_report["visited_unique_states"]
 
     if irreducible_skel:
+        report["extracted_bridge_skeleton"] = irreducible_skel
         report["extracted_cnot_skeleton"] = irreducible_skel
 
     # 5. Continuous Variety Polishing (if configured and discrete search was near threshold)
     cont_config = spec_data.get("continuous_polishing", {})
     if not report.get("solved") and not refuted and cont_config.get("enabled", False):
-        skeleton = cont_config.get("extracted_cnot_skeleton") or irreducible_skel
+        skeleton = (
+            cont_config.get("extracted_bridge_skeleton")
+            or cont_config.get("extracted_cnot_skeleton")
+            or irreducible_skel
+        )
         if skeleton:
-            from serrex.continuous import optimize_skeleton_variety
+            from utils.continuous import optimize_skeleton_variety
 
             target_mat = np.array(
                 spec_data.get("canonical_a", np.eye(spec_data.get("active_dim", 16))),

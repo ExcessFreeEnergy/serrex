@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from serrex.compiler import load_json_spec
-from serrex.continuous import (
+from utils.continuous import (
     extract_subalgebra_basis,
     optimize_skeleton_variety,
 )
@@ -91,14 +91,7 @@ def get_target_stabilizer_map(spec_data: dict[str, Any] | None = None) -> dict[i
     return {}
 
 
-def get_default_fredkin_stabilizer_map() -> dict[int, int]:
-    r"""
-    Reference Fredkin (CSWAP) target stabilizer permutation on 3-qubit CNOT opcodes:
-        G_1: CNOT(q0 -> q1) <---> G_5: CNOT(q0 -> q2)
-        G_2: CNOT(q1 -> q0) <---> G_6: CNOT(q2 -> q0)
-        G_3: CNOT(q1 -> q2) <---> G_4: CNOT(q2 -> q1)
-    """
-    return {1: 5, 5: 1, 2: 6, 6: 2, 3: 4, 4: 3}
+resolve_target_stabilizer_map = get_target_stabilizer_map
 
 
 def get_commutation_class(

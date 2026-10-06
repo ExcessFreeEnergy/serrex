@@ -360,18 +360,6 @@ def launch_gui_playback(
                 f"[bold red]Warning:[/bold red] Certificate file '{cert_path}' not found."
             )
 
-    # 4. Canonical Fallback for standard benchmark problems if unsolved/empty
-    if (
-        not trajectory_actions
-        and not word
-        and not cert_path
-        and (spec_path.stem == "putnam_1986_b6" or name.startswith("putnam_1986_b6"))
-    ):
-        console.print(
-            "[cyan]Applying verified canonical Putnam 1986 B6 solution trajectory: G14 -> G10 -> G8 -> G4 -> G2[/cyan]"
-        )
-        trajectory_actions = [14, 10, 8, 4, 2]
-
     cmd = [str(gui_exec), str(gui_bin_path)]
     if trajectory_actions:
         tape_str = ",".join(str(op) for op in trajectory_actions)
@@ -550,79 +538,6 @@ def compile_command(args):
         console.print(
             f"[bold green]Successfully compiled '{meta['name']}' to {meta['bin_path']}[/bold green]"
         )
-
-
-def constellation_command(args):
-    """Compile Constellation experiment telemetry cache and launch native 3D viewer."""
-    bin_dir = Path("build/bin")
-    cache_data_bin = bin_dir / "cache_data"
-    seethestars_bin = bin_dir / "seethestars"
-
-    if not cache_data_bin.exists() or not seethestars_bin.exists():
-        if not Path("vendor/pufferlib").exists():
-            console.print(
-                "[bold yellow]Notice: Constellation 3D viewer is decoupled in this release.[/bold yellow]"
-            )
-            return
-        console.print("[bold cyan]Building Constellation native tools...[/bold cyan]")
-        res = subprocess.run(["make", "constellation"])
-        if res.returncode != 0:
-            console.print("[bold red]Failed to build Constellation tools via make.[/bold red]")
-            sys.exit(1)
-
-    # Ensure isolated resources directory exists for Raylib shaders/textures during run
-    resources_dir = Path("resources")
-    created_resources = False
-    vendor_resources = Path("vendor/pufferlib/resources")
-    if not resources_dir.exists() and vendor_resources.exists():
-        try:
-            constellation_res = resources_dir / "constellation"
-            shared_res = resources_dir / "shared"
-            constellation_res.mkdir(parents=True, exist_ok=True)
-            for item in (vendor_resources / "constellation").iterdir():
-                if item.name != "experiments.ini":
-                    (constellation_res / item.name).symlink_to(item.resolve())
-            if (vendor_resources / "shared").exists():
-                shared_res.symlink_to(
-                    (vendor_resources / "shared").resolve(), target_is_directory=True
-                )
-            created_resources = True
-        except Exception:
-            pass
-
-    # Ensure logs directory exists if logdir specified
-    logdir_path = Path(args.logdir)
-    logs_symlink = Path("logs")
-    created_logs_link = False
-    if args.logdir != "logs" and logdir_path.exists() and not logs_symlink.exists():
-        try:
-            logs_symlink.symlink_to(logdir_path.resolve(), target_is_directory=True)
-            created_logs_link = True
-        except Exception:
-            pass
-
-    try:
-        cmd = [str(cache_data_bin.resolve())]
-        if args.full:
-            cmd.append("--full")
-        console.print(f"[bold cyan]Compiling telemetry cache with {cache_data_bin}...[/bold cyan]")
-        subprocess.run(cmd, check=True)
-
-        if not args.no_launch:
-            console.print(
-                f"[bold green]Launching Constellation 3D viewer: {seethestars_bin}...[/bold green]"
-            )
-            subprocess.run([str(seethestars_bin.resolve())], check=True)
-    finally:
-        if created_resources and resources_dir.exists():
-            import shutil
-
-            shutil.rmtree(resources_dir, ignore_errors=True)
-        if created_logs_link and logs_symlink.is_symlink():
-            try:
-                logs_symlink.unlink()
-            except Exception:
-                pass
 
 
 def bench_command(args):
@@ -876,33 +791,6 @@ def main():
         help="Explicit output .c struct file path (single file mode)",
     )
 
-    # constellation subcommand
-    constellation_parser = subparsers.add_parser(
-        "constellation", help="Compile and view Constellation 3D experiment radar"
-    )
-    constellation_parser.add_argument(
-        "--logdir",
-        type=str,
-        default="experiments",
-        help="Directory containing experiment run logs (.ini) (default: 'experiments')",
-    )
-    constellation_parser.add_argument(
-        "--out",
-        type=str,
-        default="resources/constellation",
-        help="Cache output directory (default: 'resources/constellation')",
-    )
-    constellation_parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Retain all points without applying Pareto frontier filtering",
-    )
-    constellation_parser.add_argument(
-        "--no-launch",
-        action="store_true",
-        help="Compile cache without launching the 3D visualizer GUI",
-    )
-
     # bench subcommand
     bench_parser = subparsers.add_parser(
         "bench", help="Benchmark CUDA Tensor Core Cayley graph expansion and search throughput"
@@ -991,7 +879,6 @@ def main():
         "solve",
         "play",
         "compile",
-        "constellation",
         "bench",
         "quotient",
         "-h",
@@ -1007,12 +894,10 @@ def main():
         play_command(args)
     elif args.command == "compile":
         compile_command(args)
-    elif args.command == "constellation":
-        constellation_command(args)
     elif args.command == "bench":
         bench_command(args)
     elif args.command == "quotient":
-        from serrex.quotient import main as quotient_main
+        from utils.quotient import main as quotient_main
 
         quotient_main(args)
     else:
