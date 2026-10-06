@@ -247,7 +247,9 @@ def compute_idempotent_mask(gens: list, dim: int) -> int:
 
 def validate_algebra(dim: int, gens: list, inv_table: list, algebra_type: int = ALGEBRA_GROUP):
     """Strict mathematical validation of dimension, invertibility, and non-singularity."""
-    assert dim in [8, 16, 64], f"Supported dimensions are [8, 16, 64], got {dim}"
+    assert dim in [8, 16, 32, 48, 64] or (2 <= dim <= 128), (
+        f"Supported dimensions are [8, 16, 32, 48, 64] (2 <= dim <= 128), got {dim}"
+    )
     num_opcodes = len(gens)
     assert len(inv_table) == num_opcodes, (
         f"Expected {num_opcodes} inverse entries, got {len(inv_table)}"
@@ -512,17 +514,20 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
         inv_table = [
             NO_INVERSE if (x is None or x == -1 or x == NO_INVERSE) else int(x) for x in raw_inv
         ]
-    elif algebra_type == ALGEBRA_MONOID:
-        inv_table = [0]
-        for i in range(1, len(gens)):
+    elif algebra_type == ALGEBRA_MONOID or "generators" in spec_data:
+        inv_table = []
+        for i in range(len(gens)):
             gi = gens[i]
             matched_inv = NO_INVERSE
-            if abs(float(np.linalg.det(gi))) > 1e-5:
-                for j in range(1, len(gens)):
-                    diff = np.max(np.abs(gi @ gens[j] - np.eye(dim, dtype=np.float32)))
-                    if diff < 1e-4:
-                        matched_inv = j
-                        break
+            try:
+                if abs(float(np.linalg.det(gi))) > 1e-5:
+                    for j in range(len(gens)):
+                        diff = np.max(np.abs(gi @ gens[j] - np.eye(dim, dtype=np.float32)))
+                        if diff < 1e-4:
+                            matched_inv = j
+                            break
+            except Exception:
+                pass
             inv_table.append(matched_inv)
     else:
         inv_table = (

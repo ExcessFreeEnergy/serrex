@@ -57,7 +57,14 @@ class CayleySearchSwarm:
             self.device = device
 
         self.spec_data = spec_data
-        self.beam_width = int(beam_width)
+        self.dim = int(spec_data.get("active_dim", spec_data.get("dim", 8)))
+        raw_beam = int(beam_width)
+        if self.dim > 16:
+            # Bound VRAM footprint for large dimensions (e.g. d=48, d=64) in PyTorch fallback
+            max_vram_beam = max(1024, int(65536 * (16.0 / self.dim) ** 2))
+            self.beam_width = min(raw_beam, max_vram_beam)
+        else:
+            self.beam_width = raw_beam
         self.max_depth = int(max_depth)
         self.hash_delta = float(hash_delta)
         self.solve_threshold = float(solve_threshold)

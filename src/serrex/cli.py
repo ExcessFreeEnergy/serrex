@@ -91,7 +91,9 @@ def solve_single_problem(
     elif explicit_depth is not None:
         req_steps = explicit_depth
     else:
-        req_steps = max(int(meta.get("max_steps", 256)), 256)
+        req_steps = int(meta.get("max_steps", 256 if dim <= 16 else 64))
+        if dim <= 16:
+            req_steps = max(req_steps, 256)
 
     preflight_info = preflight_check(meta, requested_max_steps=req_steps)
     auto_scale = getattr(args, "auto_scale_horizon", True)
