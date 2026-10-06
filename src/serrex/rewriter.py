@@ -252,7 +252,7 @@ class GroupTermRewriter:
         if "generators" in spec_data:
             gens = [np.array(g, dtype=np.float64) for g in spec_data["generators"]]
         else:
-            from noyer.compiler import build_solvable_isa, build_symplectic_isa
+            from serrex.compiler import build_solvable_isa, build_symplectic_isa
 
             ttype = spec_data.get("transform_type", "TRANSFORM_LEFT_MULT")
             if ttype in ["TRANSFORM_CONJUGACY_PAIR", 0]:

@@ -1,5 +1,5 @@
 """
-Unit and Integration Tests for Semigroup & Monoid (M_d(R)) Support in Noyer.
+Unit and Integration Tests for Semigroup & Monoid (M_d(R)) Support in Serrex.
 Verifies ABI alignment, compiler validation, term rewriting, continuous variety optimization,
 pre-flight geodesic bounds, verifier replay, and C/CUDA environment parity.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from noyer.compiler import (
+from serrex.compiler import (
     ALGEBRA_GROUP,
     ALGEBRA_MONOID,
     LOSS_TARGET_MATRIX,
@@ -22,11 +22,11 @@ from noyer.compiler import (
     serialize_problem,
     validate_algebra,
 )
-from noyer.continuous import circuit_variety_matrix
-from noyer.cuda_env import NoyerCudaVecEnv
-from noyer.preflight import preflight_check
-from noyer.rewriter import MonoidTermRewriter
-from noyer.verifier import verify_certificate
+from serrex.continuous import circuit_variety_matrix
+from serrex.cuda_env import SerrexCudaVecEnv
+from serrex.preflight import preflight_check
+from serrex.rewriter import MonoidTermRewriter
+from serrex.verifier import verify_certificate
 
 
 class TestSemigroupMonoidSupport(unittest.TestCase):
@@ -186,12 +186,12 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertEqual(report["trajectory"][1]["rank"], 4)
 
     def test_cuda_env_monoid_parity(self):
-        """Verifies NoyerCudaVecEnv loads monoid problem and executes Option A trap penalty."""
+        """Verifies SerrexCudaVecEnv loads monoid problem and executes Option A trap penalty."""
         bin_path = "build/problems/boolean_and_logic_monoid_dim8.bin"
         if not Path(bin_path).exists():
             compile_problem_spec("problems/boolean_and_logic_monoid_dim8.json")
 
-        env = NoyerCudaVecEnv(num_envs=4, device="cpu", bin_path=bin_path, enable_lookahead=False)
+        env = SerrexCudaVecEnv(num_envs=4, device="cpu", bin_path=bin_path, enable_lookahead=False)
         _ = env.reset()
         self.assertEqual(env.algebra_type, ALGEBRA_MONOID)
         self.assertEqual(env.target_rank, 4)
@@ -224,8 +224,8 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         """Verifies dynamic GUI binary serialization and Raylib smoke test execution for 8D and 48D."""
         import subprocess
 
-        from noyer.cli import export_gui_problem_binary
-        from noyer.compiler import load_json_spec
+        from serrex.cli import export_gui_problem_binary
+        from serrex.compiler import load_json_spec
 
         # 1. Test 8D Monoid
         spec_8d = load_json_spec("problems/boolean_and_logic_monoid_dim8.json")
@@ -241,8 +241,8 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertTrue(out_48d.exists())
         self.assertGreater(out_48d.stat().st_size, 4096)
 
-        # 3. Test noyer_gui smoke test execution
-        gui_bin = Path("build/bin/noyer_gui")
+        # 3. Test serrex_gui smoke test execution
+        gui_bin = Path("build/bin/serrex_gui")
         if not gui_bin.exists():
             subprocess.run(["make", "gui"], check=True)
 
@@ -258,48 +258,32 @@ class TestSemigroupMonoidSupport(unittest.TestCase):
         self.assertEqual(res_48d.returncode, 0)
         self.assertIn("Smoke test passed cleanly", res_48d.stdout)
 
-    def test_policy_checkpoint_file(self):
-        """Verifies neural network policy checkpoint saving and structure."""
-        ckpt_path = Path("build/checkpoints/boolean_and_logic_monoid_dim8_policy.pt")
-        if not ckpt_path.exists():
-            # If not yet created, trigger a quick solve step
-            from noyer.cli import argparse, solve_single_problem
+    def test_certificate_generation(self):
+        """Verifies Cayley search swarm solves problem and outputs valid certificate."""
+        cert_path = Path("build/certs/boolean_and_logic_monoid_dim8_certificate.json")
+        from serrex.cli import argparse, solve_single_problem
 
-            args = argparse.Namespace(
-                timesteps=512,
-                envs=16,
-                horizon=16,
-                threads=4,
-                arch="resnet",
-                depth=2,
-                hidden_dim=32,
-                no_archive=False,
-                archive_reset_prob=0.1,
-                stagnation_patience=10,
-                no_counterexample=True,
-                device="cuda" if torch.cuda.is_available() else "cpu",
-                quiet=True,
-                out=None,
-                experiment=None,
-                backend="cuda" if torch.cuda.is_available() else "c",
-                scaffolding_ratio=0.0,
-                max_dilation=10.0,
-                lookahead=True,
-                geo_weight=0.0,
-                compile=False,
-                amp=False,
-                max_skeleton_bridges=None,
-                bridge_penalty=0.0,
-            )
-            solve_single_problem(
-                Path("problems/boolean_and_logic_monoid_dim8.json"), args, Path("build")
-            )
-
-        self.assertTrue(ckpt_path.exists())
-        ckpt = torch.load(ckpt_path, map_location="cpu")
-        self.assertIn("policy_state_dict", ckpt)
-        self.assertIn("arch", ckpt)
-        self.assertEqual(ckpt["active_dim"], 8)
+        args = argparse.Namespace(
+            beam_width=1024,
+            max_depth=16,
+            horizon=16,
+            hash_delta=1e-3,
+            device="cuda" if torch.cuda.is_available() else "cpu",
+            quiet=True,
+            out=None,
+            render=False,
+            autoplay=False,
+            benchmark=False,
+            timeout=30.0,
+            archive_ratio=0.20,
+            stagnation_limit=3,
+        )
+        report = solve_single_problem(
+            Path("problems/boolean_and_logic_monoid_dim8.json"), args, Path("build")
+        )
+        self.assertTrue(cert_path.exists())
+        self.assertTrue(report.get("solved", False))
+        self.assertLess(report.get("terminal_loss", 1.0), 1e-4)
 
 
 if __name__ == "__main__":

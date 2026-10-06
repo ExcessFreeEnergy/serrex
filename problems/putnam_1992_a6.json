@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1992 A6):
 // Four points chosen independently and uniformly at random on S^2 contain origin in tetrahedron with prob 1/8.
-// In Noyer: Orthant symmetry and reflection group reduction on regular simplex frames.
+// In Serrex: Orthant symmetry and reflection group reduction on regular simplex frames.
 {
   "problem_id": 199201,
   "name": "putnam_1992_a6_sphere_tetrahedron",

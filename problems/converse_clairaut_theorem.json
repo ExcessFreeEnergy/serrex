@@ -1,7 +1,7 @@
 // Problem Statement: Converse of Clairaut's Theorem.
 // Conjecture: If f_{xy}(0, 0) = f_{yx}(0, 0), does it follow that the second partial derivatives are continuous at (0, 0)?
 // False: Equality of mixed partials does not guarantee continuity of either partial.
-// Noyer certifies this counterexample via skew-symmetric rotation obstruction.
+// Serrex certifies this counterexample via skew-symmetric rotation obstruction.
 {
   "problem_id": 1007,
   "name": "converse_clairaut_counterexample",

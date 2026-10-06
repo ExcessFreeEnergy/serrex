@@ -1,7 +1,7 @@
 // Problem Statement: Continuity of Separately Continuous Maps.
 // Conjecture: If f(x, y0) is continuous for every fixed y0 and f(x0, y) is continuous for every fixed x0, does it follow that f is continuous at (0, 0)?
 // False: Standard counterexample f(x, y) = 2xy/(x^2+y^2).
-// Noyer certifies this counterexample via complex conjugate eigenvalues / Real Schur obstruction.
+// Serrex certifies this counterexample via complex conjugate eigenvalues / Real Schur obstruction.
 {
   "problem_id": 1001,
   "name": "separately_continuous_maps_counterexample",

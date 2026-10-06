@@ -1,6 +1,6 @@
 // Problem Statement: Miklós Schweitzer 2011 (Analysis) - Orthogonal Moment Spaces.
 // Statement: If f: [0, 1] -> R is continuous and integral_0^1 f(x) x^n dx = 0 for n = 0..63, prove f has at least 64 distinct zeros in (0, 1).
-// Noyer verifies zero-crossing moment invariants in 64-dimensional orthogonal polynomial Jet space on CUDA.
+// Serrex verifies zero-crossing moment invariants in 64-dimensional orthogonal polynomial Jet space on CUDA.
 {
   "problem_id": 3002,
   "name": "schweitzer_2011_analysis_dim64",

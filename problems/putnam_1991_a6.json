@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1991 A6):
 // Let A and B be n x n matrices such that A + B = AB. Prove that AB = BA.
-// Formulated in Noyer as affine group inversion (I-A)(I-B) = I and Lie solvability un-scrambling.
+// Formulated in Serrex as affine group inversion (I-A)(I-B) = I and Lie solvability un-scrambling.
 {
   "problem_id": 199101,
   "name": "putnam_1991_a6_affine_commutator",

@@ -1,4 +1,4 @@
-#include "noyer_render.h"
+#include "serrex_render.h"
 #include <string.h>
 #include <ctype.h>
 
@@ -377,7 +377,7 @@ GuiProblem* gui_problem_load_gui_bin(const char* filepath) {
 
     // Dynamic GUI Binary format
     uint32_t magic = 0, version = 0;
-    if (fread(&magic, sizeof(uint32_t), 1, f) != 1 || magic != NOYER_GUI_MAGIC) {
+    if (fread(&magic, sizeof(uint32_t), 1, f) != 1 || magic != SERREX_GUI_MAGIC) {
         fclose(f);
         return NULL;
     }
@@ -435,7 +435,7 @@ GuiProblem* gui_problem_load_gui_bin(const char* filepath) {
 // ---------------------------------------------------------------------------
 // Client Lifecycle
 // ---------------------------------------------------------------------------
-Client* noyer_render_create(GuiProblem* prob, int win_w, int win_h) {
+Client* serrex_render_create(GuiProblem* prob, int win_w, int win_h) {
     if (!prob) return NULL;
 
     Client* client = (Client*)calloc(1, sizeof(Client));
@@ -449,7 +449,7 @@ Client* noyer_render_create(GuiProblem* prob, int win_w, int win_h) {
 
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     char title[128];
-    snprintf(title, sizeof(title), "NOYER-2600 Arcade [%s | d=%d]", prob->name, prob->dim);
+    snprintf(title, sizeof(title), "SERREX-2600 Arcade [%s | d=%d]", prob->name, prob->dim);
     InitWindow(client->window_width, client->window_height, title);
     SetTargetFPS(60);
 
@@ -483,7 +483,7 @@ Client* noyer_render_create(GuiProblem* prob, int win_w, int win_h) {
     return client;
 }
 
-void noyer_render_close(Client* client) {
+void serrex_render_close(Client* client) {
     if (!client) return;
     UnloadRenderTexture(client->canvas);
     CloseWindow();
@@ -494,7 +494,7 @@ void noyer_render_close(Client* client) {
     free(client);
 }
 
-void noyer_render_load_trajectory(Client* client, const uint8_t* tape, int len) {
+void serrex_render_load_trajectory(Client* client, const uint8_t* tape, int len) {
     if (!client || !tape || len <= 0) return;
     if (client->trajectory) free(client->trajectory);
     client->trajectory = (uint8_t*)malloc(len);
@@ -505,7 +505,7 @@ void noyer_render_load_trajectory(Client* client, const uint8_t* tape, int len) 
     client->status_timer = 4.0f;
 }
 
-void noyer_render_reset(Client* client) {
+void serrex_render_reset(Client* client) {
     if (!client || !client->problem) return;
     int n2 = client->problem->dim * client->problem->dim;
     memcpy(client->current_s, client->problem->mat_a, n2 * sizeof(float));
@@ -529,7 +529,7 @@ void noyer_render_reset(Client* client) {
 // ---------------------------------------------------------------------------
 // Step Action & Spawn Cycle Sparks
 // ---------------------------------------------------------------------------
-void noyer_render_step_action(Client* client, int action) {
+void serrex_render_step_action(Client* client, int action) {
     if (!client || !client->problem) return;
     if (action < 1 || action >= client->problem->num_generators) return;
     GuiProblem* prob = client->problem;
@@ -599,7 +599,7 @@ void noyer_render_step_action(Client* client, int action) {
 // ---------------------------------------------------------------------------
 // Render Frame: Top HUD, Symmetry Wheel, Heatmap, Opcode Tray
 // ---------------------------------------------------------------------------
-void noyer_render_frame(Client* client) {
+void serrex_render_frame(Client* client) {
     if (!client || !client->problem) return;
     GuiProblem* prob = client->problem;
     int dim = prob->dim;
@@ -614,7 +614,7 @@ void noyer_render_frame(Client* client) {
         ToggleFullscreen();
     }
     if (IsKeyPressed(KEY_R)) {
-        noyer_render_reset(client);
+        serrex_render_reset(client);
     }
     if (IsKeyPressed(KEY_A)) {
         client->autoplay = !client->autoplay;
@@ -632,7 +632,7 @@ void noyer_render_frame(Client* client) {
     if (IsKeyPressed(KEY_SPACE)) {
         if (client->trajectory && client->trajectory_cursor < client->trajectory_len) {
             int act = client->trajectory[client->trajectory_cursor++];
-            noyer_render_step_action(client, act);
+            serrex_render_step_action(client, act);
         } else if (client->trajectory && client->trajectory_cursor >= client->trajectory_len) {
             snprintf(client->status_msg, sizeof(client->status_msg), "TRAJECTORY END REACHED. PRESS [R] TO RESET.");
             client->status_timer = 2.0f;
@@ -642,17 +642,17 @@ void noyer_render_frame(Client* client) {
     // Number keys 1-9, 0
     for (int k = 1; k <= 9 && k < prob->num_generators; k++) {
         if (IsKeyPressed(KEY_ONE + (k - 1))) {
-            noyer_render_step_action(client, k);
+            serrex_render_step_action(client, k);
         }
     }
     if (prob->num_generators > 10 && IsKeyPressed(KEY_ZERO)) {
-        noyer_render_step_action(client, 10);
+        serrex_render_step_action(client, 10);
     }
     // Letters Q, W, E, T, Y, U for opcodes 11..16 (leaving R for reset)
     const int letter_keys[6] = {KEY_Q, KEY_W, KEY_E, KEY_T, KEY_Y, KEY_U};
     for (int k = 0; k < 6 && (11 + k) < prob->num_generators; k++) {
         if (IsKeyPressed(letter_keys[k])) {
-            noyer_render_step_action(client, 11 + k);
+            serrex_render_step_action(client, 11 + k);
         }
     }
 
@@ -663,7 +663,7 @@ void noyer_render_frame(Client* client) {
             client->autoplay_timer = 0.0f;
             if (client->trajectory && client->trajectory_cursor < client->trajectory_len) {
                 int act = client->trajectory[client->trajectory_cursor++];
-                noyer_render_step_action(client, act);
+                serrex_render_step_action(client, act);
                 if (client->trajectory_cursor >= client->trajectory_len) {
                     if (client->solved) {
                         snprintf(client->status_msg, sizeof(client->status_msg),
@@ -726,7 +726,7 @@ void noyer_render_frame(Client* client) {
     DrawRectangle(0, 0, 640, 50, PUFF_SLATE_DARK);
     DrawLine(0, 50, 640, 50, PUFF_GRID_LINE);
 
-    DrawText("NOYER-2600", 12, 16, 20, PUFF_AMBER);
+    DrawText("SERREX-2600", 12, 16, 20, PUFF_AMBER);
     DrawText(TextFormat("SCORE: %06d", (int)client->score), 150, 18, 16, PUFF_WHITE);
 
     // DEFECT Boss Bar
@@ -920,9 +920,9 @@ void noyer_render_frame(Client* client) {
 }
 
 // ---------------------------------------------------------------------------
-// Standalone GUI Entrypoint (noyer_gui)
+// Standalone GUI Entrypoint (serrex_gui)
 // ---------------------------------------------------------------------------
-#if defined(NOYER_GUI_MAIN)
+#if defined(SERREX_GUI_MAIN)
 int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <problem.gui.bin | problem.bin> [--word <tape>] [--cert <cert.json>] [--fps <60>] [--autoplay]\n", argv[0]);
@@ -932,11 +932,11 @@ int main(int argc, char** argv) {
     const char* prob_path = argv[1];
     GuiProblem* prob = gui_problem_load_gui_bin(prob_path);
     if (!prob) {
-        fprintf(stderr, "[noyer_gui] Error: Unable to load GUI problem descriptor '%s'\n", prob_path);
+        fprintf(stderr, "[serrex_gui] Error: Unable to load GUI problem descriptor '%s'\n", prob_path);
         return 1;
     }
 
-    Client* client = noyer_render_create(prob, 1280, 960);
+    Client* client = serrex_render_create(prob, 1280, 960);
     if (!client) {
         gui_problem_free(prob);
         return 1;
@@ -964,7 +964,7 @@ int main(int argc, char** argv) {
                 tok = strtok(NULL, ", ");
             }
             if (tape_len > 0) {
-                noyer_render_load_trajectory(client, tape, tape_len);
+                serrex_render_load_trajectory(client, tape, tape_len);
             }
         } else if (strcmp(argv[i], "--cert") == 0 && i + 1 < argc) {
             const char* cert_path = argv[++i];
@@ -1018,7 +1018,7 @@ int main(int argc, char** argv) {
 
                     free(cbuf);
                     if (tape_len > 0) {
-                        noyer_render_load_trajectory(client, tape, tape_len);
+                        serrex_render_load_trajectory(client, tape, tape_len);
                     }
                 }
                 fclose(fc);
@@ -1039,17 +1039,17 @@ int main(int argc, char** argv) {
     // Main render loop
     int frames = 0;
     while (!WindowShouldClose()) {
-        noyer_render_frame(client);
+        serrex_render_frame(client);
         frames++;
         if (max_frames > 0 && frames >= max_frames) break;
     }
 
     if (smoke_test) {
-        printf("[noyer_gui] Smoke test passed cleanly! Problem '%s' (Dim %d, Rank %d, Defect %.4f)\n",
+        printf("[serrex_gui] Smoke test passed cleanly! Problem '%s' (Dim %d, Rank %d, Defect %.4f)\n",
                prob->name, prob->dim, client->current_rank, client->current_loss);
     }
 
-    noyer_render_close(client);
+    serrex_render_close(client);
     gui_problem_free(prob);
     return 0;
 }

@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2013 B6):
 // For odd n, let A be n x n with entries in {-1, 1}. Prove det(A) is divisible by 2^{n-1}.
-// In Noyer: Elementary column operations modulo 2 and transvection Lie group reduction.
+// In Serrex: Elementary column operations modulo 2 and transvection Lie group reduction.
 {
   "problem_id": 201302,
   "name": "putnam_2013_b6_binary_matrix_determinant",

@@ -1,7 +1,7 @@
 // Problem Statement: Pólya Conjecture Counterexample.
 // Conjecture: For any integer n > 1, does sum_{k=1}^n lambda(k) <= 0 hold?
 // False: Haselgrove and Lehman proved sum_{k=1}^n lambda(k) > 0 for explicit large n.
-// Noyer models the parity sign transition operator in d=64, certifying spectral positive drift.
+// Serrex models the parity sign transition operator in d=64, certifying spectral positive drift.
 {
   "problem_id": 3003,
   "name": "polya_conjecture_dim64",

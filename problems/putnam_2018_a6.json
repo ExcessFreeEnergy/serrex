@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2018 A6):
 // Four points A, B, C, D in plane with equal perimeter triangles ABC, BCD, CDA, DAB form a rectangle.
-// In Noyer: Cayley-Menger metric tensor and rectangle frame reduction in SO(8).
+// In Serrex: Cayley-Menger metric tensor and rectangle frame reduction in SO(8).
 {
   "problem_id": 201801,
   "name": "putnam_2018_a6_equal_perimeter_quadrangle",

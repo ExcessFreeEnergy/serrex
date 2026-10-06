@@ -1,7 +1,7 @@
 # PufferLib 5.0 Architecture: TUI, Constellation & Ocean Environments
 
 **Document Version**: 1.0  
-**Scope**: Technical Specification & Architectural Reference for PufferLib 5.0 Integration in Project Noyer  
+**Scope**: Technical Specification & Architectural Reference for PufferLib 5.0 Integration in Project Serrex  
 **Target Audience**: Antigravity Agents, Core Developers, Systems Engineers
 
 ---
@@ -12,7 +12,7 @@ PufferLib underwent a fundamental paradigm shift between **v4.0** and **v5.0**:
 - **PufferLib 4.0** was a **Python-first** library (`pufferlib.pufferl`, `pufferlib.torch_pufferl`) using Python's `rich` library to render the terminal UI, Python-based experiment tracking, and flat C structs for environments.
 - **PufferLib 5.0** is an ultra-high-throughput **native C/CUDA engine** (`src/pufferl.cu`, `src/puffercpu.c`, `src/constellation.c`). In 5.0, core execution, vectorization, TUI rendering, and experiment visualization are implemented directly in native C/CUDA. The Python interface exists primarily as a compiled C extension (`_C.so`) exposing memory-mapped tensor buffers and low-level execution primitives (`PuffeRL`, `VecEnv`, `Allocator`).
 
-This document describes the **ideal state** of PufferLib 5.0's TUI, Constellation experiment visualizer, and Ocean C environment architecture, contrasts it with legacy 4.0 patterns, and establishes the blueprint for Project Noyer.
+This document describes the **ideal state** of PufferLib 5.0's TUI, Constellation experiment visualizer, and Ocean C environment architecture, contrasts it with legacy 4.0 patterns, and establishes the blueprint for Project Serrex.
 
 ---
 
@@ -83,8 +83,8 @@ Constellation in PufferLib 5.0 is an interactive 3D sweep visualizer built on Ra
 
 ```mermaid
 flowchart LR
-    A["PPO Training Runs<br/>(noyer solve --track)"] -->|"Writes logs"| B["logs/<env_name>/<run_id>.ini"]
-    B -->|"cache_data / noyer constellation"| C["resources/constellation/experiments.ini"]
+    A["PPO Training Runs<br/>(serrex solve --track)"] -->|"Writes logs"| B["logs/<env_name>/<run_id>.ini"]
+    B -->|"cache_data / serrex constellation"| C["resources/constellation/experiments.ini"]
     C -->|"Interactive 3D Render"| D["seethestars (OpenGL / Raylib)"]
 ```
 
@@ -186,7 +186,7 @@ Every PufferLib 5.0 environment exposes six standardized C functions:
 
 ---
 
-## 4. Architectural Analysis & Resolution for Project Noyer
+## 4. Architectural Analysis & Resolution for Project Serrex
 
 ### 4.1 Resolving the Dependency Misconception
 - **Observation**: It is tempting to think we can run `uv add pufferlib` and do `import pufferlib.tui` or `import pufferlib.constellation`.
@@ -198,19 +198,19 @@ Every PufferLib 5.0 environment exposes six standardized C functions:
 
 ### 4.2 Deduplication Strategy: "Import / Standardize, Don't Re-invent"
 
-Instead of maintaining brittle, vibecoded mirror scripts, Noyer adopts the standard PufferLib 5.0 operational protocols:
+Instead of maintaining brittle, vibecoded mirror scripts, Serrex adopts the standard PufferLib 5.0 operational protocols:
 
 1. **TUI**:
-   - Refactor `src/noyer/tui.py` to be a pure, lightweight 5.0 telemetry formatter:
+   - Refactor `src/serrex/tui.py` to be a pure, lightweight 5.0 telemetry formatter:
      - Remove all hardcoded math metric rows (`current_loss`, `min_loss_achieved`, etc.).
      - Dynamically parse and format all `env/*` keys from the solver's dictionary into two balanced columns matching PufferLib 5.0.
      - Add animated pufferfish header, hardware stats (GPU/VRAM/RAM), and compact mode fallback.
 
 2. **Constellation**:
    - **Delete** `scripts/constellation_bridge.py` (which generated fake simulated numbers).
-   - Add standard `--track` / `--experiment <name>` logging to `noyer solve`, writing real training runs to `experiments/<problem>/<run_id>.ini`.
-   - Implement `uv run noyer constellation [--logdir experiments/]` to compile the cache and launch `bin/seethestars`.
+   - Add standard `--track` / `--experiment <name>` logging to `serrex solve`, writing real training runs to `experiments/<problem>/<run_id>.ini`.
+   - Implement `uv run serrex constellation [--logdir experiments/]` to compile the cache and launch `bin/seethestars`.
 
 3. **Ocean Environment**:
-   - Refactor `include/noyer.h` to embed `Agent agents[1]` matching `src/pufferenv.h`.
+   - Refactor `include/serrex.h` to embed `Agent agents[1]` matching `src/pufferenv.h`.
    - Retain zero-cost pointer accessors (`env->observations = env->agents[0].observations`) to ensure AVX2 SIMD routines run at full throughput (> 6.2M SPS).

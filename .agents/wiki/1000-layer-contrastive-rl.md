@@ -132,12 +132,12 @@ Rather than continuous linear improvements, depth scaling produces sudden, non-l
 
 ---
 
-## 5. PufferLib Integration & Automated Proof Search in Noyer
+## 5. PufferLib Integration & Automated Proof Search in Serrex
 
-While the original paper evaluated continuous robotics benchmarks (JaxGCRL, Brax, MJX), the principles of **1000-Layer Self-Supervised Contrastive RL** directly empower high-speed mathematical theorem proving and discrete Lie group untangling in Noyer.
+While the original paper evaluated continuous robotics benchmarks (JaxGCRL, Brax, MJX), the principles of **1000-Layer Self-Supervised Contrastive RL** directly empower high-speed mathematical theorem proving and discrete Lie group untangling in Serrex.
 
 ```
-       NOYER MATHEMATICAL THEOREM PROVING PIPELINE
+       SERREX MATHEMATICAL THEOREM PROVING PIPELINE
 ============================================================
 [Hypothesis Frame S_0] ---> (Discrete Lie Actions GL(d, R))
                                     │
@@ -160,7 +160,7 @@ While the original paper evaluated continuous robotics benchmarks (JaxGCRL, Brax
    - Deep residual networks (128–1024 layers) require enormous data coverage to avoid representation collapse and overfitting.
    - PufferLib's pure C environment engine executes at **> 1,000,000 steps per second per core**, streaming millions of transitions directly into pinned GPU memory. This eliminates the CPU environment bottleneck, allowing deep networks to be trained on mathematical proof search using single-node commodity workstations.
 2. **Replacing Euclidean Loss with Manifold Geodesic Critics**:
-   - In Noyer, the objective is to find a generator word $W = \prod G_{w_i}$ such that $W S_0 = I_d$.
+   - In Serrex, the objective is to find a generator word $W = \prod G_{w_i}$ such that $W S_0 = I_d$.
    - Naive Frobenius norm loss $\|S_t - I_d\|_F^2$ is extrinsic and deceptive (acting like the Euclidean distance proxy in the Ant U-Maze). Two matrices can be close in Euclidean norm but separated by vast Cayley graph distances due to non-commutative group structure.
    - A deep Contrastive Critic trained via InfoNCE learns the **intrinsic Riemannian / Cayley distance** on the Lie group $SL(d, \mathbb{R})$ or $Sp(2n, \mathbb{R})$, guiding the agent along shortest geodesic paths and bypassing local algebraic obstructions.
 
@@ -168,7 +168,7 @@ While the original paper evaluated continuous robotics benchmarks (JaxGCRL, Brax
 In *"Scaffolding to Superhuman: How Curriculum Learning Solved 2048 and Tetris"*, Kyoung Whan Choe established the foundational engineering hierarchy for conquering hard combinatorial environments:
 > **"Nail observation and reward design first $\to$ design curriculum scaffolding second $\to$ scale network capacity last."**
 
-Applied to Noyer's automated mathematical proof search:
+Applied to Serrex's automated mathematical proof search:
 
 1. **Phase 1: Observation & Invariant Design (Representation First)**:
    - Feeding raw matrix entries $S_t \in \mathbb{R}^{d \times d}$ causes coordinate-frame disorientation.
@@ -180,7 +180,7 @@ Applied to Noyer's automated mathematical proof search:
 
 2. **Phase 2: Curriculum Scaffolding & Endgame Environments**:
    - In 2048, an agent starting from empty grids rarely sees 4096+ tiles. Spawning directly into endgame states (e.g., 8192/16384 tiles pre-placed in corners) allowed the policy to master high-tile merges first.
-   - **Noyer Homotopy Scaffolding**: Initializing environments with an Automatic Domain Randomization (ADR) scramble depth $k_{\text{scramble}} \in [1, K_{\max}]$. At early stages, the policy learns to untangle matrices scrambled by only 1 to 3 generator steps.
+   - **Serrex Homotopy Scaffolding**: Initializing environments with an Automatic Domain Randomization (ADR) scramble depth $k_{\text{scramble}} \in [1, K_{\max}]$. At early stages, the policy learns to untangle matrices scrambled by only 1 to 3 generator steps.
    - **Endgame-Only Environments**: Allocating a fixed worker pool (e.g., 20% of PufferLib vector environments) exclusively to endgame states (states with proof loss $\mathcal{L} < 0.1$ or Cayley distance $\le 4$ from identity). This guarantees persistent gradient coverage on the delicate final proof steps and eliminates late-stage policy collapse.
 
 3. **Phase 3: Network Depth Scaling (Capacity Last)**:

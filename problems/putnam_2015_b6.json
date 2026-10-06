@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2015 B6):
 // Prove P(x) = sum_{k=0}^{2^n-1} (-1)^{S(k)} (x+k)^n = (-1)^n n!.
-// In Noyer: Higher-order finite difference operator Delta^n on polynomial Jet space.
+// In Serrex: Higher-order finite difference operator Delta^n on polynomial Jet space.
 {
   "problem_id": 201502,
   "name": "putnam_2015_b6_finite_differences",

@@ -13,8 +13,8 @@ import unittest
 
 import torch
 
-from noyer.cayley_search import CayleySearchSwarm
-from noyer.compiler import compile_problem_spec, load_json_spec
+from serrex.cayley_search import CayleySearchSwarm
+from serrex.compiler import compile_problem_spec, load_json_spec
 
 
 class TestCayleySearch(unittest.TestCase):
@@ -142,7 +142,7 @@ class TestCayleySearch(unittest.TestCase):
 
     def test_solve_putnam_1986_b6(self):
         """Verifies Putnam 1986 B6 is solved to exact machine zero defect."""
-        from noyer.verifier import verify_certificate
+        from serrex.verifier import verify_certificate
 
         spec_path = "problems/putnam_1986_b6.json"
         compile_problem_spec(spec_path, build_dir="build")

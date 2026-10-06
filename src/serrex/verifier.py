@@ -1,5 +1,5 @@
 """
-Noyer Certificate Discovery & Mathematical Verifier:
+Serrex Certificate Discovery & Mathematical Verifier:
 Replays discovered generator words in double precision (np.float64), applies peephole
 algebraic simplifications, verifies invariants down to < 1e-10, and generates proof certificates.
 """
@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from noyer.compiler import load_json_spec
+from serrex.compiler import load_json_spec
 
 
 def simplify_word(
@@ -27,7 +27,7 @@ def simplify_word(
     """
     if spec_data is not None:
         try:
-            from noyer.rewriter import GroupTermRewriter
+            from serrex.rewriter import GroupTermRewriter
 
             spec = load_json_spec(spec_data)
             rewriter = GroupTermRewriter.from_spec(spec)
@@ -81,7 +81,7 @@ def verify_certificate(
     if "generators" in spec:
         gens = [np.array(g, dtype=np.float64) for g in spec["generators"]]
     else:
-        from noyer.compiler import build_solvable_isa, build_symplectic_isa
+        from serrex.compiler import build_solvable_isa, build_symplectic_isa
 
         if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
             gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
@@ -98,7 +98,7 @@ def verify_certificate(
         [int(op) for op in certificate_word if op in discrete_ops] if discrete_ops else []
     )
     try:
-        from noyer.rewriter import GroupTermRewriter
+        from serrex.rewriter import GroupTermRewriter
 
         rewriter = GroupTermRewriter.from_spec(spec)
         simplified = rewriter.propagate_gauge_and_reduce(

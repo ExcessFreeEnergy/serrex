@@ -1,7 +1,7 @@
 // Problem Statement: Strict Local Minima vs Global Behavior.
 // Conjecture: If a smooth function on R^2 has a unique critical point that is a strict local minimum, must it achieve a global minimum?
 // False: Counterexample f(x, y) = x^2 + y^2(1-x)^3 has a unique critical point at (0, 0) but f(2, y) -> -infinity as y -> infinity.
-// Noyer certifies this counterexample in 16-dimensional cubic Jet space J^3(R^2).
+// Serrex certifies this counterexample in 16-dimensional cubic Jet space J^3(R^2).
 {
   "problem_id": 1003,
   "name": "strict_local_minima_global_counterexample",

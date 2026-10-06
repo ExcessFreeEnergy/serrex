@@ -1,5 +1,5 @@
 r"""
-Project Noyer: Continuous Riemannian Manifold Optimization on Lie Groups.
+Project Serrex: Continuous Riemannian Manifold Optimization on Lie Groups.
 
 Provides coordinate-free Continuous-Discrete Factorization over Lie group varieties:
     M_D = { H_1 * D_1 * H_2 * ... * D_k * H_{k+1} | H_i in Subgroup H <= G }
@@ -352,7 +352,7 @@ def optimize_skeleton_variety(
         lm = int(loss_mode)
     elif spec_data:
         lm_val = spec_data.get("loss_mode", 0)
-        from noyer.compiler import LOSS_MAP
+        from serrex.compiler import LOSS_MAP
 
         lm = LOSS_MAP.get(lm_val, 0)
 
@@ -559,11 +559,11 @@ def main():
     from rich.panel import Panel
     from rich.table import Table
 
-    from noyer.compiler import load_json_spec
+    from serrex.compiler import load_json_spec
 
     console = Console()
     parser = argparse.ArgumentParser(
-        description="Noyer Coordinate-Free Continuous Riemannian Optimizer for Lie Group Varieties"
+        description="Serrex Coordinate-Free Continuous Riemannian Optimizer for Lie Group Varieties"
     )
     parser.add_argument(
         "problem",
@@ -720,7 +720,7 @@ def main():
             f"[bold cyan]Parameterization[/bold cyan]      : [bold white]Coordinate-Free Lie Subalgebra Retraction H^(k+1)[/bold white]\n"
             f"[bold cyan]Optimizer[/bold cyan]             : [bold white]Multi-Start L-BFGS (Strong Wolfe Line Search)[/bold white]\n"
             f"[bold cyan]Configuration[/bold cyan]         : [white]{num_starts} starts, max {max_iter} iterations, device={device}[/white]",
-            title="[bold blue]PROJECT NOYER: Coordinate-Free Continuous Lie Variety Optimization[/bold blue]",
+            title="[bold blue]PROJECT SERREX: Coordinate-Free Continuous Lie Variety Optimization[/bold blue]",
             border_style="blue",
         )
     )

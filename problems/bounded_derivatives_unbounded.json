@@ -1,7 +1,7 @@
 // Problem Statement: Bounded Derivatives on Unbounded Domains.
 // Conjecture: If f -> 0 and f' is bounded, does f'(x) -> 0 as x -> infinity?
 // False: Counterexample f(x) = sin(x^2)/x satisfies f -> 0 and f' is bounded, but f'(x) ~ 2 cos(x^2) does not vanish.
-// Noyer certifies this counterexample via asymptotic phase oscillation obstruction.
+// Serrex certifies this counterexample via asymptotic phase oscillation obstruction.
 {
   "problem_id": 1008,
   "name": "bounded_derivatives_unbounded_counterexample",

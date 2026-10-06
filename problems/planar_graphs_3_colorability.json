@@ -1,7 +1,7 @@
 // Problem Statement: Triangle-Free Graphs and 3-Colorability.
 // Conjecture: Is every triangle-free graph 3-colorable?
 // False: Grötzsch graph has girth 4 (triangle-free) but chromatic number 4.
-// Noyer certifies this counterexample via Hoffman spectral bound chromatic obstruction.
+// Serrex certifies this counterexample via Hoffman spectral bound chromatic obstruction.
 {
   "problem_id": 1027,
   "name": "grotzsch_graph_counterexample",

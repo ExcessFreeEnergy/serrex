@@ -1,7 +1,7 @@
 // Problem Statement: Unique Factorization in Rings of Integers.
 // Conjecture: Is the ring of integers O_K of every quadratic field Q(sqrt(-d)) a UFD?
 // False: In Z[sqrt(-5)], 6 = 2 * 3 = (1 + sqrt(-5))(1 - sqrt(-5)) provides two distinct irreducible factorizations.
-// Noyer certifies this counterexample via non-commuting ideal factor observable obstruction.
+// Serrex certifies this counterexample via non-commuting ideal factor observable obstruction.
 {
   "problem_id": 1023,
   "name": "unique_factorization_counterexample",

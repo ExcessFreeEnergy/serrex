@@ -1,7 +1,7 @@
 // Problem Statement: Solvable Lie Algebra Derived Subalgebra.
 // Conjecture: If a Lie algebra g is solvable, is its derived algebra [g, g] necessarily abelian?
 // False: 4-dimensional solvable Lie algebras can have non-abelian derived algebras (e.g. the 3-dimensional Heisenberg algebra).
-// Noyer certifies this counterexample via non-solvability / non-abelian derived bracket invariant obstruction.
+// Serrex certifies this counterexample via non-solvability / non-abelian derived bracket invariant obstruction.
 {
   "problem_id": 2002,
   "name": "solvable_derived_nonabelian",

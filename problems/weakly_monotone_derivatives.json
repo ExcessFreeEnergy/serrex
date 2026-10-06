@@ -1,7 +1,7 @@
 // Problem Statement: Weakly Monotone Derivatives.
 // Conjecture: If f is differentiable everywhere with f'(0) > 0, does there exist (-eps, eps) on which f is strictly increasing?
 // False: f(x) = x/2 + x^2 sin(1/x) oscillates infinitely often near 0 with negative derivatives.
-// Noyer certifies this counterexample via oscillation rotation block obstruction.
+// Serrex certifies this counterexample via oscillation rotation block obstruction.
 {
   "problem_id": 1004,
   "name": "weakly_monotone_derivatives_counterexample",

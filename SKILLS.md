@@ -1,16 +1,16 @@
-# Noyer Problem Compiler & Mathematical Translation Skill
+# Serrex Problem Compiler & Mathematical Translation Skill
 
-This document is the root-level reference for translating mathematical problems into Noyer C data objects and binary `ProblemDescriptor` files (`.bin`).
+This document is the root-level reference for translating mathematical problems into Serrex C data objects and binary `ProblemDescriptor` files (`.bin`).
 
-See full skill package in [.agents/skills/noyer-problem-compiler/SKILL.md](file:///home/gauss/code/noyer/.agents/skills/noyer-problem-compiler/SKILL.md).
+See full skill package in [.agents/skills/serrex-problem-compiler/SKILL.md](file://___ROOT_SERREX_PATH___/.agents/skills/serrex-problem-compiler/SKILL.md).
 
 ---
 
 ## 1. Operational Paradigm: "RL as an Instance Solver"
 
-Noyer operates on the **Instance Solver Paradigm** (analogous to DeepMind's AlphaTensor and AlphaDev):
+Serrex operates on the **Instance Solver Paradigm** (analogous to DeepMind's AlphaTensor and AlphaDev):
 1. A specific mathematical problem is compiled into an 18,496-byte 64-byte aligned binary descriptor (`problem.bin`).
-2. Noyer spins up vectorized PufferLib environments (4,096+ parallel instances).
+2. Serrex spins up vectorized PufferLib environments (4,096+ parallel instances).
 3. PPO trains from scratch against that specific problem instance for 20M–50M steps (~30–60 seconds at 30M–60M SPS).
 4. The **mathematical proof** is the sequence of discovered discrete Lie group generators (the word trajectory) that drives the loss to machine zero ($< 10^{-4}$).
 
@@ -18,16 +18,16 @@ Noyer operates on the **Instance Solver Paradigm** (analogous to DeepMind's Alph
 
 ## 2. Invariant Rules & Mathematical Constraints
 
-Every problem submitted to Noyer must strictly adhere to these fundamental constraints:
+Every problem submitted to Serrex must strictly adhere to these fundamental constraints:
 
 1. **Invertible Group Actions Only ($GL(d, \mathbb{R})$, $SL(d, \mathbb{R})$, $Sp(2n, \mathbb{R})$)**:
    - All 15 action generators $G_0 \dots G_{14}$ must be strictly invertible ($\det(G_i) \neq 0$).
    - Every generator $G_i$ must have an exact inverse $G_{\text{inv}[i]}$ present in the action set:
      $$G_i \cdot G_{\text{inv}[i]} = I_d \quad (\text{error } < 10^{-6})$$
-   - **No Singular Projections**: Noyer is a continuous Lie group untangling engine. An invertible matrix cannot annihilate a non-zero matrix ($Y M \neq \mathbf{0}$). Do not formulate problems requiring singular projections ($P^2 = P, \det = 0$).
+   - **No Singular Projections**: Serrex is a continuous Lie group untangling engine. An invertible matrix cannot annihilate a non-zero matrix ($Y M \neq \mathbf{0}$). Do not formulate problems requiring singular projections ($P^2 = P, \det = 0$).
 
 2. **AVX2 SIMD Dimension Constraints ($d \in \{8, 16\}$)**:
-   - Noyer's C kernel uses 8-wide AVX2 registers (`_mm256_*`).
+   - Serrex's C kernel uses 8-wide AVX2 registers (`_mm256_*`).
    - Sizing is strictly $d = 8$ or $d = 16$.
    - Any sub-8 structure (e.g. $d = 4$) must be embedded in the upper-left block of an $8 \times 8$ matrix with lower-right identity padding $I_{8-d}$:
      $$M_{8 \times 8} = \begin{pmatrix} M_{4 \times 4} & 0 \\ 0 & I_4 \end{pmatrix}$$
@@ -89,21 +89,21 @@ typedef struct __attribute__((aligned(64))) {
 
 ## 5. Unified Solving Pipeline & CLI Workflow
 
-Noyer provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with the authentic PufferLib Rich TUI dashboard, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the certificate report:
+Serrex provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with the authentic PufferLib Rich TUI dashboard, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the certificate report:
 
 ```bash
 # 1. One-shot solve any problem specification:
-uv run noyer solve problems/putnam_1986_b6.json
+uv run serrex solve problems/putnam_1986_b6.json
 
 # 2. Custom configuration options:
-uv run noyer solve problems/putnam_1986_b6.json \
+uv run serrex solve problems/putnam_1986_b6.json \
     --envs 1024 \
     --threads 16 \
     --timesteps 5000000 \
     --out build/problems/putnam_1986_b6_certificate.json
 
 # 3. Standalone compilation to build/problems/ (no RL):
-uv run noyer compile problems/putnam_1986_b6.json
+uv run serrex compile problems/putnam_1986_b6.json
 ```
 
 > [!IMPORTANT]

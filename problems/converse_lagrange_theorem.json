@@ -1,7 +1,7 @@
 // Problem Statement: Converse of Lagrange's Theorem.
 // Conjecture: If d divides |G|, does G necessarily contain a subgroup of order d?
 // False: The alternating group A_4 has order 12, but has no subgroup of order 6.
-// Noyer certifies this counterexample via permutation representation order-6 invariant obstruction.
+// Serrex certifies this counterexample via permutation representation order-6 invariant obstruction.
 {
   "problem_id": 1021,
   "name": "converse_lagrange_counterexample",

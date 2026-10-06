@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2004 A6):
 // If f(x, y) = f(x+1, y+1) and f(x, 0) is polynomial, prove f(x, y) = h(x-y).
-// In Noyer: Characteristic coordinates (x-y, x+y) in Jet space J^2(R^2).
+// In Serrex: Characteristic coordinates (x-y, x+y) in Jet space J^2(R^2).
 {
   "problem_id": 200401,
   "name": "putnam_2004_a6_diagonal_translation",

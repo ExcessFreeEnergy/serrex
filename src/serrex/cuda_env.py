@@ -1,5 +1,5 @@
 """
-Noyer Native CUDA Batched Vectorized Environment (NoyerCudaVecEnv):
+Serrex Native CUDA Batched Vectorized Environment (SerrexCudaVecEnv):
 High-speed GPU simulation backend running on NVIDIA Tensor Cores (e.g. RTX 4090).
 Keeps entire simulation state (A, B matrices, generators, observation buffers) directly in VRAM.
 Achieves >20M SPS for d=8..16 and >3.2M SPS for d=64 with zero PCIe host-to-device transfers.
@@ -27,7 +27,7 @@ def _fast_cand_deltas_identity(cand_a: torch.Tensor, current_loss: torch.Tensor,
     return cand_losses, cand_deltas
 
 
-class NoyerCudaVecEnv:
+class SerrexCudaVecEnv:
     """
     Pure PyTorch/CUDA Vectorized Lie Group Environment.
     Simulates thousands of parallel algebraic problem instances entirely on the GPU.
@@ -391,7 +391,7 @@ class NoyerCudaVecEnv:
                 np.array(padded_gens), device=self.device, dtype=torch.float32
             )
         else:
-            from noyer.compiler import build_solvable_isa, build_symplectic_isa
+            from serrex.compiler import build_solvable_isa, build_symplectic_isa
 
             if self.transform_type == 0:
                 default_gens = build_solvable_isa(self.dim)

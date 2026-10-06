@@ -1,7 +1,7 @@
 // Problem Statement: Baker-Campbell-Hausdorff Non-Commuting Exponentials.
 // Conjecture: If exp(A) exp(B) = exp(A+B), does it follow that [A, B] = 0?
 // False: Matrices with 2*pi*i integer spectrum shifts commute under exponentiation while having non-zero Lie bracket [A, B] != 0.
-// Noyer certifies this counterexample via non-commuting observable invariant obstruction.
+// Serrex certifies this counterexample via non-commuting observable invariant obstruction.
 {
   "problem_id": 2001,
   "name": "bch_noncommuting_exponentials",

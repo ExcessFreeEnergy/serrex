@@ -1,5 +1,5 @@
 """
-Unit tests for Coordinate-Free Continuous Riemannian Lie Group Variety Optimization in Noyer.
+Unit tests for Coordinate-Free Continuous Riemannian Lie Group Variety Optimization in Serrex.
 """
 
 import unittest
@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 import torch
 
-from noyer.compiler import load_json_spec
-from noyer.continuous import (
+from serrex.compiler import load_json_spec
+from serrex.continuous import (
     circuit_variety_matrix,
     extract_subalgebra_basis,
     extract_warm_start_stages,

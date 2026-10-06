@@ -1,7 +1,7 @@
 // Problem Statement: Symplectic Manifold vs Volume Preserving Shears.
 // Conjecture: If det(M) = 1, is M necessarily a symplectic matrix in Sp(2n, R)?
 // False: SL(2n, R) strictly contains Sp(2n, R). Volume-preserving shears with det(M)=1 distort the symplectic 2-form Omega.
-// Noyer certifies this counterexample via symplectic metric conservation obstruction.
+// Serrex certifies this counterexample via symplectic metric conservation obstruction.
 {
   "problem_id": 2004,
   "name": "symplectic_determinant_counterexample",

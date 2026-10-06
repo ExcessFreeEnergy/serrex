@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2010 B6):
 // For finite S in R^3, prove exists unit vector u such that |P_u(S)| >= sqrt(|S|).
-// In Noyer: Loomis-Whitney inequality and projection tensor optimization in SO(8).
+// In Serrex: Loomis-Whitney inequality and projection tensor optimization in SO(8).
 {
   "problem_id": 201002,
   "name": "putnam_2010_b6_orthogonal_projections",

@@ -10,14 +10,14 @@ from pathlib import Path
 
 import torch
 
-from noyer.cuda_env import NoyerCudaVecEnv
+from serrex.cuda_env import SerrexCudaVecEnv
 
 
 class TestLogRewardAndBoardJam(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not torch.cuda.is_available():
-            raise unittest.SkipTest("CUDA not available for NoyerCudaVecEnv tests")
+            raise unittest.SkipTest("CUDA not available for SerrexCudaVecEnv tests")
 
     def test_log_ratio_reward_scale_invariance(self):
         """
@@ -45,7 +45,7 @@ class TestLogRewardAndBoardJam(unittest.TestCase):
 
     def test_loss_clamp_non_negative(self):
         """Verify that _compute_losses guarantees loss >= 0.0 with zero NaN or negative zero."""
-        env = NoyerCudaVecEnv(num_envs=64, dim=8)
+        env = SerrexCudaVecEnv(num_envs=64, dim=8)
         env.reset()
 
         # At ground state (eye), loss is exactly 0.0
@@ -63,12 +63,12 @@ class TestLogRewardAndBoardJam(unittest.TestCase):
         """
         bin_path = "build/problems/putnam_1986_b6.bin"
         if not Path(bin_path).exists():
-            from noyer.compiler import compile_problem_spec
+            from serrex.compiler import compile_problem_spec
 
             compile_problem_spec("problems/putnam_1986_b6.json", build_dir="build")
 
         max_dilation = 1.5
-        env = NoyerCudaVecEnv(num_envs=32, bin_path=bin_path, max_dilation=max_dilation)
+        env = SerrexCudaVecEnv(num_envs=32, bin_path=bin_path, max_dilation=max_dilation)
         env.reset()
 
         # Step normally once

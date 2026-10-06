@@ -1,5 +1,5 @@
-#ifndef NOYER_RENDER_H
-#define NOYER_RENDER_H
+#ifndef SERREX_RENDER_H
+#define SERREX_RENDER_H
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -22,7 +22,7 @@ extern "C" {
 #define MAX_GUI_DIM 64
 #define MAX_GUI_GENERATORS 64
 #define MAX_SPARKS 256
-#define NOYER_GUI_MAGIC 0x4E594755 // "NYGU"
+#define SERREX_GUI_MAGIC 0x4E594755 // "NYGU"
 
 // Dynamic problem carrier for GUI supporting any d in [2, 64]
 typedef struct {
@@ -117,9 +117,9 @@ typedef struct Client {
     float status_timer;
 } Client;
 
-// Forward declaration of Noyer environment from noyer.h
+// Forward declaration of Serrex environment from serrex.h
 typedef struct Env Env;
-typedef struct Env Noyer;
+typedef struct Env Serrex;
 
 // Problem loaders
 GuiProblem* gui_problem_create(int dim, int num_generators);
@@ -128,19 +128,19 @@ GuiProblem* gui_problem_load_gui_bin(const char* filepath);
 GuiProblem* gui_problem_from_descriptor(const void* problem_desc_ptr);
 
 // Lifecycle
-Client* noyer_render_create(GuiProblem* prob, int win_w, int win_h);
-void noyer_render_close(Client* client);
-void noyer_render_load_trajectory(Client* client, const uint8_t* tape, int len);
-void noyer_render_step_action(Client* client, int action);
-void noyer_render_reset(Client* client);
-void noyer_render_frame(Client* client);
+Client* serrex_render_create(GuiProblem* prob, int win_w, int win_h);
+void serrex_render_close(Client* client);
+void serrex_render_load_trajectory(Client* client, const uint8_t* tape, int len);
+void serrex_render_step_action(Client* client, int action);
+void serrex_render_reset(Client* client);
+void serrex_render_frame(Client* client);
 
-// Bridge for noyer.c c_render / c_close
-void noyer_bridge_render(Noyer* env);
-void noyer_bridge_close(Noyer* env);
+// Bridge for serrex.c c_render / c_close
+void serrex_bridge_render(Serrex* env);
+void serrex_bridge_close(Serrex* env);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // NOYER_RENDER_H
+#endif // SERREX_RENDER_H

@@ -1,7 +1,7 @@
 // Problem Statement: Isomorphism of Fundamental Groups vs Homotopy Equivalence.
 // Conjecture: If pi_1(X) ~= pi_1(Y) and higher homotopy groups vanish, are X and Y homotopy equivalent / homeomorphic?
 // False: 3-dimensional lens spaces L(7, 1) and L(7, 2) share fundamental groups but have different Reidemeister torsion.
-// Noyer certifies this counterexample via Reidemeister torsion spectral obstruction.
+// Serrex certifies this counterexample via Reidemeister torsion spectral obstruction.
 {
   "problem_id": 1025,
   "name": "fundamental_groups_homotopy_counterexample",

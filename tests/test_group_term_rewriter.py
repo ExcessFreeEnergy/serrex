@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from noyer.compiler import load_json_spec
-from noyer.rewriter import GroupTermRewriter, discover_group_relations
+from serrex.compiler import load_json_spec
+from serrex.rewriter import GroupTermRewriter, discover_group_relations
 
 
 def get_spec():
@@ -181,10 +181,10 @@ class TestGroupTermRewriter(unittest.TestCase):
     def test_vec_get_best_archive_tape(self):
         """Verifies vector environments expose get_best_archive_tape()."""
         spec = get_spec()
-        from noyer.cuda_env import NoyerCudaVecEnv
+        from serrex.cuda_env import SerrexCudaVecEnv
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        env = NoyerCudaVecEnv(spec_data=spec, num_envs=4, max_steps=16, device=device)
+        env = SerrexCudaVecEnv(spec_data=spec, num_envs=4, max_steps=16, device=device)
         self.assertTrue(hasattr(env, "get_best_archive_tape"))
         tape = env.get_best_archive_tape()
         self.assertIsInstance(tape, list)

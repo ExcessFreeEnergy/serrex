@@ -1,5 +1,5 @@
 r"""
-Project Noyer: Topological Quotient Variety Enumeration & Refutation.
+Project Serrex: Topological Quotient Variety Enumeration & Refutation.
 
 Provides exhaustive analytical certification over the quotient manifold of
 all symmetry-reduced discrete bridge topologies:
@@ -25,8 +25,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from noyer.compiler import load_json_spec
-from noyer.continuous import (
+from serrex.compiler import load_json_spec
+from serrex.continuous import (
     extract_subalgebra_basis,
     optimize_skeleton_variety,
 )
@@ -506,7 +506,7 @@ def main(args: argparse.Namespace | None = None) -> int:
     console = Console()
     if args is None:
         parser = argparse.ArgumentParser(
-            description="Noyer Topological Quotient Variety Refutation Engine"
+            description="Serrex Topological Quotient Variety Refutation Engine"
         )
         parser.add_argument(
             "problem",
@@ -569,7 +569,7 @@ def main(args: argparse.Namespace | None = None) -> int:
 
     console.print(
         Panel(
-            f"[bold cyan]Noyer Topological Quotient Variety Refutation Engine[/bold cyan]\n"
+            f"[bold cyan]Serrex Topological Quotient Variety Refutation Engine[/bold cyan]\n"
             f"Problem: [bold green]{name}[/bold green] | Budget: [bold yellow]k={args.budget} discrete bridges[/bold yellow]\n"
             f"Workers: [bold magenta]{workers} CPU processes[/bold magenta] | Starts: {args.starts} | Max-Iter: {args.max_iter}",
             title="[bold blue]Analytical Refutation Verification[/bold blue]",

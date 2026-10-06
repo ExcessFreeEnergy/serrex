@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2002 A6):
 // Prove that the leading digit sequence w(n) in base b is not eventually periodic.
-// In Noyer: Benford log-scale irrational rotation in SO(8).
+// In Serrex: Benford log-scale irrational rotation in SO(8).
 {
   "problem_id": 200201,
   "name": "putnam_2002_a6_base_b_digits",

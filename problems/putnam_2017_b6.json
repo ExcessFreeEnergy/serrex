@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2017 B6):
 // Find all functions f: Z^+ -> Z^+ such that f(a)+f(b) divides 2(a+b-1), and prove f(n) = n.
-// In Noyer: Linear identity operator normal form in arithmetic Jet space.
+// In Serrex: Linear identity operator normal form in arithmetic Jet space.
 {
   "problem_id": 201702,
   "name": "putnam_2017_b6_functional_equation",

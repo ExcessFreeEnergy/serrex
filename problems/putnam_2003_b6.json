@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2003 B6):
 // Let f(x) in Z[x] with f(0)=0, f(1)=1, such that f(n) base-10 digits in {0, 1}. Prove f(x) = x^k.
-// In Noyer: Monomial Jet space reduction under scale dilation.
+// In Serrex: Monomial Jet space reduction under scale dilation.
 {
   "problem_id": 200302,
   "name": "putnam_2003_b6_monomial_polynomial",

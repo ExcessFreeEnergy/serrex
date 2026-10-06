@@ -9,9 +9,9 @@ from pathlib import Path
 
 import torch
 
-from noyer.compiler import load_json_spec
-from noyer.cuda_env import NoyerCudaVecEnv
-from noyer.quotient import (
+from serrex.compiler import load_json_spec
+from serrex.cuda_env import SerrexCudaVecEnv
+from serrex.quotient import (
     build_bridge_commutation_table,
     build_cnot_commutation_table,
     canonical_representative,
@@ -153,7 +153,7 @@ class TestTopologicalQuotient(unittest.TestCase):
             self.skipTest("CUDA not available")
 
         # Instantiate environment with max_skeleton_bridges = 3
-        env = NoyerCudaVecEnv(
+        env = SerrexCudaVecEnv(
             num_envs=32,
             spec_data=self.fredkin_spec,
             device="cuda",

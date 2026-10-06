@@ -1,7 +1,7 @@
 // Problem Statement: Rank Additivity Under Orthogonal Projections.
 // Conjecture: If P1 and P2 are projections with im(P1) cap im(P2) = {0}, does rank(P1+P2) = rank(P1) + rank(P2)?
 // False: Projections need not be mutually orthogonal, leading to non-additive spectral rank interactions.
-// Noyer certifies this counterexample via non-orthogonal projection spectral obstruction.
+// Serrex certifies this counterexample via non-orthogonal projection spectral obstruction.
 {
   "problem_id": 1014,
   "name": "rank_additivity_projections_counterexample",

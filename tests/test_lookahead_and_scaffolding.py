@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-from noyer.cuda_env import NoyerCudaVecEnv
+from serrex.cuda_env import SerrexCudaVecEnv
 
 
 class TestLookaheadAndScaffolding(unittest.TestCase):
@@ -17,7 +17,7 @@ class TestLookaheadAndScaffolding(unittest.TestCase):
     def setUpClass(cls):
         bin_path = "build/problems/putnam_1986_b6.bin"
         if not Path(bin_path).exists():
-            from noyer.compiler import compile_problem_spec
+            from serrex.compiler import compile_problem_spec
 
             compile_problem_spec("problems/putnam_1986_b6.json", build_dir="build")
         cls.bin_path = bin_path
@@ -28,7 +28,7 @@ class TestLookaheadAndScaffolding(unittest.TestCase):
             raise unittest.SkipTest("CUDA not available")
 
         num_envs = 64
-        env = NoyerCudaVecEnv(
+        env = SerrexCudaVecEnv(
             num_envs=num_envs,
             bin_path=self.bin_path,
             enable_lookahead=True,
@@ -54,7 +54,7 @@ class TestLookaheadAndScaffolding(unittest.TestCase):
 
         num_envs = 64
         # Set 100% scaffolding
-        env = NoyerCudaVecEnv(
+        env = SerrexCudaVecEnv(
             num_envs=num_envs,
             bin_path=self.bin_path,
             scaffolding_ratio=1.0,

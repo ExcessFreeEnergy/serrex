@@ -1,7 +1,7 @@
 // Problem Statement: Commuting Diagonalizable Matrices.
 // Conjecture: If AB = BA and A is diagonalizable, does it follow that A+B is diagonalizable?
 // False: Take A = 0 (diagonalizable) and B = [[0, 1], [0, 0]] (non-zero nilpotent Jordan block).
-// Noyer certifies this counterexample via non-zero nilpotent Jordan block obstruction.
+// Serrex certifies this counterexample via non-zero nilpotent Jordan block obstruction.
 {
   "problem_id": 1009,
   "name": "commuting_diagonalizable_counterexample",

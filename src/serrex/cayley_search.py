@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from rich.console import Console
 
-from noyer.compiler import (
+from serrex.compiler import (
     ALGEBRA_GROUP,
     ALGEBRA_MONOID,
     LOSS_INVARIANT_SUBSPACE,
@@ -609,28 +609,28 @@ class CayleySearchSwarm:
                 ("winning_word_len", ctypes.c_int),
             ]
 
-        lib_path = Path("build/lib/libnoyer_cuda_swarm.so").resolve()
+        lib_path = Path("build/lib/libserrex_cuda_swarm.so").resolve()
         lib = ctypes.CDLL(str(lib_path))
 
-        lib.noyer_cuda_swarm_create.argtypes = [
+        lib.serrex_cuda_swarm_create.argtypes = [
             ctypes.POINTER(CudaProblemConfig),
             ctypes.c_int,
             ctypes.c_int,
             ctypes.c_float,
             ctypes.c_float,
         ]
-        lib.noyer_cuda_swarm_create.restype = ctypes.c_void_p
+        lib.serrex_cuda_swarm_create.restype = ctypes.c_void_p
 
-        lib.noyer_cuda_swarm_search.argtypes = [
+        lib.serrex_cuda_swarm_search.argtypes = [
             ctypes.c_void_p,
             ctypes.c_int,
             ctypes.c_float,
             ctypes.POINTER(ctypes.c_int),
             ctypes.POINTER(CudaSwarmStats),
         ]
-        lib.noyer_cuda_swarm_search.restype = ctypes.c_int
-        lib.noyer_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
-        lib.noyer_cuda_swarm_destroy.restype = None
+        lib.serrex_cuda_swarm_search.restype = ctypes.c_int
+        lib.serrex_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
+        lib.serrex_cuda_swarm_destroy.restype = None
 
         # Prepare contiguous numpy arrays and keep references alive
         init_a_np = np.ascontiguousarray(self.init_a.cpu().numpy(), dtype=np.float32).flatten()
@@ -661,13 +661,13 @@ class CayleySearchSwarm:
         cfg.idempotent_mask = idempotent_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
 
         if console is not None:
-            name = self.spec_data.get("name", "noyer_problem")
+            name = self.spec_data.get("name", "serrex_problem")
             console.print(
                 f"[bold cyan][cayley-cuda][/bold cyan] Launching 100% Native CUDA Swarm on [bold green]{name}[/bold green] "
                 f"(dim={self.dim}, beam={self.beam_width:,}, K={self.num_generators}, engine=[bold magenta]Tensor Core Zero-Copy[/bold magenta])"
             )
 
-        ctx = lib.noyer_cuda_swarm_create(
+        ctx = lib.serrex_cuda_swarm_create(
             ctypes.byref(cfg),
             self.beam_width,
             self.max_depth,
@@ -675,13 +675,13 @@ class CayleySearchSwarm:
             self.solve_threshold,
         )
         if not ctx:
-            raise RuntimeError("Failed to create noyer_cuda_swarm context")
+            raise RuntimeError("Failed to create serrex_cuda_swarm context")
 
         try:
             out_word = (ctypes.c_int * self.max_depth)()
             stats = CudaSwarmStats()
 
-            res = lib.noyer_cuda_swarm_search(
+            res = lib.serrex_cuda_swarm_search(
                 ctx, self.max_depth, float(timeout), out_word, ctypes.byref(stats)
             )
 
@@ -714,7 +714,7 @@ class CayleySearchSwarm:
             }
             return solved, winning_word, final_defect, meta_report
         finally:
-            lib.noyer_cuda_swarm_destroy(ctx)
+            lib.serrex_cuda_swarm_destroy(ctx)
 
     def search(
         self,
@@ -725,7 +725,7 @@ class CayleySearchSwarm:
         Executes the Cayley Graph Search loop.
         Expands tens of millions of nodes per second until goal discovery or search budget exhaustion.
         """
-        cuda_lib = Path("build/lib/libnoyer_cuda_swarm.so")
+        cuda_lib = Path("build/lib/libserrex_cuda_swarm.so")
         if self.device.type == "cuda" and cuda_lib.exists() and self.dim <= 16:
             try:
                 return self._search_native_cuda(timeout=timeout, console=console)
@@ -743,7 +743,7 @@ class CayleySearchSwarm:
         final_defect = self.best_defect
 
         if console is not None:
-            name = self.spec_data.get("name", "noyer_problem")
+            name = self.spec_data.get("name", "serrex_problem")
             console.print(
                 f"[bold cyan][cayley][/bold cyan] Launching Cayley-Graph Search Swarm on [bold green]{name}[/bold green] "
                 f"(dim={self.dim}, beam={self.beam_width:,}, K={self.num_generators}, device=[magenta]{self.device.type}[/magenta])"

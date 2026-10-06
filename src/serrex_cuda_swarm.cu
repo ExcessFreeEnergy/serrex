@@ -1,4 +1,4 @@
-#include "noyer_cuda_swarm.h"
+#include "serrex_cuda_swarm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -320,7 +320,7 @@ struct CudaSwarmContext {
 // ---------------------------------------------------------------------------
 // Lifecycle Implementation
 // ---------------------------------------------------------------------------
-CudaSwarmContext* noyer_cuda_swarm_create(
+CudaSwarmContext* serrex_cuda_swarm_create(
     const CudaProblemConfig* config,
     int beam_width,
     int max_depth,
@@ -449,7 +449,7 @@ CudaSwarmContext* noyer_cuda_swarm_create(
 // ---------------------------------------------------------------------------
 // Native CUDA Multi-Depth Search Engine (100% On-GPU Loop)
 // ---------------------------------------------------------------------------
-int noyer_cuda_swarm_search(
+int serrex_cuda_swarm_search(
     CudaSwarmContext* ctx,
     int max_steps,
     float timeout_sec,
@@ -643,7 +643,7 @@ int noyer_cuda_swarm_search(
 // ---------------------------------------------------------------------------
 // Cleanup Implementation
 // ---------------------------------------------------------------------------
-void noyer_cuda_swarm_destroy(CudaSwarmContext* ctx) {
+void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     if (!ctx) return;
 
     for (int i = 0; i < 2; i++) {

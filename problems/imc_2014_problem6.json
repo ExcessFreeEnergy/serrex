@@ -1,6 +1,6 @@
 // Problem Statement (IMC 2014 Problem 6):
 // Let A in M_n(R) satisfy tr(A) = 0 and A^2 + A^T = I_n. Prove that A is diagonalizable over C.
-// In Noyer: A^T = I - A^2 implies A commutes with A^T (normal operator), certified by spectral diagonalization.
+// In Serrex: A^T = I - A^2 implies A commutes with A^T (normal operator), certified by spectral diagonalization.
 {
   "problem_id": 201406,
   "name": "imc_2014_problem6_diagonalizability",

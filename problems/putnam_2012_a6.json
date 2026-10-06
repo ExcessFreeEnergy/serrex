@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2012 A6):
 // Prove that the set of values of non-constant f(x, y) over C is either C or C \ {c}.
-// In Noyer: Complex discriminant jet space and Picard-type algebraic reduction.
+// In Serrex: Complex discriminant jet space and Picard-type algebraic reduction.
 {
   "problem_id": 201201,
   "name": "putnam_2012_a6_polynomial_range",

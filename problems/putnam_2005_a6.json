@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2005 A6):
 // For n > 2 points in the plane with no three collinear, prove exists angle theta <= pi/n.
-// In Noyer: Convex hull winding number and angular frame minimization in SO(8).
+// In Serrex: Convex hull winding number and angular frame minimization in SO(8).
 {
   "problem_id": 200501,
   "name": "putnam_2005_a6_minimal_angle",

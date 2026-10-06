@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2008 A6):
 // If f(x+y) = f(x) + f(y) + cxy and f is continuous at 0, prove f(x) = ax + (c/2) x^2.
-// In Noyer: Quadratic Jet space J^2(R) polynomial reduction.
+// In Serrex: Quadratic Jet space J^2(R) polynomial reduction.
 {
   "problem_id": 200801,
   "name": "putnam_2008_a6_quadratic_functional",

@@ -1,7 +1,7 @@
 // Problem Statement: Commuting Squares Matrix Conjecture.
 // Conjecture: If A^2 B = B A^2 for square matrices A and B, does it follow that AB = BA?
 // False: A = diag(1, -1) and B = [[0, 1], [1, 0]] satisfy A^2 = I, so A^2 B = B A^2 = B, but [A, B] = [[0, 2], [-2, 0]] != 0.
-// Noyer certifies this counterexample via non-commuting observable invariant obstruction.
+// Serrex certifies this counterexample via non-commuting observable invariant obstruction.
 {
   "problem_id": 2003,
   "name": "commuting_squares_noncommutativity",

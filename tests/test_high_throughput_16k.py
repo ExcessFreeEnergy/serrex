@@ -8,8 +8,8 @@ import unittest
 
 import torch
 
-from noyer.compiler import compile_problem_spec
-from noyer.cuda_env import NoyerCudaVecEnv
+from serrex.compiler import compile_problem_spec
+from serrex.cuda_env import SerrexCudaVecEnv
 
 
 class TestHighThroughput16k(unittest.TestCase):
@@ -24,7 +24,7 @@ class TestHighThroughput16k(unittest.TestCase):
         meta = compile_problem_spec(spec_path, build_dir="build")
 
         num_envs = 16384
-        env = NoyerCudaVecEnv(num_envs=num_envs, bin_path=meta["bin_path"])
+        env = SerrexCudaVecEnv(num_envs=num_envs, bin_path=meta["bin_path"])
         env.reset()
 
         # Warmup

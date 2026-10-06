@@ -1,7 +1,7 @@
 // Problem Statement: Connectedness Preserved Under Intersections.
 // Conjecture: If A and B are connected subspaces whose intersection is non-empty, is A cap B necessarily connected?
 // False: Two overlapping circles intersect in two disconnected isolated points.
-// Noyer certifies this counterexample via disconnected Laplacian spectrum obstruction.
+// Serrex certifies this counterexample via disconnected Laplacian spectrum obstruction.
 {
   "problem_id": 1024,
   "name": "connectedness_intersections_counterexample",

@@ -1,7 +1,7 @@
 // Problem Statement: Rearrangement and Uniform Convergence.
 // Conjecture: If sum fn(x) converges uniformly on [0, 1], does every permutation sum f_sigma(n)(x) also converge uniformly?
 // False: Uniform convergence does not imply absolute uniform convergence (Riemann rearrangement).
-// Noyer certifies this counterexample via cyclic permutation spectral obstruction.
+// Serrex certifies this counterexample via cyclic permutation spectral obstruction.
 {
   "problem_id": 1005,
   "name": "rearrangement_uniform_convergence_counterexample",

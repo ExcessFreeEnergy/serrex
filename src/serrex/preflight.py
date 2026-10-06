@@ -1,5 +1,5 @@
 """
-Noyer Pre-Flight Geodesic Bound Checker:
+Serrex Pre-Flight Geodesic Bound Checker:
 Computes the exact O(d^3) invariant Riemannian / Cartan distance function
 on the non-compact symmetric space M = SL(d, R) / SO(d) and Sp(2n, R) / U(n).
 
@@ -125,7 +125,7 @@ def preflight_check(
     # Monoid / Irreversible algebraic element (singular / projector matrices)
     if is_monoid:
         target = np.asarray(spec_data.get("target_mask", np.eye(mat_s0.shape[0])), dtype=np.float64)
-        from noyer.compiler import LOSS_MAP
+        from serrex.compiler import LOSS_MAP
 
         lm = LOSS_MAP.get(loss_mode, 0)
         if lm == 5:

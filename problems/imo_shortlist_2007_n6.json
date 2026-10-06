@@ -1,6 +1,6 @@
 // Problem Statement (IMO Shortlist 2007 N6):
 // Prove infinitely many integers cannot be written as sum x_i a_i with sum x_i even.
-// In Noyer: Frobenius lattice companion matrix and parity quotient reduction.
+// In Serrex: Frobenius lattice companion matrix and parity quotient reduction.
 {
   "problem_id": 200706,
   "name": "imo_shortlist_2007_n6_frobenius_parity",

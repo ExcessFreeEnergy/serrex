@@ -1,16 +1,16 @@
-# Project Noyer
+# Project Serrex
 
 ### The Fastest Cayley-Graph Test-Time Search Swarm on the Planet
 
-**Project Noyer** (*le noyer* / the walnut tree; to flood / submerge) is a high-throughput, GPU-accelerated algebraic reasoning engine and test-time search swarm. Noyer unleashes massive parallel search swarms directly onto the Cayley graphs of finitely generated Lie groups ($GL(d, \mathbb{R})$, $SL(d, \mathbb{R})$, $SO(d)$, $Sp(2n, \mathbb{R})$) and transformation monoids ($M_d(\mathbb{R})$), untangling chaotic combinatorial representations into machine-precision certified mathematical proofs.
+**Project Serrex** (*le serrex* / the walnut tree; to flood / submerge) is a high-throughput, GPU-accelerated algebraic reasoning engine and test-time search swarm. Serrex unleashes massive parallel search swarms directly onto the Cayley graphs of finitely generated Lie groups ($GL(d, \mathbb{R})$, $SL(d, \mathbb{R})$, $SO(d)$, $Sp(2n, \mathbb{R})$) and transformation monoids ($M_d(\mathbb{R})$), untangling chaotic combinatorial representations into machine-precision certified mathematical proofs.
 
-Operating at **>2,750,000,000 branching expansions per second (>2,750 MNPS)** on NVIDIA Tensor Cores with **< 500 MB GPU VRAM**, Noyer transforms formal automated deduction from slow sequential tree search into pure, high-throughput algebraic hardware execution.
+Operating at **>2,750,000,000 branching expansions per second (>2,750 MNPS)** on NVIDIA Tensor Cores with **< 500 MB GPU VRAM**, Serrex transforms formal automated deduction from slow sequential tree search into pure, high-throughput algebraic hardware execution.
 
 ---
 
 ## 1. Core Identity: Cayley-Graph Test-Time Search Swarm
 
-Standard automated theorem proving treats deduction as tree search over discrete symbolic expressions, suffering from exponential branching and sparse rewards. Noyer reconceptualizes mathematical deduction and geometric synthesis as **continuous-guided test-time search across high-dimensional Cayley graphs and digraphs**:
+Standard automated theorem proving treats deduction as tree search over discrete symbolic expressions, suffering from exponential branching and sparse rewards. Serrex reconceptualizes mathematical deduction and geometric synthesis as **continuous-guided test-time search across high-dimensional Cayley graphs and digraphs**:
 
 $$\Gamma(G, S) = (V, E) \quad \text{where } V = G, \; E = \{ (g, g \cdot s) \mid g \in G, s \in S \}$$
 
@@ -37,7 +37,7 @@ $$\Gamma(G, S) = (V, E) \quad \text{where } V = G, \; E = \{ (g, g \cdot s) \mid
 
 ## 2. Reversible Lie Groups & Dissipative Monoids ($M_d(\mathbb{R})$)
 
-Noyer supports both classical reversible group symmetries and dissipative, irreversible computational systems:
+Serrex supports both classical reversible group symmetries and dissipative, irreversible computational systems:
 
 | Property | Reversible Groups ($GL(d, \mathbb{R}), Sp(2n, \mathbb{R})$) | Transformation Monoids ($M_d(\mathbb{R})$) |
 | :--- | :--- | :--- |
@@ -51,17 +51,17 @@ Noyer supports both classical reversible group symmetries and dissipative, irrev
 ### The $O(d^3)$ Rank Check Performance Trap & The Singular Mask
 Because invertible transformations cannot reduce matrix rank:
 $$\operatorname{rank}(G_k A) = \operatorname{rank}(A) \quad \text{if } \det(G_k) \neq 0$$
-Rank collapse can only occur when applying a singular generator ($\det(G_k) = 0$). Noyer masks rank checks strictly to singular opcodes, eliminating overhead during invertible search.
+Rank collapse can only occur when applying a singular generator ($\det(G_k) = 0$). Serrex masks rank checks strictly to singular opcodes, eliminating overhead during invertible search.
 
 ---
 
-## 3. Atari-2600 Raylib Retro Arcade UI (`noyer play`)
+## 3. Atari-2600 Raylib Retro Arcade UI (`serrex play`)
 
-Noyer features a dedicated retro arcade visualization engine built in C and Raylib (`noyer_gui`):
+Serrex features a dedicated retro arcade visualization engine built in C and Raylib (`serrex_gui`):
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│ NOYER-2600  SCORE: 084200   DEFECT: [██████░░░░] 0.152  RANK: 16/16    │
+│ SERREX-2600  SCORE: 084200   DEFECT: [██████░░░░] 0.152  RANK: 16/16    │
 ├───────────────────────────────────┬────────────────────────────────────┤
 │                                   │                                    │
 │        THE SYMMETRY WHEEL         │       ALGEBRAIC DENSITY HUD        │
@@ -93,23 +93,23 @@ Noyer features a dedicated retro arcade visualization engine built in C and Rayl
 
 ## 4. Single-Command CLI Pipeline
 
-All operations in Noyer are executed via the unified `noyer` CLI:
+All operations in Serrex are executed via the unified `serrex` CLI:
 
 ```bash
 # 1. One-Shot Solve: Compile, search with Cayley swarm, and emit certificate report:
-uv run noyer solve problems/putnam_1986_b6.json
+uv run serrex solve problems/putnam_1986_b6.json
 
 # 2. Solve & Immediately Render in Atari UI:
-uv run noyer solve problems/putnam_1986_b6.json --render
+uv run serrex solve problems/putnam_1986_b6.json --render
 
 # 3. Interactive or Trajectory Playback:
-uv run noyer play problems/putnam_1986_b6.json --autoplay
+uv run serrex play problems/putnam_1986_b6.json --autoplay
 
 # 4. High-Throughput Tensor Core Expansion Benchmark:
-uv run noyer bench --dim 8 --generators 38 --beam-width 16384 --steps 50
+uv run serrex bench --dim 8 --generators 38 --beam-width 16384 --steps 50
 
 # 5. Standalone Compilation (exports 18,496-byte ABI binary and static C struct):
-uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/gen/putnam_1986_b6.c
+uv run serrex compile problems/putnam_1986_b6.json --out build/problems/putnam_1986_b6.bin --export-c build/gen/putnam_1986_b6.c
 ```
 
 ---
@@ -117,18 +117,18 @@ uv run noyer compile problems/putnam_1986_b6.json --out build/problems/putnam_19
 ## 5. Directory Structure
 
 ```
-noyer/
+serrex/
 ├── build/                  # Disposable build artifacts (.gitignore)
-│   ├── bin/                # Executables (noyer_gui)
+│   ├── bin/                # Executables (serrex_gui)
 │   ├── gen/                # Generated C problem structs (*.c)
 │   ├── certs/              # Verified proof certificates (*_certificate.json)
 │   └── problems/           # Binary problem descriptors (*.bin, *.gui.bin)
 ├── problems/               # Canonical mathematical problem specifications (JSON)
 ├── src/                    # C arcade GUI and Python search package
-│   ├── noyer.h             # Lightweight C ABI header (ProblemDescriptor)
-│   ├── noyer_render.h      # Atari 2600 Raylib arcade UI header
-│   ├── noyer_render.c      # Virtual CRT canvas, Symmetry Wheel, and HUD
-│   └── noyer/              # Python search swarm & verification package
+│   ├── serrex.h             # Lightweight C ABI header (ProblemDescriptor)
+│   ├── serrex_render.h      # Atari 2600 Raylib arcade UI header
+│   ├── serrex_render.c      # Virtual CRT canvas, Symmetry Wheel, and HUD
+│   └── serrex/              # Python search swarm & verification package
 │       ├── cayley_search.py # High-speed CUDA Cayley search swarm engine
 │       ├── solver.py       # One-shot instance solver & TRS reduction
 │       ├── cli.py          # Unified CLI (solve / play / compile / bench)
@@ -185,9 +185,9 @@ Because $M \in Sp(2n, \mathbb{R})$, $M^{-1} = -\Omega M^T \Omega$, implying $M^T
 ### Verification & Visualization
 ```bash
 # One-shot solve with Cayley search swarm:
-uv run noyer solve problems/putnam_1986_b6.json
+uv run serrex solve problems/putnam_1986_b6.json
 
 # Step-by-step verified trajectory in Atari-2600 UI:
-uv run noyer play problems/putnam_1986_b6.json --autoplay
+uv run serrex play problems/putnam_1986_b6.json --autoplay
 ```
 *The swarm un-scrambles the symplectic frame in 5 steps ($G_{14} \to G_{10} \to G_2 \to G_4 \to G_8$), reducing the Frobenius defect monotonically from $1.5000 \to 0.000000$ to restore the identity frame.*

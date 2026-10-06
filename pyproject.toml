@@ -1,7 +1,7 @@
 [project]
-name = "noyer"
+name = "serrex"
 version = "0.1.0"
-description = "Project Noyer: Ultra-High-Throughput Lie Group Untangling & Mathematical Theorem Prover"
+description = "Project Serrex: Ultra-High-Throughput Lie Group Untangling & Mathematical Theorem Prover"
 readme = "README.md"
 authors = [
     { name = "gauss", email = "gauss@local" }
@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-noyer = "noyer.cli:main"
+serrex = "serrex.cli:main"
 
 [dependency-groups]
 dev = [

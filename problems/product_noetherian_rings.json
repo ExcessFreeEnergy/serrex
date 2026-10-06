@@ -1,7 +1,7 @@
 // Problem Statement: Finitely Generated Maximal Ideals vs Noetherian Rings.
 // Conjecture: If every maximal ideal of a commutative ring R is finitely generated, is R Noetherian?
 // False: Counterexamples exist in infinite polynomial valuation rings.
-// Noyer models the ascending chain condition obstruction via nilpotent shift operators.
+// Serrex models the ascending chain condition obstruction via nilpotent shift operators.
 {
   "problem_id": 1022,
   "name": "product_noetherian_rings_counterexample",

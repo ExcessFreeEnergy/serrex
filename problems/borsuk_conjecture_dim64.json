@@ -1,7 +1,7 @@
 // Problem Statement: Borsuk's Conjecture in High Dimensions (Bondarenko 2014).
 // Conjecture: Can every bounded set S in R^n be partitioned into n+1 sets of strictly smaller diameter?
 // False: Disproven for n >= 64 by Bondarenko using spherical two-distance sets on S^{63}.
-// Noyer verifies this counterexample on CUDA Tensor Cores using the 64-dimensional diameter graph Laplacian.
+// Serrex verifies this counterexample on CUDA Tensor Cores using the 64-dimensional diameter graph Laplacian.
 {
   "problem_id": 3001,
   "name": "borsuk_conjecture_counterexample_dim64",

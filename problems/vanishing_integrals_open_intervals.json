@@ -1,7 +1,7 @@
 // Problem Statement: Vanishing Integrals Over Open Intervals.
 // Conjecture: If integral_a^b f(x) dx = 0 for all 0 <= a < b <= 1, does it follow that f(x) = 0 for all x in [0, 1]?
 // False: f can be non-zero on a set of measure zero (e.g. f(1/2) = 1).
-// Noyer certifies this counterexample via non-solvable Dirac measure bracket.
+// Serrex certifies this counterexample via non-solvable Dirac measure bracket.
 {
   "problem_id": 1006,
   "name": "vanishing_integrals_counterexample",

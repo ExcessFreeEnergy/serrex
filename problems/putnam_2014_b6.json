@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2014 B6):
 // Prove that sum_{A in M_n(F_p)} rank(A)^{p-1} == (-1)^{n+1} (mod p).
-// Noyer models the GL_n(F_p) Borel orbit decomposition via Lie solvability un-scrambling.
+// Serrex models the GL_n(F_p) Borel orbit decomposition via Lie solvability un-scrambling.
 {
   "problem_id": 201402,
   "name": "putnam_2014_b6_finite_field_rank",

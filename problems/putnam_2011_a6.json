@@ -1,7 +1,7 @@
 // Problem Statement (Putnam 2011 A6):
 // Let G be an abelian group with n elements, and phi non-trivial character.
 // Prove exists S subset G such that |sum_{s in S} phi(s)| >= 1/pi sum_{g in G} |phi(g) - 1|.
-// In Noyer: Discrete Fourier character matrix reduction and extremal projection search.
+// In Serrex: Discrete Fourier character matrix reduction and extremal projection search.
 {
   "problem_id": 201101,
   "name": "putnam_2011_a6_character_sum",

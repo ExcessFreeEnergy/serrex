@@ -1,8 +1,8 @@
 """
-Noyer Unified CLI Entrypoint:
+Serrex Unified CLI Entrypoint:
 Provides the single-command solving pipeline:
-    noyer solve <path/to/problem.json...> [options]
-    noyer solve problems/
+    serrex solve <path/to/problem.json...> [options]
+    serrex solve problems/
 Ingests problem specification(s), generates C structs and .bin descriptors into build/problems/,
 runs high-speed PPO solver with authentic PufferLib TUI, and certifies proofs or refutations.
 """
@@ -19,9 +19,9 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from noyer.compiler import compile_problem_spec
-from noyer.preflight import format_preflight_panel, preflight_check
-from noyer.solver import solve_instance
+from serrex.compiler import compile_problem_spec
+from serrex.preflight import format_preflight_panel, preflight_check
+from serrex.solver import solve_instance
 
 console = Console()
 
@@ -54,7 +54,7 @@ def solve_single_problem(
     """Compiles and solves a single mathematical problem instance."""
     if not is_batch:
         console.print(
-            f"[bold cyan]Noyer One-Command Problem Solver[/bold cyan]: [white]{spec_path}[/white]"
+            f"[bold cyan]Serrex One-Command Problem Solver[/bold cyan]: [white]{spec_path}[/white]"
         )
         console.print(f"[1/3] Ingesting and compiling specification into '{build_dir}'...")
 
@@ -79,10 +79,10 @@ def solve_single_problem(
                 f"      GPU Native Descriptor (Dim {dim} > 16; executed exclusively via CUDA Tensor Cores)"
             )
 
-    # Pre-Flight Geodesic Bound Validation
+    horizon_val = getattr(args, "horizon", None)
     req_steps = (
-        args.horizon
-        if (args.horizon is not None)
+        horizon_val
+        if horizon_val is not None
         else getattr(args, "max_depth", int(meta.get("max_steps", 64)))
     )
     preflight_info = preflight_check(meta, requested_max_steps=req_steps)
@@ -138,7 +138,7 @@ def solve_single_problem(
     report["preflight"] = preflight_info
 
     if cert_out and Path(cert_out).exists():
-        from noyer.verifier import save_certificate_report
+        from serrex.verifier import save_certificate_report
 
         save_certificate_report(report, cert_out)
 
@@ -155,7 +155,7 @@ def export_gui_problem_binary(spec_data: dict, out_path: Path) -> Path:
 
     import numpy as np
 
-    from noyer.compiler import LOSS_MAP
+    from serrex.compiler import LOSS_MAP
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     dim = int(spec_data.get("active_dim", spec_data.get("dimension", 8)))
@@ -163,7 +163,7 @@ def export_gui_problem_binary(spec_data: dict, out_path: Path) -> Path:
     if len(raw_gens) == 0:
         raise ValueError("Problem specification has no generators.")
 
-    # In Noyer, opcode 0 is always OP_NOOP (Identity matrix).
+    # In Serrex, opcode 0 is always OP_NOOP (Identity matrix).
     first_mat = np.array(raw_gens[0], dtype=np.float32)
     has_identity_0 = bool(np.allclose(first_mat, np.eye(dim, dtype=np.float32)))
     if has_identity_0:
@@ -180,11 +180,11 @@ def export_gui_problem_binary(spec_data: dict, out_path: Path) -> Path:
     target_rank = int(spec_data.get("target_rank", dim))
     max_steps = int(spec_data.get("max_steps", 64))
     base_norm = float(spec_data.get("base_norm", float(dim)))
-    name = str(spec_data.get("name", "noyer_puzzle"))[:63]
+    name = str(spec_data.get("name", "serrex_puzzle"))[:63]
 
     header = struct.pack(
         "<II64sIIIIIIf",
-        0x4E594755,  # NOYER_GUI_MAGIC
+        0x4E594755,  # SERREX_GUI_MAGIC
         1,  # version
         name.encode("utf-8").ljust(64, b"\x00"),
         dim,
@@ -263,19 +263,19 @@ def launch_gui_playback(
     smoke_test: bool = False,
     max_frames: int | None = None,
 ):
-    """Spawns the noyer_gui Raylib executable for interactive or trajectory playback."""
+    """Spawns the serrex_gui Raylib executable for interactive or trajectory playback."""
     import json
 
-    from noyer.compiler import load_json_spec
+    from serrex.compiler import load_json_spec
 
     spec_data = load_json_spec(str(spec_path))
     name = spec_data.get("name", spec_path.stem)
     gui_bin_path = Path("build/problems") / f"{name}.gui.bin"
     export_gui_problem_binary(spec_data, gui_bin_path)
 
-    gui_exec = Path("build/bin/noyer_gui")
+    gui_exec = Path("build/bin/serrex_gui")
     if not gui_exec.exists():
-        console.print("[cyan]Building noyer_gui...[/cyan]")
+        console.print("[cyan]Building serrex_gui...[/cyan]")
         subprocess.run(["make", "gui"], check=True)
 
     trajectory_actions: list[int] = []
@@ -291,7 +291,7 @@ def launch_gui_playback(
             if tok.isdigit():
                 trajectory_actions.append(int(tok))
 
-    # 2. Replay report object (e.g. from noyer solve --render)
+    # 2. Replay report object (e.g. from serrex solve --render)
     elif report:
         if report.get("certificate_word"):
             trajectory_actions = [int(x) for x in report["certificate_word"]]
@@ -389,7 +389,7 @@ def launch_gui_playback(
 
 
 def play_command(args):
-    """Handles the 'noyer play <problem.json>' CLI subcommand."""
+    """Handles the 'serrex play <problem.json>' CLI subcommand."""
     spec_path = Path(args.problem)
     if not spec_path.exists():
         console.print(f"[bold red]Error:[/bold red] Problem specification '{spec_path}' not found.")
@@ -420,7 +420,7 @@ def solve_command(args):
     if is_batch:
         console.print(
             Panel(
-                f"[bold cyan]Noyer Batch Problem Solver[/bold cyan]\n"
+                f"[bold cyan]Serrex Batch Problem Solver[/bold cyan]\n"
                 f"Found [bold green]{len(target_specs)} problem specifications[/bold green] to solve.",
                 border_style="cyan",
             )
@@ -461,7 +461,7 @@ def solve_command(args):
             sys.exit(1)
 
     # Render Batch Summary Table
-    table = Table(title="Noyer Problem Solving Summary", border_style="cyan")
+    table = Table(title="Serrex Problem Solving Summary", border_style="cyan")
     table.add_column("Problem", style="bold white")
     table.add_column("Dim", justify="center", style="cyan")
     table.add_column("Mode", style="magenta")
@@ -634,7 +634,7 @@ def bench_command(args):
 
     console.print(
         Panel.fit(
-            f"[bold cyan]PROJECT NOYER: Cayley Graph Search Swarm Tensor Core Benchmark[/bold cyan]\n"
+            f"[bold cyan]PROJECT SERREX: Cayley Graph Search Swarm Tensor Core Benchmark[/bold cyan]\n"
             f"Dim (d): [bold green]{dim}[/bold green] | Generators (K): [bold yellow]{num_gens}[/bold yellow] | Beam Width (B): [bold magenta]{beam_width:,}[/bold magenta] | Device: [bold cyan]{device}[/bold cyan]",
             border_style="cyan",
         )
@@ -677,7 +677,7 @@ def bench_command(args):
         "loss_mode": 0,
         "max_steps": num_steps,
     }
-    from noyer.cayley_search import CayleySearchSwarm
+    from serrex.cayley_search import CayleySearchSwarm
 
     swarm = CayleySearchSwarm(
         spec_data=spec_data,
@@ -719,7 +719,7 @@ def bench_command(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Noyer: Mathematical Problem Solver & Lie Group Untangling Engine"
+        description="Serrex: Mathematical Problem Solver & Lie Group Untangling Engine"
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -979,7 +979,7 @@ def main():
         help="Output certificate JSON file path",
     )
 
-    # Support shorthand: noyer <problem.json> -> defaults to solve
+    # Support shorthand: serrex <problem.json> -> defaults to solve
     if len(sys.argv) > 1 and sys.argv[1] not in [
         "solve",
         "play",
@@ -1005,7 +1005,7 @@ def main():
     elif args.command == "bench":
         bench_command(args)
     elif args.command == "quotient":
-        from noyer.quotient import main as quotient_main
+        from serrex.quotient import main as quotient_main
 
         quotient_main(args)
     else:

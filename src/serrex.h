@@ -1,5 +1,5 @@
-#ifndef NOYER_H
-#define NOYER_H
+#ifndef SERREX_H
+#define SERREX_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -81,4 +81,4 @@ _Static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must 
 }
 #endif
 
-#endif // NOYER_H
+#endif // SERREX_H

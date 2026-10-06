@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2001 B6):
 // Assume (a * b) * a = b for all a, b in magma (S, *). Prove a * (b * a) = b.
-// In Noyer: Discrete word problem and Cayley graph geodesic un-scrambling.
+// In Serrex: Discrete word problem and Cayley graph geodesic un-scrambling.
 {
   "problem_id": 200102,
   "name": "putnam_2001_b6_magma_identity",

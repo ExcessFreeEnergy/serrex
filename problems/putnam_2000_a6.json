@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2000 A6):
 // Let f in Z[x] with f(0)=0 and gcd(f(1), f(2), ...) = 1. Prove gcd(f(n), n) = 1 infinitely often.
-// In Noyer: Companion matrix modular reduction and coprime orbit search.
+// In Serrex: Companion matrix modular reduction and coprime orbit search.
 {
   "problem_id": 200001,
   "name": "putnam_2000_a6_coprime_polynomial",

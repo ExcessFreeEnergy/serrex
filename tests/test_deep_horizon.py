@@ -1,5 +1,5 @@
 """
-Noyer Deep-Horizon (k >= 40) Integration Test:
+Serrex Deep-Horizon (k >= 40) Integration Test:
 Validates that the Go-Explore stepping-stone archive accumulates intermediate algebraic milestones,
 preserves tape lineage across resets, and successfully reconstructs a certified proof down
 to machine precision for a 40-step non-abelian Lie group word.
@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from noyer.compiler import INVERSE_TABLE_SOLVABLE, build_solvable_isa, compile_problem_spec
-from noyer.verifier import verify_certificate
+from serrex.compiler import INVERSE_TABLE_SOLVABLE, build_solvable_isa, compile_problem_spec
+from serrex.verifier import verify_certificate
 
 
 class TestDeepHorizon(unittest.TestCase):
@@ -82,9 +82,9 @@ class TestDeepHorizon(unittest.TestCase):
 
         # 3. Test trajectory replay in CUDA environment if available
         if torch.cuda.is_available():
-            from noyer.cuda_env import NoyerCudaVecEnv
+            from serrex.cuda_env import SerrexCudaVecEnv
 
-            env = NoyerCudaVecEnv(
+            env = SerrexCudaVecEnv(
                 num_envs=64,
                 bin_path=bin_path,
             )

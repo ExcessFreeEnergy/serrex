@@ -12,11 +12,11 @@ import unittest
 import numpy as np
 import torch
 
-from noyer.continuous import (
+from serrex.continuous import (
     extract_subalgebra_basis,
     optimize_skeleton_variety,
 )
-from noyer.verifier import (
+from serrex.verifier import (
     verify_certificate,
     verify_counterexample_obstruction,
 )

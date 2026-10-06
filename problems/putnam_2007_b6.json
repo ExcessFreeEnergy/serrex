@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2007 B6):
 // Let f(n) be the number of ways to make n cents. Prove f(n) mod 10 is periodic.
-// In Noyer: Companion transfer matrix in GL(8, Z/10Z) and Jordan-Borel reduction.
+// In Serrex: Companion transfer matrix in GL(8, Z/10Z) and Jordan-Borel reduction.
 {
   "problem_id": 200702,
   "name": "putnam_2007_b6_coin_change_periodicity",

@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 2006 B6):
 // Let a_{n+1} = a_n + a_n^{-1/k}. Prove lim a_n^{k+1} / n^k = ((k+1)/k)^k.
-// In Noyer: Discrete dynamical system Stolz-Cesaro invariant reduction in J^2(R).
+// In Serrex: Discrete dynamical system Stolz-Cesaro invariant reduction in J^2(R).
 {
   "problem_id": 200602,
   "name": "putnam_2006_b6_asymptotic_recurrence",

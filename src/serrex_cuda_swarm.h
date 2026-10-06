@@ -1,5 +1,5 @@
-#ifndef NOYER_CUDA_SWARM_H
-#define NOYER_CUDA_SWARM_H
+#ifndef SERREX_CUDA_SWARM_H
+#define SERREX_CUDA_SWARM_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -52,7 +52,7 @@ typedef struct CudaSwarmContext CudaSwarmContext;
  * Creates and initializes the native GPU search engine.
  * Preallocates all double-buffered VRAM and on-chip data structures (< 500 MB).
  */
-CudaSwarmContext* noyer_cuda_swarm_create(
+CudaSwarmContext* serrex_cuda_swarm_create(
     const CudaProblemConfig* config,
     int beam_width,
     int max_depth,
@@ -65,7 +65,7 @@ CudaSwarmContext* noyer_cuda_swarm_create(
  * Returns 1 if solved within threshold, 0 otherwise.
  * out_word: Preallocated array of at least max_depth integers to receive the winning word.
  */
-int noyer_cuda_swarm_search(
+int serrex_cuda_swarm_search(
     CudaSwarmContext* ctx,
     int max_steps,
     float timeout_sec,
@@ -76,10 +76,10 @@ int noyer_cuda_swarm_search(
 /**
  * Destroys context and frees all GPU and pinned host memory.
  */
-void noyer_cuda_swarm_destroy(CudaSwarmContext* ctx);
+void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // NOYER_CUDA_SWARM_H
+#endif // SERREX_CUDA_SWARM_H

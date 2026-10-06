@@ -1,7 +1,7 @@
 // Problem Statement: Tait's Conjecture on Hamiltonian Cubic Planar Graphs.
 // Conjecture: Is every 3-connected 3-regular planar graph Hamiltonian?
 // False: Disproven by W. T. Tutte in 1946 using a 46-vertex non-Hamiltonian cubic graph.
-// Noyer models the Tutte fragment cycle obstruction in 16-dimensional adjacency space.
+// Serrex models the Tutte fragment cycle obstruction in 16-dimensional adjacency space.
 {
   "problem_id": 1028,
   "name": "tutte_graph_counterexample",

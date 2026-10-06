@@ -1,7 +1,7 @@
 // Problem Statement (Putnam 1994 A6):
 // Let A and B be 2x2 matrices with integer entries such that A, A+B, A+2B, A+3B, and A+4B
 // are all invertible, and their inverses all have integer entries. Prove that A+5B is also invertible.
-// Formulated in Noyer as spectral invariant reduction on degree-2 polynomial matrix pencils.
+// Formulated in Serrex as spectral invariant reduction on degree-2 polynomial matrix pencils.
 {
   "problem_id": 199401,
   "name": "putnam_1994_a6_invertible_polynomial",

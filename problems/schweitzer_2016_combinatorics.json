@@ -1,6 +1,6 @@
 // Problem Statement (Miklós Schweitzer 2016 Combinatorics):
 // Let G be a graph with chi(G) = k >= 3. Prove exists induced subgraph H with every vertex degree >= k-1 in H.
-// In Noyer: Graph Laplacian and k-core spectral extraction in SO(8).
+// In Serrex: Graph Laplacian and k-core spectral extraction in SO(8).
 {
   "problem_id": 201601,
   "name": "schweitzer_2016_induced_subgraph_degree",

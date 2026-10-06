@@ -1,19 +1,19 @@
 ---
-name: noyer-problem-compiler
-description: Translates mathematical problems (algebraic, geometric, and infinite-dimensional functional/analysis statements) into Noyer C data objects, reversible semantic dictionaries, and binary ProblemDescriptors for RL-based Lie group untangling and certificate discovery.
+name: serrex-problem-compiler
+description: Translates mathematical problems (algebraic, geometric, and infinite-dimensional functional/analysis statements) into Serrex C data objects, reversible semantic dictionaries, and binary ProblemDescriptors for RL-based Lie group untangling and certificate discovery.
 ---
 
-# Noyer Problem Compiler & Mathematical Translation Skill
+# Serrex Problem Compiler & Mathematical Translation Skill
 
-This skill guides an AI assistant or human researcher in translating natural language mathematical propositions, algebraic structures, geometric invariants, and infinite-dimensional analysis problems into ingestible Noyer C data objects, reversible semantic dictionaries, and binary `ProblemDescriptor` files (`.bin`).
+This skill guides an AI assistant or human researcher in translating natural language mathematical propositions, algebraic structures, geometric invariants, and infinite-dimensional analysis problems into ingestible Serrex C data objects, reversible semantic dictionaries, and binary `ProblemDescriptor` files (`.bin`).
 
 ---
 
 ## 1. Operational Paradigm: "RL as an Instance Solver"
 
-Noyer operates on the **Instance Solver Paradigm** (analogous to DeepMind's AlphaTensor and AlphaDev):
+Serrex operates on the **Instance Solver Paradigm** (analogous to DeepMind's AlphaTensor and AlphaDev):
 1. A specific mathematical problem is compiled into an 18,496-byte 64-byte aligned binary descriptor (`build/problems/problem.bin`) alongside a reversible JSON specification (`problem.json`).
-2. Noyer spins up vectorized PufferLib environments (1,024–4,096 parallel instances) backed by AVX2 SIMD and OpenMP.
+2. Serrex spins up vectorized PufferLib environments (1,024–4,096 parallel instances) backed by AVX2 SIMD and OpenMP.
 3. PPO + Go-Explore stepping-stone archiving trains against that specific problem instance for 20M–50M steps (~30–60 seconds at high SPS).
 4. The **mathematical proof** is the sequence of discovered discrete Lie group generators (the word trajectory $W^* = G_{a_k} \dots G_{a_1}$) that drives the Lie defect to machine zero ($< 10^{-6}$).
 5. The **verifier** consumes $W^*$ and the problem's `semantic_dictionary` to decompile the matrix trajectory back into a human-readable, step-by-step mathematical proof.
@@ -22,16 +22,16 @@ Noyer operates on the **Instance Solver Paradigm** (analogous to DeepMind's Alph
 
 ## 2. Invariant Rules & Mathematical Constraints
 
-Every problem submitted to Noyer must strictly adhere to these fundamental constraints:
+Every problem submitted to Serrex must strictly adhere to these fundamental constraints:
 
 1. **Invertible Group Actions Only ($GL(d, \mathbb{R})$, $SL(d, \mathbb{R})$, $Sp(2n, \mathbb{R})$)**:
    - All 15 action generators $G_0 \dots G_{14}$ must be strictly invertible ($\det(G_i) \neq 0$).
    - Every generator $G_i$ must have an exact inverse $G_{\text{inv}[i]}$ present in the action set:
      $$G_i \cdot G_{\text{inv}[i]} = I_d \quad (\text{error } < 10^{-6})$$
-   - **No Singular Projections**: Noyer is a continuous Lie group untangling engine. An invertible matrix cannot annihilate a non-zero matrix ($Y M \neq \mathbf{0}$). Do not formulate problems requiring singular projections ($P^2 = P, \det = 0$).
+   - **No Singular Projections**: Serrex is a continuous Lie group untangling engine. An invertible matrix cannot annihilate a non-zero matrix ($Y M \neq \mathbf{0}$). Do not formulate problems requiring singular projections ($P^2 = P, \det = 0$).
 
 2. **AVX2 SIMD Dimension Constraints ($d \in \{8, 16\}$)**:
-   - Noyer's C kernel uses 8-wide AVX2 registers (`_mm256_*`).
+   - Serrex's C kernel uses 8-wide AVX2 registers (`_mm256_*`).
    - Sizing is strictly $d = 8$ or $d = 16$.
    - Any sub-8 structure (e.g. $d = 4$) must be embedded in the upper-left block of an $8 \times 8$ matrix with lower-right identity padding $I_{8-d}$:
      $$M_{8 \times 8} = \begin{pmatrix} M_{4 \times 4} & 0 \\ 0 & I_4 \end{pmatrix}$$
@@ -46,7 +46,7 @@ Every problem submitted to Noyer must strictly adhere to these fundamental const
 
 5. **Plain-Text Problem Statement Header**:
    - Every JSON problem specification MUST begin with a top-of-file comment (`// Problem Statement: ...`) stating the original mathematical proposition, theorem, or invariant in clear natural language.
-   - Noyer's problem compiler and verifier automatically strip and support C-style comments (`//` and `/* */`) in problem JSON files, preserving the comment for human readability, auditability, and verification.
+   - Serrex's problem compiler and verifier automatically strip and support C-style comments (`//` and `/* */`) in problem JSON files, preserving the comment for human readability, auditability, and verification.
 
 ---
 
@@ -63,7 +63,7 @@ Every problem submitted to Noyer must strictly adhere to these fundamental const
 
 ## 4. Representing Infinite Functions via Jet Spaces ($\mathcal{J}^k$)
 
-A primary mathematical capability in Noyer is representing **infinite-dimensional functional analysis, differential equations, and smooth functions** on finite-dimensional Lie groups using the **$k$-th Order Jet Functor**:
+A primary mathematical capability in Serrex is representing **infinite-dimensional functional analysis, differential equations, and smooth functions** on finite-dimensional Lie groups using the **$k$-th Order Jet Functor**:
 
 $$\mathcal{J}^k : C^\infty(\mathbb{R}^n) \to \mathbb{R}[x_1, \dots, x_n] / \mathfrak{m}^{k+1}$$
 
@@ -76,11 +76,11 @@ $$\mathcal{J}^k : C^\infty(\mathbb{R}^n) \to \mathbb{R}[x_1, \dots, x_n] / \math
 2. **Canonical Jet Coordinates in $d = 8$ and $d = 16$**:
    - **For $n = 2$ variables, order $k = 2$**:
      The basis monomials are $\mathcal{B}_2 = \{1, x, y, x^2, xy, y^2\}$, dimension $D = 6$.
-     Embedded into Noyer's $d = 8$ space with identity padding $I_2$:
+     Embedded into Serrex's $d = 8$ space with identity padding $I_2$:
      $$\mathbf{e} = (1, x, y, x^2, xy, y^2, 0, 0)^T$$
    - **For $n = 2$ variables, order $k = 3$**:
      $\mathcal{B}_3 = \{1, x, y, x^2, xy, y^2, x^3, x^2 y, x y^2, y^3\}$, dimension $D = 10$.
-     Embedded into Noyer's $d = 16$ space with identity padding $I_6$.
+     Embedded into Serrex's $d = 16$ space with identity padding $I_6$.
    - **For $n = 3$ variables, order $k = 2$**:
      Dimension $D = \binom{3+2}{2} = 10$, embedded into $d = 16$.
 
@@ -102,7 +102,7 @@ $$\mathcal{J}^k : C^\infty(\mathbb{R}^n) \to \mathbb{R}[x_1, \dots, x_n] / \math
 
 ## 5. Bidirectional Semantic Dictionary Specification
 
-To bridge high-speed RL search with human mathematical reasoning, every problem defines a `semantic_dictionary` in its JSON specification. The semantic dictionary is parsed by [`noyer.verifier`](file:///home/gauss/code/noyer/src/noyer/verifier.py) to convert the winning generator sequence $W^* = [a_1, a_2, \dots, a_k]$ into a human-readable proof certificate.
+To bridge high-speed RL search with human mathematical reasoning, every problem defines a `semantic_dictionary` in its JSON specification. The semantic dictionary is parsed by [`serrex.verifier`](file://___ROOT_SERREX_PATH___/src/serrex/verifier.py) to convert the winning generator sequence $W^* = [a_1, a_2, \dots, a_k]$ into a human-readable proof certificate.
 
 ### Semantic Dictionary Schema:
 ```json
@@ -201,21 +201,21 @@ Prove that every smooth function $f \in C^\infty(\mathbb{R}^2)$ satisfying $\par
 
 ## 8. CLI Solving & Verification Workflow
 
-Noyer provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with Go-Explore archiving, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the decompiled proof report:
+Serrex provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with Go-Explore archiving, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the decompiled proof report:
 
 ```bash
 # 1. One-shot solve any problem specification:
-uv run noyer solve problems/putnam_1986_b6.json
+uv run serrex solve problems/putnam_1986_b6.json
 
 # 2. Custom configuration options:
-uv run noyer solve problems/putnam_1986_b6.json \
+uv run serrex solve problems/putnam_1986_b6.json \
     --envs 1024 \
     --threads 16 \
     --timesteps 5000000 \
     --out build/problems/putnam_1986_b6_certificate.json
 
 # 3. Standalone compilation to build/problems/ (no RL):
-uv run noyer compile problems/putnam_1986_b6.json
+uv run serrex compile problems/putnam_1986_b6.json
 ```
 
 > [!IMPORTANT]

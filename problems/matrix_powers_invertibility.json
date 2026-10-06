@@ -1,7 +1,7 @@
 // Problem Statement: Matrix Powers Preserving Invertibility.
 // Conjecture: If A^k + B^k is invertible for all integers k >= 2, must A+B also be invertible?
 // False: A = diag(1, -1) and B = diag(-1, 1), or A = I and B = -I fail invertibility at k=1.
-// Noyer certifies this counterexample via determinant zero / invertibility collapse.
+// Serrex certifies this counterexample via determinant zero / invertibility collapse.
 {
   "problem_id": 1011,
   "name": "matrix_powers_invertibility_counterexample",

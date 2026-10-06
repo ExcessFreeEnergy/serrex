@@ -1,7 +1,7 @@
 // Problem Statement: Simultaneous Triangularization via Commutators.
 // Conjecture: If the rank of [A, B] is 1, are A and B necessarily simultaneously triangularizable?
 // False: There exist non-triangularizable matrix pairs generating simple Lie subalgebras despite rank([A, B]) = 1.
-// Noyer certifies this counterexample via non-solvable Lie algebra obstruction.
+// Serrex certifies this counterexample via non-solvable Lie algebra obstruction.
 {
   "problem_id": 1012,
   "name": "simultaneous_triangularization_counterexample",

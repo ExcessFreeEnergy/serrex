@@ -3,8 +3,8 @@ import unittest
 import numpy as np
 import torch
 
-from noyer.cuda_env import NoyerCudaVecEnv
-from noyer.preflight import compute_cartan_distance
+from serrex.cuda_env import SerrexCudaVecEnv
+from serrex.preflight import compute_cartan_distance
 
 
 class TestGeodesicLoss(unittest.TestCase):
@@ -51,7 +51,7 @@ class TestGeodesicLoss(unittest.TestCase):
         self.assertAlmostEqual(d_proxy_sq, 0.0, places=5)
 
     def test_cuda_env_geodesic_loss(self):
-        """Test that NoyerCudaVecEnv correctly incorporates geodesic loss into total loss."""
+        """Test that SerrexCudaVecEnv correctly incorporates geodesic loss into total loss."""
         d = 4
         device = torch.device("cpu")  # Run on CPU to be hardware-agnostic
 
@@ -69,7 +69,7 @@ class TestGeodesicLoss(unittest.TestCase):
         }
 
         # Initialize env with geo_weight = 0.0
-        env_no_geo = NoyerCudaVecEnv(
+        env_no_geo = SerrexCudaVecEnv(
             num_envs=2,
             bin_path="",
             spec_data=spec,
@@ -80,7 +80,7 @@ class TestGeodesicLoss(unittest.TestCase):
         )
 
         # Initialize env with geo_weight = 0.5
-        env_with_geo = NoyerCudaVecEnv(
+        env_with_geo = SerrexCudaVecEnv(
             num_envs=2,
             bin_path="",
             spec_data=spec,

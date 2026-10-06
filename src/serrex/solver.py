@@ -1,5 +1,5 @@
 """
-Noyer High-Speed Cayley Graph Instance Solver:
+Serrex High-Speed Cayley Graph Instance Solver:
 Drives tens of millions of expansions/sec across Cayley graphs Gamma(G, S) and digraphs Gamma(M, S)
 using batched Tensor Core GEMMs, discretized random projection hashing, and Go-Explore stepping stones.
 """
@@ -16,9 +16,9 @@ import numpy as np
 import torch
 from rich.console import Console
 
-from noyer.cayley_search import CayleySearchSwarm
-from noyer.preflight import preflight_check
-from noyer.verifier import (
+from serrex.cayley_search import CayleySearchSwarm
+from serrex.preflight import preflight_check
+from serrex.verifier import (
     print_certificate_report,
     save_certificate_report,
     verify_certificate,
@@ -96,7 +96,7 @@ def solve_instance(
     irreducible_skel = [op for op in canonical_tape if op in discrete_ops]
     if winning_word is not None:
         try:
-            from noyer.rewriter import GroupTermRewriter
+            from serrex.rewriter import GroupTermRewriter
 
             rewriter = GroupTermRewriter.from_spec(spec_data)
             canonical_tape = rewriter.propagate_gauge_and_reduce(
@@ -125,7 +125,7 @@ def solve_instance(
     if not report.get("solved") and not refuted and cont_config.get("enabled", False):
         skeleton = cont_config.get("extracted_cnot_skeleton") or irreducible_skel
         if skeleton:
-            from noyer.continuous import optimize_skeleton_variety
+            from serrex.continuous import optimize_skeleton_variety
 
             target_mat = np.array(
                 spec_data.get("canonical_a", np.eye(spec_data.get("active_dim", 16))),

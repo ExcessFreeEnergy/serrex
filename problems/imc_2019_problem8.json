@@ -1,6 +1,6 @@
 // Problem Statement (IMC 2019 Problem 8):
 // Prove sum_{j < k} 1/(x_j - x_k)^2 >= 2/(n-1) (sum_{j < k} 1/|x_j - x_k|)^2 for distinct reals.
-// In Noyer: Cauchy-Schwarz Gram matrix and positive definite form reduction.
+// In Serrex: Cauchy-Schwarz Gram matrix and positive definite form reduction.
 {
   "problem_id": 201908,
   "name": "imc_2019_problem8_reciprocal_differences",

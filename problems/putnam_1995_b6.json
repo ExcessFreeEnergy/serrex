@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1995 B6):
 // Prove that Z^+ cannot be partitioned into three pairwise disjoint Beatty sets S_alpha, S_beta, S_gamma.
-// In Noyer: Density and fractional part discrepancy obstruction on R/Z.
+// In Serrex: Density and fractional part discrepancy obstruction on R/Z.
 {
   "problem_id": 199502,
   "name": "putnam_1995_b6_beatty_partition",

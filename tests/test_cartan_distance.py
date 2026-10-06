@@ -3,8 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
-from noyer.compiler import load_json_spec
-from noyer.preflight import (
+from serrex.compiler import load_json_spec
+from serrex.preflight import (
     compute_cartan_distance,
     preflight_check,
 )

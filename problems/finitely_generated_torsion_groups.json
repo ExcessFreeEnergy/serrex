@@ -1,7 +1,7 @@
 // Problem Statement: Burnside's Problem on Finitely Generated Torsion Groups.
 // Conjecture: If every element of a finitely generated group G has finite order, is G necessarily finite?
 // False: Disproven by Golod-Shafarevich and Adian-Novikov.
-// Noyer certifies this counterexample via non-nilpotent Lie graded algebra obstruction.
+// Serrex certifies this counterexample via non-nilpotent Lie graded algebra obstruction.
 {
   "problem_id": 1026,
   "name": "burnside_torsion_counterexample",

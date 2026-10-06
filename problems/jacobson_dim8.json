@@ -1,7 +1,7 @@
 // Problem Statement (Jacobson's Lemma / Lie Solvability):
 // Let A and B be elements of an associative algebra (or M_d(R)) such that [A, [A, B]] = 0.
 // Prove that the commutator [A, B] is nilpotent.
-// In Noyer: Formulated as simultaneous upper-triangularization (Borel reduction) under SL(8, R) conjugacy.
+// In Serrex: Formulated as simultaneous upper-triangularization (Borel reduction) under SL(8, R) conjugacy.
 {
   "problem_id": 101,
   "name": "jacobson_solvability",

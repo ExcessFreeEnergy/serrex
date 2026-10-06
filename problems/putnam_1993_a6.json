@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1993 A6):
 // Prove that if 1, theta, phi are linearly independent over Q, every finite 2-bit word appears.
-// In Noyer: Ergodic translation on the 2-torus T^2 embedded in SO(8).
+// In Serrex: Ergodic translation on the 2-torus T^2 embedded in SO(8).
 {
   "problem_id": 199301,
   "name": "putnam_1993_a6_kronecker_sequence",

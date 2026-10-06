@@ -1,7 +1,7 @@
 // Problem Statement: Term-by-Term Differentiability of Uniform Limits.
 // Conjecture: If continuously differentiable functions fn converge uniformly to f on [0, 1], does it follow that f is differentiable on (0, 1)?
 // False: Weierstrass nowhere differentiable function is a uniform limit of smooth trigonometric polynomials.
-// Noyer certifies this counterexample via non-vanishing high-frequency spectral oscillation.
+// Serrex certifies this counterexample via non-vanishing high-frequency spectral oscillation.
 {
   "problem_id": 1002,
   "name": "term_differentiability_counterexample",

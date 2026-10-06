@@ -1,7 +1,7 @@
 // Problem Statement: Tournament Transitivity and Topological Sorting.
 // Conjecture: Can the vertices of every regular round-robin tournament be ordered such that all edges point forward?
 // False: Regular tournaments always contain directed 3-cycles, making topological ordering impossible.
-// Noyer certifies this counterexample via skew-symmetric 3-cycle Lie bracket obstruction.
+// Serrex certifies this counterexample via skew-symmetric 3-cycle Lie bracket obstruction.
 {
   "problem_id": 1030,
   "name": "tournament_transitivity_counterexample",

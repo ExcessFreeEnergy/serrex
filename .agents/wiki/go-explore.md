@@ -237,17 +237,17 @@ In games like Pitfall, many rooms in different parts of the world are visually i
    - Rather than optimizing solely for reward, Go-Explore can be configured to systematically discover the envelope of *failure modes* and catastrophic failure states.
    - This database of simulated catastrophes trains safety classifiers and control barriers prior to real-world deployment.
 3. **Discrete Symbolic & Algorithmic Synthesis**:
-   - Program synthesis, neural theorem proving, and Lie group untangling (as in Noyer) operate in discrete, combinatorial action spaces with zero intermediate guidance.
+   - Program synthesis, neural theorem proving, and Lie group untangling (as in Serrex) operate in discrete, combinatorial action spaces with zero intermediate guidance.
    - Go-Explore's state-space stepping stone archive guarantees that discovered intermediate algebraic expressions or partial proofs remain permanently available for subsequent extension.
 
 ---
 
-## 8. PufferLib Integration & Automated Proof Search in Noyer
+## 8. PufferLib Integration & Automated Proof Search in Serrex
 
-While Go-Explore was pioneered on Atari games, its principles—when combined with **PufferLib's ultra-high-throughput C engine** and **curriculum scaffolding** (Choe, 2025)—form the theoretical and practical foundation for automated mathematical proof search and discrete Lie group untangling in Noyer.
+While Go-Explore was pioneered on Atari games, its principles—when combined with **PufferLib's ultra-high-throughput C engine** and **curriculum scaffolding** (Choe, 2025)—form the theoretical and practical foundation for automated mathematical proof search and discrete Lie group untangling in Serrex.
 
 ```
-                  NOYER GO-EXPLORE PROOF ENGINE
+                  SERREX GO-EXPLORE PROOF ENGINE
 ==================================================================
            [Algebraic Problem JSON / Generator Actions]
                                 │
@@ -279,8 +279,8 @@ While Go-Explore was pioneered on Atari games, its principles—when combined wi
 
 ### 8.1 The PufferLib High-Throughput C Advantage
 In standard Python/ALE Atari environments, Go-Explore is bottlenecked by emulator step latency (~1,000 to 5,000 SPS), requiring cluster-level compute to build archives.
-- **PufferLib SIMD C Engine**: Noyer compiles JSON problem specifications directly into pure C structs (`ProblemDescriptor`) and vectorizes environments across OpenMP threads, achieving **1M to 10M+ steps per second per core**.
-- **Instantaneous State Restoration**: In complex simulators, returning to a state requires deep checkpoint deserialization or trajectory replay. In Noyer's C engine, an environment state $S_t$ is a contiguous array of IEEE 754 double/float matrices (a few hundred bytes). Returning to an archived stepping stone is a single `memcpy` operation taking $< 10\text{ nanoseconds}$, eliminating derailment with zero computational overhead.
+- **PufferLib SIMD C Engine**: Serrex compiles JSON problem specifications directly into pure C structs (`ProblemDescriptor`) and vectorizes environments across OpenMP threads, achieving **1M to 10M+ steps per second per core**.
+- **Instantaneous State Restoration**: In complex simulators, returning to a state requires deep checkpoint deserialization or trajectory replay. In Serrex's C engine, an environment state $S_t$ is a contiguous array of IEEE 754 double/float matrices (a few hundred bytes). Returning to an archived stepping stone is a single `memcpy` operation taking $< 10\text{ nanoseconds}$, eliminating derailment with zero computational overhead.
 
 ### 8.2 Cell Representations for Discrete Group Manifolds
 In theorem proving and Lie group untangling ($SL(d, \mathbb{R})$, $Sp(2n, \mathbb{R})$), observations are continuous matrices, but the search space is a discrete Cayley graph. Mapping continuous matrix states to cells $\Phi(S_t) \to \mathcal{C}$ leverages algebraic invariants:
@@ -290,16 +290,16 @@ In theorem proving and Lie group untangling ($SL(d, \mathbb{R})$, $Sp(2n, \mathb
 
 States with identical algebraic structures map to the same cell, collapsing redundant continuous fluctuations into canonical algebraic stepping stones.
 
-### 8.3 Manual Scaffolding (2048) vs. Automated Lemma Discovery (Noyer)
+### 8.3 Manual Scaffolding (2048) vs. Automated Lemma Discovery (Serrex)
 In his breakthrough PufferLib work, Kyoung Whan Choe demonstrated that reinforcement learning solves ultra-hard combinatorial puzzles (like 2048 and Tetris) through **curriculum scaffolding**:
 - **The 2048 Paradigm**: Humans know the target endgame hierarchy (spawn directly with 8192 and 16384 tiles in the corner). By practicing the endgame first, the agent easily masters 32k and 65k tiles.
 - **The Theorem Proving Dilemma**: In unproved mathematical conjectures or arbitrary matrix reduction problems, **the intermediate stepping stones are unknown to humans a priori**.
-- **Go-Explore as Automated Scaffolding**: Go-Explore automates the scaffolding generation. As Noyer's C workers explore the Cayley graph, discovered matrix states with reduced algebraic defects are automatically archived as stepping stones. The archive becomes a dynamically generated curriculum of intermediate mathematical lemmas, allowing the agent to "climb the scaffolding" toward identity $I_d$ without human guidance.
+- **Go-Explore as Automated Scaffolding**: Go-Explore automates the scaffolding generation. As Serrex's C workers explore the Cayley graph, discovered matrix states with reduced algebraic defects are automatically archived as stepping stones. The archive becomes a dynamically generated curriculum of intermediate mathematical lemmas, allowing the agent to "climb the scaffolding" toward identity $I_d$ without human guidance.
 
 ### 8.4 The Endgame-Only Environment Architecture
 Adopting the key finding from Choe (2025):
 - If all workers start from initial hypothesis $S_0$, the policy spends 99.9% of its rollouts repeating trivial early-game actions, never obtaining sufficient gradient signal on delicate endgame reductions.
-- Noyer allocates a dedicated partition of vectorized C environments (e.g., 20% of `num_envs`) as **Endgame-Only Environments**.
+- Serrex allocates a dedicated partition of vectorized C environments (e.g., 20% of `num_envs`) as **Endgame-Only Environments**.
 - These workers continuously sample stepping stones within close Cayley graph distance ($d \le 4$) of the target identity, mastering the final reduction moves and preventing catastrophic forgetting during long-horizon search.
 
 ---

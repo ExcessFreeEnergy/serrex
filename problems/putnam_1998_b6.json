@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1998 B6):
 // Let f in C^2([0, 1]) with f(0)=0, f(1)=1, f'>0. Prove int_0^1 |f''| + int_0^1 |(f^-1)''| >= 4 - pi.
-// In Noyer: Total curvature bound on planar curves connecting (0, 0) to (1, 1) in J^2(R).
+// In Serrex: Total curvature bound on planar curves connecting (0, 0) to (1, 1) in J^2(R).
 {
   "problem_id": 199802,
   "name": "putnam_1998_b6_curvature_integral",

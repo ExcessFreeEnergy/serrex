@@ -1,6 +1,6 @@
 // Problem Statement (Putnam 1999 B4):
 // If the sum of values of f at vertices of every unit equilateral triangle is 0, prove f(p) = 0 for all p.
-// In Noyer: Group ring action Z[SO(2)] on R^2 and discrete harmonic analysis.
+// In Serrex: Group ring action Z[SO(2)] on R^2 and discrete harmonic analysis.
 {
   "problem_id": 199901,
   "name": "putnam_1999_b4_equilateral_triangles",
