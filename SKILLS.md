@@ -1,41 +1,31 @@
 # Serrex Problem Compiler & Mathematical Translation Skill
 
-This document is the root-level reference for translating mathematical problems into Serrex C data objects and binary `ProblemDescriptor` files (`.bin`).
+This document is the root-level reference for translating mathematical problems into Serrex C data objects, reversible semantic dictionaries, and binary `ProblemDescriptor` files (`.bin`).
 
-See full skill package in [.agents/skills/serrex-problem-compiler/SKILL.md](file://___ROOT_SERREX_PATH___/.agents/skills/serrex-problem-compiler/SKILL.md).
+See full skill package with mathematical foundations (Gröbner–Shirshov bases & Knuth–Bendix completion), representation theory cookbook, 7-slot generator synthesis algorithm, and 7-step translation protocol in [.agents/skills/serrex-problem-compiler/SKILL.md](file://___ROOT_SERREX_PATH___/.agents/skills/serrex-problem-compiler/SKILL.md).
 
 ---
 
-## 1. Operational Paradigm: "RL as an Instance Solver"
+## 1. Operational Paradigm: GPU Swarm Search on Cayley Graphs
 
 Serrex operates on the **Instance Solver Paradigm** (analogous to DeepMind's AlphaTensor and AlphaDev):
-1. A specific mathematical problem is compiled into an 18,496-byte 64-byte aligned binary descriptor (`problem.bin`).
-2. Serrex spins up vectorized PufferLib environments (4,096+ parallel instances).
-3. PPO trains from scratch against that specific problem instance for 20M–50M steps (~30–60 seconds at 30M–60M SPS).
-4. The **mathematical proof** is the sequence of discovered discrete Lie group generators (the word trajectory) that drives the loss to machine zero ($< 10^{-4}$).
+1. A specific mathematical problem is compiled into an 18,496-byte 64-byte aligned binary descriptor (`problem.bin`) alongside a reversible JSON specification (`problem.json`).
+2. Serrex executes hyper-optimized **CUDA Swarm Search / Wide Beam GEMM Expansion** exploring the Cayley graph $\Gamma(G, S)$ or Lie variety $\mathcal{V} \subset GL(d, \mathbb{R})$ at $>290\text{M}$ states per second on GPU.
+3. The **mathematical proof certificate** is the discovered sequence of discrete Lie group generators (the word trajectory $W^* = G_{a_k} \cdots G_{a_1}$) that drives the defect functional to machine zero ($< 10^{-6}$).
+4. The double-precision verifier replays $W^*$ down to $< 10^{-10}$ defect and consumes the `semantic_dictionary` to decompile the trajectory into a human-readable proof certificate.
 
 ---
 
-## 2. Invariant Rules & Mathematical Constraints
+## 2. Mathematical Feasibility & Suitability Gate (Negative Classification)
 
-Every problem submitted to Serrex must strictly adhere to these fundamental constraints:
-
-1. **Invertible Group Actions Only ($GL(d, \mathbb{R})$, $SL(d, \mathbb{R})$, $Sp(2n, \mathbb{R})$)**:
-   - All 15 action generators $G_0 \dots G_{14}$ must be strictly invertible ($\det(G_i) \neq 0$).
-   - Every generator $G_i$ must have an exact inverse $G_{\text{inv}[i]}$ present in the action set:
-     $$G_i \cdot G_{\text{inv}[i]} = I_d \quad (\text{error } < 10^{-6})$$
-   - **No Singular Projections**: Serrex is a continuous Lie group untangling engine. An invertible matrix cannot annihilate a non-zero matrix ($Y M \neq \mathbf{0}$). Do not formulate problems requiring singular projections ($P^2 = P, \det = 0$).
-
-2. **AVX2 SIMD Dimension Constraints ($d \in \{8, 16\}$)**:
-   - Serrex's C kernel uses 8-wide AVX2 registers (`_mm256_*`).
-   - Sizing is strictly $d = 8$ or $d = 16$.
-   - Any sub-8 structure (e.g. $d = 4$) must be embedded in the upper-left block of an $8 \times 8$ matrix with lower-right identity padding $I_{8-d}$:
-     $$M_{8 \times 8} = \begin{pmatrix} M_{4 \times 4} & 0 \\ 0 & I_4 \end{pmatrix}$$
-
-3. **Untangling Dynamics (No Trivial Step-0 Wins)**:
-   - The initial canonical matrices $(A_0, B_0)$ must be scrambled under a non-abelian similarity word:
-     $$A_{\text{init}} = U A_0 U^{-1}, \quad B_{\text{init}} = U B_0 U^{-1} \quad (U = \prod G_{w_i})$$
-   - Step-0 loss must be strictly positive ($\text{Loss}(0) > 0$). The environment must never award a win before the agent takes an action.
+> [!IMPORTANT]
+> **GATE CHECK REQUIRED BEFORE COMPILATION**
+> An LLM or compiler MUST evaluate every candidate mathematical proposition against the following 5 rejection criteria before generating any Serrex data structures:
+> 1. **Universal Induction over Arbitrary Parameter $n$ ($\forall n \in \mathbb{N}$)**: Reject unless restricted to a concrete finite dimension instance ($n \le 8$ or $n \le 16$).
+> 2. **Non-Linear Group Presentations & Undecidable Word Problems**: Reject groups lacking faithful linear representations in dimension $d \le 16$ (e.g., Higman group, infinite Burnside groups, Boone groups).
+> 3. **Modular, Finite-Field ($\mathbb{F}_p$), and $p$-Adic Field Arithmetic**: Reject problems based on discrete modular arithmetic or non-archimedean fields without continuous Lie gradients.
+> 4. **Infinite-Dimensional Non-Jet Systems**: Reject general Banach/Hilbert space PDE problems unless localized to a finite-order Taylor jet space $\mathcal{J}^k$.
+> 5. **Non-Invertible / Singular Projective Actions**: Reject formulations requiring singular projections ($\det = 0$); all actions must be invertible Lie group generators.
 
 ---
 
@@ -43,10 +33,10 @@ Every problem submitted to Serrex must strictly adhere to these fundamental cons
 
 | Archetype | Mathematical Domain | State Representation | Action Transformation | Loss Mode | Target Goal / Certificate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. Lie Solvability / Borel Triangulation** | Solvable Lie algebras, Jacobson's Lemma, Lie's Theorem, nilpotency (Putnam 1969) | Scrambled pair $(A, B) \in \mathbb{R}^{d \times d} \times \mathbb{R}^{d \times d}$ | Conjugacy: $(P A P^{-1}, P B P^{-1})$ with $P \in SL(d)$ | `LOSS_LIE_SOLVABILITY` (0) | $\|\operatorname{lower\_tri}(A)\|_F^2 + \|\operatorname{lower\_tri}(B)\|_F^2 = 0$ (simultaneous triangulation) |
+| **1. Lie Solvability / Borel Triangulation** | Solvable Lie algebras, Jacobson's Lemma, Lie's Theorem, nilpotency | Scrambled pair $(A, B) \in \mathbb{R}^{d \times d} \times \mathbb{R}^{d \times d}$ | Conjugacy: $(P A P^{-1}, P B P^{-1})$ with $P \in SL(d)$ | `LOSS_LIE_SOLVABILITY` (0) | $\|\operatorname{lower\_tri}(A)\|_F^2 + \|\operatorname{lower\_tri}(B)\|_F^2 = 0$ (simultaneous triangulation) |
 | **2. Symplectic Invariant Recovery** | Coupled Hamiltonians, oscillator decoupling, symplectomorphisms | Frame $S \in \mathbb{R}^{2n \times 2n}$ | Left-multiplication: $S \leftarrow G S$ with $G \in Sp(2n)$ | `LOSS_SYMPLECTIC_IDENTITY` (1) | $\|S^T \Omega S - \Omega\|_F^2 + \|\operatorname{off\_diag}(S)\|_F^2 = 0$ |
-| **3. Word Problem / Cayley Geodesic** | Knot invariants, braid reductions, discrete group presentations | Word state $W \in \mathbb{R}^{d \times d}$ | Left-multiplication: $W \leftarrow G_a W$ ($G_a \in \text{ISA}$) | `LOSS_SYMPLECTIC_IDENTITY` (1) | $\|W - I_d\|_F^2 = 0$ (geodesic reduction to identity) |
-| **4. Simultaneous Spectral Diagonalization** | Commuting observables $[A, B] = 0$, cyclic rings $\mathbb{Z}/N\mathbb{Z}$ (Fourier characters) | Pair $(A, B)$ or operator $A$ | Conjugacy: $P A P^{-1}, P B P^{-1}$ with $P \in SL(d)$ | `LOSS_SPECTRAL_DIAGONAL` (3) | $\|\operatorname{off\_diag}(A)\|_F^2 + \|\operatorname{off\_diag}(B)\|_F^2 = 0$ (joint eigenbasis discovery) |
+| **3. Word Problem / Cayley Geodesic** | Knot invariants, braid reductions, discrete group presentations | Word state $W \in \mathbb{R}^{d \times d}$ | Left-multiplication: $W \leftarrow G_a W$ ($G_a \in \text{ISA}$) | `LOSS_SYMPLECTIC_IDENTITY` (1) with $J = I_d$ | $\|W - I_d\|_F^2 = 0$ (geodesic reduction to identity) |
+| **4. Simultaneous Spectral Diagonalization** | Commuting observables $[A, B] = 0$, Jet spaces $\mathcal{J}^k(M)$, Fourier characters | Pair $(A, B)$ or operator $A$ | Conjugacy: $P A P^{-1}, P B P^{-1}$ with $P \in SL(d)$ | `LOSS_SPECTRAL_DIAGONAL` (3) | $\|\operatorname{off\_diag}(A)\|_F^2 + \|\operatorname{off\_diag}(B)\|_F^2 = 0$ (joint eigenbasis discovery) |
 
 ---
 
@@ -75,9 +65,7 @@ typedef struct __attribute__((aligned(64))) {
     float state_a[256];        // Canonical ground-state matrix A_0
     float state_b[256];        // Canonical ground-state matrix B_0
     float target_mask[256];    // Projection mask or invariant form Omega
-
-    // Action generators (15 * 256 * 4 = 15,360 bytes)
-    float generators[15][256]; // G_0 ... G_14
+    float generators[15][256]; // G_0 ... G_14 (15,360 bytes)
 
     // Normalization & cacheline pad (32 bytes)
     float base_norm;           // Ground-state Frobenius norm for loss normalization
@@ -89,22 +77,10 @@ typedef struct __attribute__((aligned(64))) {
 
 ## 5. Unified Solving Pipeline & CLI Workflow
 
-Serrex provides a **unified single-command solving pipeline** that ingests any JSON problem specification, compiles `.bin` and `.c` artifacts into the git-ignored `build/problems/` directory, executes vectorized PPO simulation with the authentic PufferLib Rich TUI dashboard, captures the winning certificate word, verifies the certificate in double precision (`np.float64`) down to machine precision ($< 10^{-10}$ defect), and exports the certificate report:
-
 ```bash
-# 1. One-shot solve any problem specification:
-uv run serrex solve problems/putnam_1986_b6.json
+# 1. One-shot solve & verify:
+uv run serrex solve problems/<problem_name>.json
 
-# 2. Custom configuration options:
-uv run serrex solve problems/putnam_1986_b6.json \
-    --envs 1024 \
-    --threads 16 \
-    --timesteps 5000000 \
-    --out build/problems/putnam_1986_b6_certificate.json
-
-# 3. Standalone compilation to build/problems/ (no RL):
-uv run serrex compile problems/putnam_1986_b6.json
+# 2. Standalone compilation to build/problems/*.bin:
+uv run serrex compile problems/<problem_name>.json
 ```
-
-> [!IMPORTANT]
-> **Build Hygiene Rule**: Binary descriptor files (`*.bin`) must **never** be committed to git. All generated artifacts (`.bin`, `.c`, and `_certificate.json`) are dumped exclusively into `build/problems/`.
