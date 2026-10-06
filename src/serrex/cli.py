@@ -114,9 +114,7 @@ def solve_single_problem(
         else str(certs_dir / f"{name}_certificate.json")
     )
 
-    beam_w = getattr(args, "beam_width", 65536)
-    if getattr(args, "turbo", False) and beam_w <= 65536:
-        beam_w = 131072
+    beam_w = getattr(args, "beam_width", 131072)
     if not is_batch:
         console.print(
             f"[2/3] Launching Cayley Graph Search Swarm (Beam Width: {beam_w:,}, Device: {args.device or 'cuda'})..."
@@ -433,8 +431,8 @@ def main():
         "--beam-width",
         "-b",
         type=int,
-        default=65536,
-        help="Beam width B: frontier states retained per depth level (default: 65,536)",
+        default=131072,
+        help="Beam width B: frontier states retained per depth level (default: 131,072)",
     )
     solve_parser.add_argument(
         "--max-depth",
@@ -483,11 +481,6 @@ def main():
         type=str,
         default="build",
         help="Base build directory for artifacts (default: 'build')",
-    )
-    solve_parser.add_argument(
-        "--turbo",
-        action="store_true",
-        help="Turbo-drive beam width to 131,072 / 262,144 to maximize RTX 4090 VRAM throughput",
     )
     solve_parser.add_argument(
         "--out", type=str, default=None, help="Output certificate report JSON path (single problem)"
@@ -540,8 +533,8 @@ def main():
         "--beam-width",
         "-b",
         type=int,
-        default=65536,
-        help="Beam width B: frontier states per depth level (default: 65,536)",
+        default=131072,
+        help="Beam width B: frontier states per depth level (default: 131,072)",
     )
     bench_parser.add_argument(
         "--steps",

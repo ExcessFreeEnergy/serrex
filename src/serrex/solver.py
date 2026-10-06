@@ -29,7 +29,7 @@ from serrex.verifier import (
 def solve_instance(
     bin_path: str = "",
     spec_data: dict[str, Any] | None = None,
-    beam_width: int = 65536,
+    beam_width: int = 131072,
     max_depth: int = 256,
     timeout: float = 30.0,
     archive_ratio: float = 0.20,
