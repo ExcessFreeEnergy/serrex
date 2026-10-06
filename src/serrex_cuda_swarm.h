@@ -39,6 +39,10 @@ typedef struct {
     float min_defect;
     int solved;
     int winning_word_len;
+    int plateau_detected_steps;
+    float plateau_min_variance;
+    int adaptive_reseed_count;
+    int horizon_extended;
 } CudaSwarmStats;
 
 // Opaque swarm handle

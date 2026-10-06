@@ -607,6 +607,10 @@ class CayleySearchSwarm:
                 ("min_defect", ctypes.c_float),
                 ("solved", ctypes.c_int),
                 ("winning_word_len", ctypes.c_int),
+                ("plateau_detected_steps", ctypes.c_int),
+                ("plateau_min_variance", ctypes.c_float),
+                ("adaptive_reseed_count", ctypes.c_int),
+                ("horizon_extended", ctypes.c_int),
             ]
 
         lib_path = Path("build/lib/libserrex_cuda_swarm.so").resolve()
@@ -678,7 +682,8 @@ class CayleySearchSwarm:
             raise RuntimeError("Failed to create serrex_cuda_swarm context")
 
         try:
-            out_word = (ctypes.c_int * self.max_depth)()
+            alloc_word_capacity = int(self.max_depth * 1.5 + 16)
+            out_word = (ctypes.c_int * alloc_word_capacity)()
             stats = CudaSwarmStats()
 
             res = lib.serrex_cuda_swarm_search(
@@ -699,6 +704,14 @@ class CayleySearchSwarm:
                     f"Throughput: [bold green]{stats.throughput_m_sps:.1f}M SPS[/bold green] | "
                     f"Total: {stats.total_nodes_expanded:,} nodes ({stats.duration_sec * 1000:.2f}ms)"
                 )
+                if stats.plateau_detected_steps > 0:
+                    ext_str = " (Extended 1.5x)" if stats.horizon_extended else ""
+                    console.print(
+                        f"  [yellow]Dynamic Plateau Controller[/yellow] | "
+                        f"Plateau Steps: [bold magenta]{stats.plateau_detected_steps}[/bold magenta] | "
+                        f"Min Variance: {stats.plateau_min_variance:.2e} | "
+                        f"Go-Explore Reseed: [bold cyan]{stats.adaptive_reseed_count:,}[/bold cyan] states{ext_str}"
+                    )
 
             meta_report = {
                 "solved": solved,
@@ -707,10 +720,14 @@ class CayleySearchSwarm:
                 "duration": stats.duration_sec,
                 "throughput_m_nps": stats.throughput_m_sps,
                 "terminal_defect": final_defect,
-                "archive_cells": 0,
+                "archive_cells": stats.adaptive_reseed_count,
                 "visited_unique_states": stats.total_nodes_expanded,
                 "certificate_word": winning_word,
                 "native_cuda": True,
+                "plateau_detected_steps": stats.plateau_detected_steps,
+                "plateau_min_variance": stats.plateau_min_variance,
+                "adaptive_reseed_count": stats.adaptive_reseed_count,
+                "horizon_extended": bool(stats.horizon_extended),
             }
             return solved, winning_word, final_defect, meta_report
         finally:
