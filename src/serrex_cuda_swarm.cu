@@ -623,7 +623,7 @@ __global__ void fused_variance_controller_kernel(
         float var = (s_sum_sq[0] / n) - (mean * mean);
         if (var < 0.0f) var = 0.0f;
 
-        float min_d = (valid_n > 0) ? __uint_as_float((unsigned int)(sorted_sort_keys[0] >> 32)) : 0.0f;
+        float min_d = (valid_n > 0) ? __uint_as_float((unsigned int)(sorted_sort_keys[0] >> 32)) : 1e9f;
         float max_d = (valid_n > 0) ? s_max[0] : 0.0f;
 
         if (min_d < ctrl->best_defect) {
