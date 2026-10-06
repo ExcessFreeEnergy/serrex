@@ -1,9 +1,12 @@
 CC ?= clang
-CFLAGS ?= -O3 -Wall -Wextra -Isrc -mavx2 -mfma -fopenmp -fPIC
+CFLAGS ?= -O3 -march=native -mtune=native -Wall -Wextra -Werror -Isrc -mavx2 -mfma -fopenmp -fPIC -ffast-math
 LDFLAGS ?= -lm -fopenmp
 
 NVCC ?= nvcc
-NVCCFLAGS ?= -O3 -arch=native -Xcompiler -fPIC -Isrc
+NVCCFLAGS ?= -O3 -arch=native --use_fast_math --extra-device-vectorization \
+             -Xptxas -O3 \
+             -Xcompiler -O3,-fPIC,-march=native,-ffast-math,-Wall,-Wextra \
+             -Isrc
 
 SRC_DIR = src
 BIN_DIR = build/bin
@@ -15,7 +18,7 @@ CUDA_LIB = $(LIB_DIR)/libserrex_cuda_swarm.so
 
 ALL_TARGETS = $(CUDA_LIB)
 
-.PHONY: all clean test build_test_fixtures cuda_swarm lint lint-py
+.PHONY: all clean test build_test_fixtures cuda_swarm lint lint-py lint-c lint-cuda
 
 all: $(BIN_DIR) $(LIB_DIR) $(OBJ_DIR) $(ALL_TARGETS)
 
@@ -44,8 +47,18 @@ lint-py:
 	@uv run ruff format --check src/ utils/ tests/
 	@echo "Python linting passed cleanly!"
 
-lint: lint-py
-	@echo "All lint checks passed successfully!"
+lint-c:
+	@echo "Running strict C/C++ header syntax & warning checks (clang)..."
+	@$(CC) -fsyntax-only -Wall -Wextra -Werror -Isrc $(SRC_DIR)/serrex.h $(SRC_DIR)/serrex_cuda_swarm.h
+	@echo "C/C++ header diagnostics passed cleanly (0 errors, 0 warnings)!"
+
+lint-cuda:
+	@echo "Running strict CUDA compiler linting & diagnostics (nvcc -Werror)..."
+	@$(NVCC) $(NVCCFLAGS) -Werror all-warnings -lcublas -shared $(SRC_DIR)/serrex_cuda_swarm.cu -o /dev/null
+	@echo "CUDA static diagnostics passed cleanly (0 errors, 0 warnings)!"
+
+lint: lint-py lint-c lint-cuda
+	@echo "All lint checks (Python, C, and CUDA) passed successfully!"
 
 clean:
 	rm -rf build/
