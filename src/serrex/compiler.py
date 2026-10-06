@@ -699,7 +699,7 @@ def compile_problem_spec(
         str_c = ""
         size_bytes = 0
 
-    return {
+    res = {
         "problem_id": problem_id,
         "name": name,
         "active_dim": dim,
@@ -723,3 +723,10 @@ def compile_problem_spec(
         "size_bytes": size_bytes,
         "semantic_dictionary": spec_data.get("semantic_dictionary", {}),
     }
+
+    # Preserve any additional domain-specific keys from original spec_data
+    for k, v in spec_data.items():
+        if k not in res:
+            res[k] = v
+
+    return res

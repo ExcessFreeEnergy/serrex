@@ -16,7 +16,7 @@
 #define MAX_COEFFS (MAX_DIM * MAX_DIM)
 #define MAX_GENS 32
 #define HASH_M 16
-#define HASH_TABLE_SIZE (1 << 24) // 16,777,216 slots (134 MB)
+#define HASH_TABLE_SIZE (1 << 26) // 67,108,864 slots (536 MB in VRAM)
 #define HASH_TABLE_MASK (HASH_TABLE_SIZE - 1)
 
 enum {
@@ -57,7 +57,7 @@ __device__ inline unsigned int hash_murmur(unsigned long long k) {
 __device__ inline bool gpu_hash_insert(unsigned long long* __restrict__ table, unsigned long long h) {
     if (h == 0ULL) h = 1ULL;
     unsigned int slot = hash_murmur(h);
-    for (int probe = 0; probe < 16; probe++) {
+    for (int probe = 0; probe < 32; probe++) {
         unsigned int cur = (slot + probe) & HASH_TABLE_MASK;
         unsigned long long old = atomicCAS(&table[cur], 0ULL, h);
         if (old == 0ULL) {
@@ -201,6 +201,271 @@ __global__ void fused_defect_hash_prune_kernel(
 }
 
 // ---------------------------------------------------------------------------
+// High-Throughput Vectorized Defect, Hash & Prune Kernel for d=16
+// 128-bit vector loads (LDG.E.128) across candidate matrices
+// ---------------------------------------------------------------------------
+__global__ void vectorized_defect_hash_kernel_d16(
+    const float* __restrict__ gemm_out_a,
+    const float* __restrict__ gemm_out_b,
+    const int* __restrict__ parent_actions,
+    float* __restrict__ out_defects,
+    int* __restrict__ out_cand_indices,
+    unsigned long long* __restrict__ hash_table,
+    int* __restrict__ d_solve_flag,
+    int* __restrict__ d_winning_idx,
+    int cur_B,
+    int K,
+    int loss_mode,
+    float base_norm,
+    float hash_delta,
+    float solve_threshold,
+    int transform_type
+) {
+    int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int total_cand = cur_B * K;
+    if (cand_idx >= total_cand) return;
+
+    out_cand_indices[cand_idx] = cand_idx;
+
+    int parent_idx = cand_idx / K;
+    int gen_idx = cand_idx % K;
+
+    if (gen_idx == 0) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    int p_act = parent_actions[parent_idx];
+    int inv_act = c_inv_table[p_act];
+    if (inv_act != 255 && gen_idx == inv_act) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    if (c_idempotent[gen_idx] && gen_idx == p_act) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    int total_cols = cur_B * 16;
+    int row_start = gen_idx * 16;
+    int col_start = parent_idx * 16;
+
+    float norm_sq = 0.0f;
+    float tr = 0.0f;
+    float tril_norm = 0.0f;
+    float diff_target_sq = 0.0f;
+    float proj_dots[16] = {0.0f};
+
+    #pragma unroll 4
+    for (int r = 0; r < 16; r++) {
+        const float4* r4 = (const float4*)(gemm_out_a + (row_start + r) * total_cols + col_start);
+        float4 v0 = r4[0];
+        float4 v1 = r4[1];
+        float4 v2 = r4[2];
+        float4 v3 = r4[3];
+
+        float rv[16] = {
+            v0.x, v0.y, v0.z, v0.w,
+            v1.x, v1.y, v1.z, v1.w,
+            v2.x, v2.y, v2.z, v2.w,
+            v3.x, v3.y, v3.z, v3.w
+        };
+
+        tr += rv[r];
+
+        #pragma unroll
+        for (int c = 0; c < 16; c++) {
+            float val = rv[c];
+            norm_sq += val * val;
+            if (r > c) tril_norm += val * val;
+
+            int flat_idx = r * 16 + c;
+            float diff = val - c_target_mask[flat_idx];
+            diff_target_sq += diff * diff;
+        }
+
+        #pragma unroll 4
+        for (int m = 0; m < 16; m++) {
+            const float4* p4 = (const float4*)(c_proj + m * 256 + r * 16);
+            float4 p0 = p4[0]; float4 p1 = p4[1]; float4 p2 = p4[2]; float4 p3 = p4[3];
+            float row_dot = (p0.x * v0.x + p0.y * v0.y + p0.z * v0.z + p0.w * v0.w) +
+                            (p1.x * v1.x + p1.y * v1.y + p1.z * v1.z + p1.w * v1.w) +
+                            (p2.x * v2.x + p2.y * v2.y + p2.z * v2.z + p2.w * v2.w) +
+                            (p3.x * v3.x + p3.y * v3.y + p3.z * v3.z + p3.w * v3.w);
+            proj_dots[m] += row_dot;
+        }
+    }
+
+    float ref_norm = (base_norm > 1e-4f) ? base_norm : 16.0f;
+    if (norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    float defect = 0.0f;
+    if (loss_mode == LOSS_SYMPLECTIC_IDENTITY) {
+        defect = (norm_sq + 16.0f - 2.0f * tr) / 16.0f;
+    } else if (loss_mode == LOSS_LIE_SOLVABILITY) {
+        defect = tril_norm / (1.0f + base_norm);
+    } else if (loss_mode == LOSS_TARGET_MATRIX) {
+        defect = diff_target_sq / ref_norm;
+    } else {
+        defect = diff_target_sq / 16.0f;
+    }
+    if (defect < 0.0f) defect = 0.0f;
+
+    unsigned long long h = 0ULL;
+    #pragma unroll
+    for (int m = 0; m < 16; m++) {
+        long long z = (long long)roundf(proj_dots[m] / hash_delta);
+        h += (unsigned long long)(z * c_primes[m]);
+    }
+
+    bool is_unique = gpu_hash_insert(hash_table, h);
+    if (!is_unique) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    out_defects[cand_idx] = defect;
+
+    if (defect <= solve_threshold) {
+        atomicExch(d_solve_flag, 1);
+        atomicExch(d_winning_idx, cand_idx);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// High-Throughput Vectorized Defect, Hash & Prune Kernel for d=8
+// ---------------------------------------------------------------------------
+__global__ void vectorized_defect_hash_kernel_d8(
+    const float* __restrict__ gemm_out_a,
+    const float* __restrict__ gemm_out_b,
+    const int* __restrict__ parent_actions,
+    float* __restrict__ out_defects,
+    int* __restrict__ out_cand_indices,
+    unsigned long long* __restrict__ hash_table,
+    int* __restrict__ d_solve_flag,
+    int* __restrict__ d_winning_idx,
+    int cur_B,
+    int K,
+    int loss_mode,
+    float base_norm,
+    float hash_delta,
+    float solve_threshold,
+    int transform_type
+) {
+    int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int total_cand = cur_B * K;
+    if (cand_idx >= total_cand) return;
+
+    out_cand_indices[cand_idx] = cand_idx;
+
+    int parent_idx = cand_idx / K;
+    int gen_idx = cand_idx % K;
+
+    if (gen_idx == 0) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    int p_act = parent_actions[parent_idx];
+    int inv_act = c_inv_table[p_act];
+    if (inv_act != 255 && gen_idx == inv_act) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    if (c_idempotent[gen_idx] && gen_idx == p_act) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    int total_cols = cur_B * 8;
+    int row_start = gen_idx * 8;
+    int col_start = parent_idx * 8;
+
+    float norm_sq = 0.0f;
+    float tr = 0.0f;
+    float tril_norm = 0.0f;
+    float diff_target_sq = 0.0f;
+    float proj_dots[16] = {0.0f};
+
+    #pragma unroll 4
+    for (int r = 0; r < 8; r++) {
+        const float4* r4 = (const float4*)(gemm_out_a + (row_start + r) * total_cols + col_start);
+        float4 v0 = r4[0];
+        float4 v1 = r4[1];
+
+        float rv[8] = {
+            v0.x, v0.y, v0.z, v0.w,
+            v1.x, v1.y, v1.z, v1.w
+        };
+
+        tr += rv[r];
+
+        #pragma unroll
+        for (int c = 0; c < 8; c++) {
+            float val = rv[c];
+            norm_sq += val * val;
+            if (r > c) tril_norm += val * val;
+
+            int flat_idx = r * 8 + c;
+            float diff = val - c_target_mask[flat_idx];
+            diff_target_sq += diff * diff;
+        }
+
+        #pragma unroll 4
+        for (int m = 0; m < 16; m++) {
+            const float4* p4 = (const float4*)(c_proj + m * MAX_COEFFS + r * 8);
+            float4 p0 = p4[0]; float4 p1 = p4[1];
+            float row_dot = (p0.x * v0.x + p0.y * v0.y + p0.z * v0.z + p0.w * v0.w) +
+                            (p1.x * v1.x + p1.y * v1.y + p1.z * v1.z + p1.w * v1.w);
+            proj_dots[m] += row_dot;
+        }
+    }
+
+    float ref_norm = (base_norm > 1e-4f) ? base_norm : 8.0f;
+    if (norm_sq > 100.0f * ref_norm || !isfinite(norm_sq)) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    float defect = 0.0f;
+    if (loss_mode == LOSS_SYMPLECTIC_IDENTITY) {
+        defect = (norm_sq + 8.0f - 2.0f * tr) / 8.0f;
+    } else if (loss_mode == LOSS_LIE_SOLVABILITY) {
+        defect = tril_norm / (1.0f + base_norm);
+    } else if (loss_mode == LOSS_TARGET_MATRIX) {
+        defect = diff_target_sq / ref_norm;
+    } else {
+        defect = diff_target_sq / 8.0f;
+    }
+    if (defect < 0.0f) defect = 0.0f;
+
+    unsigned long long h = 0ULL;
+    #pragma unroll
+    for (int m = 0; m < 16; m++) {
+        long long z = (long long)roundf(proj_dots[m] / hash_delta);
+        h += (unsigned long long)(z * c_primes[m]);
+    }
+
+    bool is_unique = gpu_hash_insert(hash_table, h);
+    if (!is_unique) {
+        out_defects[cand_idx] = 1e9f;
+        return;
+    }
+
+    out_defects[cand_idx] = defect;
+
+    if (defect <= solve_threshold) {
+        atomicExch(d_solve_flag, 1);
+        atomicExch(d_winning_idx, cand_idx);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Frontier Gather Kernel
 // Packs top B candidates directly into the next frontier Ping/Pong buffer
 // ---------------------------------------------------------------------------
@@ -243,21 +508,49 @@ __global__ void gather_frontier_kernel(
     int src_col_start = parent_idx * dim;
     int dst_col_start = new_b * dim;
 
-    #pragma unroll 4
-    for (int r = 0; r < dim; r++) {
-        const float* src_ptr_a = gemm_out_a + (src_row_start + r) * src_cols + src_col_start;
-        float* dst_ptr_a = next_frontier_a + r * dst_cols + dst_col_start;
+    if (dim == 16) {
         #pragma unroll 4
-        for (int c = 0; c < dim; c++) {
-            dst_ptr_a[c] = src_ptr_a[c];
-        }
+        for (int r = 0; r < 16; r++) {
+            const float4* s4 = (const float4*)(gemm_out_a + (src_row_start + r) * src_cols + src_col_start);
+            float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
+            d4[0] = s4[0]; d4[1] = s4[1]; d4[2] = s4[2]; d4[3] = s4[3];
 
-        if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-            const float* src_ptr_b = gemm_out_b + (src_row_start + r) * src_cols + src_col_start;
-            float* dst_ptr_b = next_frontier_b + r * dst_cols + dst_col_start;
+            if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
+                const float4* sb4 = (const float4*)(gemm_out_b + (src_row_start + r) * src_cols + src_col_start);
+                float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
+                db4[0] = sb4[0]; db4[1] = sb4[1]; db4[2] = sb4[2]; db4[3] = sb4[3];
+            }
+        }
+    } else if (dim == 8) {
+        #pragma unroll 4
+        for (int r = 0; r < 8; r++) {
+            const float4* s4 = (const float4*)(gemm_out_a + (src_row_start + r) * src_cols + src_col_start);
+            float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
+            d4[0] = s4[0]; d4[1] = s4[1];
+
+            if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
+                const float4* sb4 = (const float4*)(gemm_out_b + (src_row_start + r) * src_cols + src_col_start);
+                float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
+                db4[0] = sb4[0]; db4[1] = sb4[1];
+            }
+        }
+    } else {
+        #pragma unroll 4
+        for (int r = 0; r < dim; r++) {
+            const float* src_ptr_a = gemm_out_a + (src_row_start + r) * src_cols + src_col_start;
+            float* dst_ptr_a = next_frontier_a + r * dst_cols + dst_col_start;
             #pragma unroll 4
             for (int c = 0; c < dim; c++) {
-                dst_ptr_b[c] = src_ptr_b[c];
+                dst_ptr_a[c] = src_ptr_a[c];
+            }
+
+            if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
+                const float* src_ptr_b = gemm_out_b + (src_row_start + r) * src_cols + src_col_start;
+                float* dst_ptr_b = next_frontier_b + r * dst_cols + dst_col_start;
+                #pragma unroll 4
+                for (int c = 0; c < dim; c++) {
+                    dst_ptr_b[c] = src_ptr_b[c];
+                }
             }
         }
     }
@@ -312,7 +605,9 @@ struct CudaSwarmContext {
     int* h_pinned_winning_idx;
     float* h_pinned_best_defect;
 
-    // Host Backtracking Tape
+    // Host & Device Backtracking Tape
+    int* d_parent_tape;
+    int* d_action_tape;
     int* h_parent_tape;
     int* h_action_tape;
 };
@@ -430,7 +725,9 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     cudaHostAlloc(&ctx->h_pinned_winning_idx, sizeof(int), cudaHostAllocMapped);
     cudaHostAlloc(&ctx->h_pinned_best_defect, sizeof(float), cudaHostAllocMapped);
 
-    // 8. Preallocate Host Backtracking Tape
+    // 8. Preallocate Host & Device Backtracking Tape
+    cudaMalloc(&ctx->d_parent_tape, (size_t)max_depth * B * sizeof(int));
+    cudaMalloc(&ctx->d_action_tape, (size_t)max_depth * B * sizeof(int));
     ctx->h_parent_tape = (int*)malloc((size_t)max_depth * B * sizeof(int));
     ctx->h_action_tape = (int*)malloc((size_t)max_depth * B * sizeof(int));
 
@@ -512,22 +809,58 @@ int serrex_cuda_swarm_search(
         int block_size = 256;
         int grid_size = (total_cand + block_size - 1) / block_size;
 
-        fused_defect_hash_prune_kernel<<<grid_size, block_size, 0, ctx->stream>>>(
-            ctx->d_gemm_out_a,
-            ctx->d_gemm_out_b,
-            ctx->d_frontier_action[in_buf],
-            ctx->d_cand_defects,
-            ctx->d_cand_indices,
-            ctx->d_hash_table,
-            ctx->d_solve_flag,
-            ctx->d_winning_idx,
-            cur_B, K, d,
-            ctx->config.loss_mode,
-            ctx->config.base_norm,
-            ctx->hash_delta,
-            ctx->solve_threshold,
-            ctx->config.transform_type
-        );
+        if (d == 16) {
+            vectorized_defect_hash_kernel_d16<<<grid_size, block_size, 0, ctx->stream>>>(
+                ctx->d_gemm_out_a,
+                ctx->d_gemm_out_b,
+                ctx->d_frontier_action[in_buf],
+                ctx->d_cand_defects,
+                ctx->d_cand_indices,
+                ctx->d_hash_table,
+                ctx->d_solve_flag,
+                ctx->d_winning_idx,
+                cur_B, K,
+                ctx->config.loss_mode,
+                ctx->config.base_norm,
+                ctx->hash_delta,
+                ctx->solve_threshold,
+                ctx->config.transform_type
+            );
+        } else if (d == 8) {
+            vectorized_defect_hash_kernel_d8<<<grid_size, block_size, 0, ctx->stream>>>(
+                ctx->d_gemm_out_a,
+                ctx->d_gemm_out_b,
+                ctx->d_frontier_action[in_buf],
+                ctx->d_cand_defects,
+                ctx->d_cand_indices,
+                ctx->d_hash_table,
+                ctx->d_solve_flag,
+                ctx->d_winning_idx,
+                cur_B, K,
+                ctx->config.loss_mode,
+                ctx->config.base_norm,
+                ctx->hash_delta,
+                ctx->solve_threshold,
+                ctx->config.transform_type
+            );
+        } else {
+            fused_defect_hash_prune_kernel<<<grid_size, block_size, 0, ctx->stream>>>(
+                ctx->d_gemm_out_a,
+                ctx->d_gemm_out_b,
+                ctx->d_frontier_action[in_buf],
+                ctx->d_cand_defects,
+                ctx->d_cand_indices,
+                ctx->d_hash_table,
+                ctx->d_solve_flag,
+                ctx->d_winning_idx,
+                cur_B, K, d,
+                ctx->config.loss_mode,
+                ctx->config.base_norm,
+                ctx->hash_delta,
+                ctx->solve_threshold,
+                ctx->config.transform_type
+            );
+        }
 
         // 3. CUB RadixSort (Sort candidates by defect in ~46 us)
         cub::DeviceRadixSort::SortPairs(
@@ -558,35 +891,43 @@ int serrex_cuda_swarm_search(
             ctx->config.transform_type
         );
 
-        // 5. Asynchronously Offload Backtracking Tape to Host Memory
+        // 5. Zero-Copy Device-Resident Backtracking Tape
         cudaMemcpyAsync(
-            &ctx->h_parent_tape[depth * B],
+            &ctx->d_parent_tape[depth * B],
             ctx->d_chosen_parents,
             next_B * sizeof(int),
-            cudaMemcpyDeviceToHost,
+            cudaMemcpyDeviceToDevice,
             ctx->stream
         );
         cudaMemcpyAsync(
-            &ctx->h_action_tape[depth * B],
+            &ctx->d_action_tape[depth * B],
             ctx->d_chosen_actions,
             next_B * sizeof(int),
-            cudaMemcpyDeviceToHost,
+            cudaMemcpyDeviceToDevice,
             ctx->stream
         );
 
-        // Asynchronously copy solve flag status and best defect to host pinned memory
+        // Copy solve flag status and best defect to host pinned memory
         cudaMemcpyAsync(ctx->h_pinned_solve_flag, ctx->d_solve_flag, sizeof(int), cudaMemcpyDeviceToHost, ctx->stream);
         cudaMemcpyAsync(ctx->h_pinned_winning_idx, ctx->d_winning_idx, sizeof(int), cudaMemcpyDeviceToHost, ctx->stream);
         cudaMemcpyAsync(ctx->h_pinned_best_defect, ctx->d_sorted_defects, sizeof(float), cudaMemcpyDeviceToHost, ctx->stream);
+        cudaStreamSynchronize(ctx->stream);
+
+        float cur_best = *ctx->h_pinned_best_defect;
+        if (cur_best < best_defect) {
+            best_defect = cur_best;
+        }
 
         // Check if solved
         if (*ctx->h_pinned_solve_flag == 1) {
-            cudaStreamSynchronize(ctx->stream);
             solved = 1;
-            best_defect = *ctx->h_pinned_best_defect;
             int win_cand = *ctx->h_pinned_winning_idx;
             int win_parent = win_cand / K;
             int win_action = win_cand % K;
+
+            // Copy device tapes back to host memory to reconstruct path
+            cudaMemcpy(ctx->h_parent_tape, ctx->d_parent_tape, (depth + 1) * B * sizeof(int), cudaMemcpyDeviceToHost);
+            cudaMemcpy(ctx->h_action_tape, ctx->d_action_tape, (depth + 1) * B * sizeof(int), cudaMemcpyDeviceToHost);
 
             // Reconstruct path backwards from host tape
             int path_len = depth + 1;
@@ -671,6 +1012,8 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     cudaFreeHost(ctx->h_pinned_solve_flag);
     cudaFreeHost(ctx->h_pinned_winning_idx);
     cudaFreeHost(ctx->h_pinned_best_defect);
+    cudaFree(ctx->d_parent_tape);
+    cudaFree(ctx->d_action_tape);
     free(ctx->h_parent_tape);
     free(ctx->h_action_tape);
 
