@@ -33,7 +33,8 @@ enum {
     LOSS_INVARIANT_SUBSPACE   = 2,
     LOSS_SPECTRAL_DIAGONAL    = 3,
     LOSS_TARGET_MATRIX        = 4,
-    LOSS_SUBSPACE_CONTAINMENT = 5
+    LOSS_SUBSPACE_CONTAINMENT = 5,
+    LOSS_PAIRWISE_SYNCHRONIZING = 6
 };
 
 // ---------------------------------------------------------------------------
@@ -60,6 +61,8 @@ struct GpuControllerState {
     int total_reseeds;
     int arch_count_snapshot;
     int horizon_extended;
+    int stratum_flushes;
+    int stratum_transition;
 };
 
 // ---------------------------------------------------------------------------
@@ -158,6 +161,7 @@ __global__ void fused_defect_hash_prune_kernel(
     float tr = 0.0f;
     float tril_norm = 0.0f;
     float diff_target_sq = 0.0f;
+    float sum_v_sq = 0.0f;
     float proj_dots[HASH_M];
     #pragma unroll
     for (int m = 0; m < HASH_M; m++) proj_dots[m] = 0.0f;
@@ -165,14 +169,16 @@ __global__ void fused_defect_hash_prune_kernel(
     #pragma unroll 4
     for (int r = 0; r < dim; r++) {
         const float* row_ptr = gemm_out_a + (row_start + r) * total_cols + col_start;
+        float v_r = 0.0f;
         #pragma unroll 4
         for (int c = 0; c < dim; c++) {
             float val = row_ptr[c];
             norm_sq += val * val;
+            v_r += val;
             if (r == c) tr += val;
             if (loss_mode == LOSS_LIE_SOLVABILITY) {
                 if (r > c) tril_norm += val * val;
-            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_SPECTRAL_DIAGONAL) {
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_SPECTRAL_DIAGONAL && loss_mode != LOSS_PAIRWISE_SYNCHRONIZING) {
                 int flat_idx = r * dim + c;
                 float diff = val - c_target_mask[flat_idx];
                 diff_target_sq += diff * diff;
@@ -184,6 +190,7 @@ __global__ void fused_defect_hash_prune_kernel(
                 proj_dots[m] += val * c_proj[m * MAX_COEFFS + flat_idx];
             }
         }
+        sum_v_sq += v_r * v_r;
     }
 
     // Dilation boundary guard
@@ -201,6 +208,10 @@ __global__ void fused_defect_hash_prune_kernel(
         defect = tril_norm / (1.0f + base_norm);
     } else if (loss_mode == LOSS_TARGET_MATRIX) {
         defect = diff_target_sq / ref_norm;
+    } else if (loss_mode == LOSS_PAIRWISE_SYNCHRONIZING) {
+        float denom = (float)(dim * (dim - 1));
+        if (denom < 1.0f) denom = 1.0f;
+        defect = ((float)(dim * dim) - sum_v_sq) / denom;
     } else {
         defect = diff_target_sq / (float)dim;
     }
@@ -222,9 +233,8 @@ __global__ void fused_defect_hash_prune_kernel(
         return;
     }
 
-    int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
-    unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
+    unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     // Check goal discovery atomically
@@ -302,6 +312,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
     float tr = 0.0f;
     float tril_norm = 0.0f;
     float diff_target_sq = 0.0f;
+    float sum_v_sq = 0.0f;
     float proj_dots[16] = {0.0f};
 
     #pragma unroll 4
@@ -321,18 +332,21 @@ __global__ void vectorized_defect_hash_kernel_d16(
 
         tr += rv[r];
 
+        float v_r = 0.0f;
         #pragma unroll
         for (int c = 0; c < 16; c++) {
             float val = rv[c];
             norm_sq += val * val;
+            v_r += val;
             if (loss_mode == LOSS_LIE_SOLVABILITY) {
                 if (r > c) tril_norm += val * val;
-            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY) {
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_PAIRWISE_SYNCHRONIZING) {
                 int flat_idx = r * 16 + c;
                 float diff = val - c_target_mask[flat_idx];
                 diff_target_sq += diff * diff;
             }
         }
+        sum_v_sq += v_r * v_r;
 
         #pragma unroll 4
         for (int m = 0; m < 16; m++) {
@@ -359,6 +373,8 @@ __global__ void vectorized_defect_hash_kernel_d16(
         defect = tril_norm / (1.0f + base_norm);
     } else if (loss_mode == LOSS_TARGET_MATRIX) {
         defect = diff_target_sq / ref_norm;
+    } else if (loss_mode == LOSS_PAIRWISE_SYNCHRONIZING) {
+        defect = (256.0f - sum_v_sq) / 240.0f;
     } else {
         defect = diff_target_sq / 16.0f;
     }
@@ -378,9 +394,8 @@ __global__ void vectorized_defect_hash_kernel_d16(
         return;
     }
 
-    int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
-    unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
+    unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
@@ -456,6 +471,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
     float tr = 0.0f;
     float tril_norm = 0.0f;
     float diff_target_sq = 0.0f;
+    float sum_v_sq = 0.0f;
     float proj_dots[16] = {0.0f};
 
     #pragma unroll 4
@@ -471,18 +487,21 @@ __global__ void vectorized_defect_hash_kernel_d8(
 
         tr += rv[r];
 
+        float v_r = 0.0f;
         #pragma unroll
         for (int c = 0; c < 8; c++) {
             float val = rv[c];
             norm_sq += val * val;
+            v_r += val;
             if (loss_mode == LOSS_LIE_SOLVABILITY) {
                 if (r > c) tril_norm += val * val;
-            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY) {
+            } else if (loss_mode != LOSS_SYMPLECTIC_IDENTITY && loss_mode != LOSS_PAIRWISE_SYNCHRONIZING) {
                 int flat_idx = r * 8 + c;
                 float diff = val - c_target_mask[flat_idx];
                 diff_target_sq += diff * diff;
             }
         }
+        sum_v_sq += v_r * v_r;
 
         #pragma unroll 4
         for (int m = 0; m < 16; m++) {
@@ -507,6 +526,8 @@ __global__ void vectorized_defect_hash_kernel_d8(
         defect = tril_norm / (1.0f + base_norm);
     } else if (loss_mode == LOSS_TARGET_MATRIX) {
         defect = diff_target_sq / ref_norm;
+    } else if (loss_mode == LOSS_PAIRWISE_SYNCHRONIZING) {
+        defect = (64.0f - sum_v_sq) / 56.0f;
     } else {
         defect = diff_target_sq / 8.0f;
     }
@@ -526,9 +547,8 @@ __global__ void vectorized_defect_hash_kernel_d8(
         return;
     }
 
-    int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
-    unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
+    unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
@@ -791,9 +811,8 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
         return;
     }
 
-    int plateau_mode = ctrl ? ctrl->plateau_mode : 0;
     unsigned int defect_bits = __float_as_uint(defect);
-    unsigned int secondary_key = (plateau_mode != 0) ? (unsigned int)(h ^ (h >> 32)) : 0U;
+    unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
@@ -822,6 +841,7 @@ __global__ void fused_variance_controller_kernel(
     const int* __restrict__ d_dup_counter,
     const int* __restrict__ d_solve_flag,
     float* __restrict__ d_best_defect,
+    int* __restrict__ d_stratum_flag,
     GpuControllerState* __restrict__ ctrl
 ) {
     if (*d_solve_flag != 0) return;
@@ -882,13 +902,29 @@ __global__ void fused_variance_controller_kernel(
             *d_best_defect = ctrl->best_defect;
         }
 
-        // Track velocity and stagnation
-        float delta_best = ctrl->prev_best - min_d;
-        if (delta_best < 1e-5f) {
-            ctrl->stagnation_count++;
-        } else {
-            ctrl->stagnation_count = 0;
+        // Track velocity, stagnation, and stratum transitions
+        if (depth == 0) {
             ctrl->prev_best = min_d;
+            ctrl->stagnation_count = 0;
+            ctrl->stratum_transition = 0;
+            ctrl->stratum_flushes = 0;
+        } else {
+            float delta_best = ctrl->prev_best - min_d;
+            if (delta_best > 1e-4f) {
+                // Discovered strictly lower defect stratum!
+                ctrl->stratum_transition = 1;
+                ctrl->stratum_flushes++;
+                ctrl->stagnation_count = 0;
+                ctrl->prev_best = min_d;
+                if (d_stratum_flag) *d_stratum_flag = 1;
+            } else if (delta_best < 1e-5f) {
+                ctrl->stagnation_count++;
+                ctrl->stratum_transition = 0;
+            } else {
+                ctrl->stagnation_count = 0;
+                ctrl->prev_best = min_d;
+                ctrl->stratum_transition = 0;
+            }
         }
 
         // Plateau Detection: Flat beam variance or narrow spread with stagnation
@@ -989,8 +1025,9 @@ __global__ void fused_gather_reseed_milestones_kernel(
         int src_col_start = parent_idx * dim;
         int dst_col_start = new_b * dim;
 
-        // Sampling diverse stepping stones into milestone archive (first 16 threads in block 0)
-        bool is_milestone = (blockIdx.x == 0 && threadIdx.x < 16 && threadIdx.x < normal_count);
+        // Sampling diverse stepping stones into milestone archive
+        bool is_milestone = (blockIdx.x == 0 && threadIdx.x < 16 && threadIdx.x < normal_count) ||
+                            (threadIdx.x == 0 && blockIdx.x < 32 && new_b < normal_count);
         int arch_slot = -1;
         if (is_milestone) {
             arch_slot = (atomicAdd(archive_count, 1)) % archive_capacity;
@@ -1216,6 +1253,8 @@ struct CudaSwarmContext {
     int* h_pinned_winning_depth;
     float* d_best_defect;
     float* h_pinned_best_defect;
+    int* d_stratum_flag;
+    int* h_pinned_stratum_flag;
 
     // Host & Device Backtracking Tape with DAG Jump Depth
     int* d_parent_tape;
@@ -1374,6 +1413,10 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     cudaHostAlloc((void**)&ctx->h_pinned_best_defect, sizeof(float), cudaHostAllocMapped);
     cudaHostGetDevicePointer((void**)&ctx->d_best_defect, ctx->h_pinned_best_defect, 0);
 
+    cudaHostAlloc((void**)&ctx->h_pinned_stratum_flag, sizeof(int), cudaHostAllocMapped);
+    cudaHostGetDevicePointer((void**)&ctx->d_stratum_flag, ctx->h_pinned_stratum_flag, 0);
+    *ctx->h_pinned_stratum_flag = 0;
+
     // 10. Preallocate Host & Device Backtracking Tape with DAG Jump Depth
     int tape_capacity = (int)(max_depth * 1.5f) + 16;
     ctx->max_depth = tape_capacity;
@@ -1417,6 +1460,7 @@ int serrex_cuda_swarm_search(
     *ctx->h_pinned_winning_idx = -1;
     *ctx->h_pinned_winning_depth = -1;
     *ctx->h_pinned_best_defect = 1e9f;
+    *ctx->h_pinned_stratum_flag = 0;
 
     GpuControllerState init_ctrl;
     memset(&init_ctrl, 0, sizeof(GpuControllerState));
@@ -1581,6 +1625,7 @@ int serrex_cuda_swarm_search(
             ctx->d_dup_counter,
             ctx->d_solve_flag,
             ctx->d_best_defect,
+            ctx->d_stratum_flag,
             ctx->d_controller_state
         );
 
@@ -1628,6 +1673,13 @@ int serrex_cuda_swarm_search(
             cudaMemcpyDeviceToDevice,
             ctx->stream
         );
+
+        // 6b. Stratified Generational Memory Transition Check
+        if (*(volatile int*)ctx->h_pinned_stratum_flag == 1) {
+            *ctx->h_pinned_stratum_flag = 0;
+            cudaMemsetAsync(ctx->d_hash_table, 0, HASH_TABLE_SIZE * sizeof(unsigned long long), ctx->stream);
+            cudaMemsetAsync(ctx->d_archive_count, 0, sizeof(int), ctx->stream);
+        }
 
         // 7. Non-blocking Poll of Host-Mapped Solve Flag (zero CPU stream sync)
         if (*(volatile int*)ctx->h_pinned_solve_flag == 1) {
@@ -1752,6 +1804,7 @@ int serrex_cuda_swarm_search(
         out_stats->plateau_min_variance = (ctx->h_pinned_controller_state->min_var < 1e8f) ? ctx->h_pinned_controller_state->min_var : 0.0f;
         out_stats->adaptive_reseed_count = ctx->h_pinned_controller_state->total_reseeds;
         out_stats->horizon_extended = ctx->h_pinned_controller_state->horizon_extended;
+        out_stats->stratum_flushes = ctx->h_pinned_controller_state->stratum_flushes;
     }
 
     return solved;
@@ -1798,6 +1851,7 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     cudaFreeHost(ctx->h_pinned_winning_idx);
     cudaFreeHost(ctx->h_pinned_winning_depth);
     cudaFreeHost(ctx->h_pinned_best_defect);
+    cudaFreeHost(ctx->h_pinned_stratum_flag);
 
     cudaFree(ctx->d_parent_tape);
     cudaFree(ctx->d_action_tape);

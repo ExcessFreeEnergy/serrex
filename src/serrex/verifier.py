@@ -138,6 +138,17 @@ def verify_certificate(
             pi_a = target @ A
             diff = A - pi_a
             return float(np.sum(diff * diff) / dim)
+        elif loss_mode in [
+            "LOSS_PAIRWISE_SYNCHRONIZING",
+            "pairwise_synchronizing",
+            "quotient_invariant",
+            6,
+        ]:
+            row_sums = np.sum(A, axis=1)
+            sum_v_sq = float(np.sum(row_sums * row_sums))
+            denom = float(dim * (dim - 1)) if dim > 1 else 1.0
+            defect = float((float(dim * dim) - sum_v_sq) / denom)
+            return max(0.0, defect)
         else:
             diff = A - target
             return float(np.sum(diff * diff) / dim)
@@ -197,6 +208,17 @@ def verify_certificate(
     elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
         pi_a = target @ cur_a
         terminal_defect = float(np.max(np.abs(cur_a - pi_a)))
+    elif loss_mode in [
+        "LOSS_PAIRWISE_SYNCHRONIZING",
+        "pairwise_synchronizing",
+        "quotient_invariant",
+        6,
+    ]:
+        row_sums = np.sum(cur_a, axis=1)
+        sum_v_sq = float(np.sum(row_sums * row_sums))
+        denom = float(dim * (dim - 1)) if dim > 1 else 1.0
+        defect = float((float(dim * dim) - sum_v_sq) / denom)
+        terminal_defect = max(0.0, defect)
     else:
         terminal_defect = float(np.max(np.abs(cur_a - target)))
 

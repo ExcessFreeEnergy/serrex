@@ -43,6 +43,7 @@ typedef struct {
     float plateau_min_variance;
     int adaptive_reseed_count;
     int horizon_extended;
+    int stratum_flushes;
 } CudaSwarmStats;
 
 // Opaque swarm handle
