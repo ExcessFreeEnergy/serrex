@@ -679,6 +679,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
 //     5. Performs 16-channel random projection and Murmur3 open-address hash insertion.
 //   Achieves > 700M state transitions per second with zero intermediate global writes.
 // ---------------------------------------------------------------------------
+template <bool HAS_B>
 __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     const float* __restrict__ frontier_a,
     const float* __restrict__ frontier_b,
@@ -742,32 +743,30 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
         return;
     }
 
-    // Load parent A (8x8) from frontier_a
+    // Load parent A (8x8) from frontier_a via 128-bit vector loads
     const float* env_front_a = frontier_a + (size_t)env_id * 8 * (B * 8);
     int frontier_cols = cur_B * 8;
     int parent_col = parent_idx * 8;
     float A[8][8];
     #pragma unroll
     for (int r = 0; r < 8; r++) {
-        #pragma unroll
-        for (int c = 0; c < 8; c++) {
-            A[r][c] = env_front_a[r * frontier_cols + parent_col + c];
-        }
+        const float4* p4 = (const float4*)(env_front_a + r * frontier_cols + parent_col);
+        float4 v0 = p4[0];
+        float4 v1 = p4[1];
+        A[r][0] = v0.x; A[r][1] = v0.y; A[r][2] = v0.z; A[r][3] = v0.w;
+        A[r][4] = v1.x; A[r][5] = v1.y; A[r][6] = v1.z; A[r][7] = v1.w;
     }
 
-    // Load generator G (8x8) and G_inv (8x8) from stacked_gens
+    // Load generator G (8x8) from stacked_gens via 128-bit vector loads
     int gen_row = gen_idx * 8;
-    int inv_idx = c_inv_table[gen_idx];
-    int inv_row = (inv_idx < 255) ? (inv_idx * 8) : gen_row;
     float G[8][8];
-    float G_inv[8][8];
     #pragma unroll
     for (int r = 0; r < 8; r++) {
-        #pragma unroll
-        for (int c = 0; c < 8; c++) {
-            G[r][c] = stacked_gens[(gen_row + r) * 8 + c];
-            G_inv[r][c] = stacked_gens[(inv_row + r) * 8 + c];
-        }
+        const float4* g4 = (const float4*)(stacked_gens + (gen_row + r) * 8);
+        float4 g0 = g4[0];
+        float4 g1 = g4[1];
+        G[r][0] = g0.x; G[r][1] = g0.y; G[r][2] = g0.z; G[r][3] = g0.w;
+        G[r][4] = g1.x; G[r][5] = g1.y; G[r][6] = g1.z; G[r][7] = g1.w;
     }
 
     // 1. M = G * A (8x8)
@@ -785,8 +784,20 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
         }
     }
 
-    // 2. A_prime = M * G_inv (8x8)
-    float A_prime[8][8];
+    // Load generator G_inv (8x8) from stacked_gens via 128-bit vector loads
+    int inv_idx = c_inv_table[gen_idx];
+    int inv_row = (inv_idx < 255) ? (inv_idx * 8) : gen_row;
+    float G_inv[8][8];
+    #pragma unroll
+    for (int r = 0; r < 8; r++) {
+        const float4* gi4 = (const float4*)(stacked_gens + (inv_row + r) * 8);
+        float4 gi0 = gi4[0];
+        float4 gi1 = gi4[1];
+        G_inv[r][0] = gi0.x; G_inv[r][1] = gi0.y; G_inv[r][2] = gi0.z; G_inv[r][3] = gi0.w;
+        G_inv[r][4] = gi1.x; G_inv[r][5] = gi1.y; G_inv[r][6] = gi1.z; G_inv[r][7] = gi1.w;
+    }
+
+    // 2. A_prime = M * G_inv (8x8) — directly overwriting A registers
     float norm_sq = 0.0f;
     float diag_sq = 0.0f;
     float tr = 0.0f;
@@ -803,7 +814,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
             for (int k = 0; k < 8; k++) {
                 sum += M[r][k] * G_inv[k][c];
             }
-            A_prime[r][c] = sum;
+            A[r][c] = sum;
             norm_sq += sum * sum;
             if (r == c) {
                 diag_sq += sum * sum;
@@ -822,80 +833,77 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
         for (int m = 0; m < 16; m++) {
             const float4* p4 = (const float4*)(c_proj + m * MAX_COEFFS + r * 8);
             float4 p0 = p4[0]; float4 p1 = p4[1];
-            float row_dot = (p0.x * A_prime[r][0] + p0.y * A_prime[r][1] + p0.z * A_prime[r][2] + p0.w * A_prime[r][3]) +
-                            (p1.x * A_prime[r][4] + p1.y * A_prime[r][5] + p1.z * A_prime[r][6] + p1.w * A_prime[r][7]);
+            float row_dot = (p0.x * A[r][0] + p0.y * A[r][1] + p0.z * A[r][2] + p0.w * A[r][3]) +
+                            (p1.x * A[r][4] + p1.y * A[r][5] + p1.z * A[r][6] + p1.w * A[r][7]);
             proj_dots[m] += row_dot;
         }
     }
 
-    // Store A_prime into gemm_out_a
+    // Store A_prime into gemm_out_a via 128-bit vector stores
     float* env_gemm_a = gemm_out_a + (size_t)env_id * (K * 8) * (B * 8);
     int out_cols = cur_B * 8;
     int out_row_start = gen_idx * 8;
     int out_col_start = parent_idx * 8;
     #pragma unroll
     for (int r = 0; r < 8; r++) {
-        #pragma unroll
-        for (int c = 0; c < 8; c++) {
-            env_gemm_a[(out_row_start + r) * out_cols + out_col_start + c] = A_prime[r][c];
-        }
+        float4* out4 = (float4*)(env_gemm_a + (out_row_start + r) * out_cols + out_col_start);
+        out4[0] = make_float4(A[r][0], A[r][1], A[r][2], A[r][3]);
+        out4[1] = make_float4(A[r][4], A[r][5], A[r][6], A[r][7]);
     }
 
-    // Handle frontier_b if provided
+    // Handle frontier_b if enabled at compile time (reusing A and M register arrays)
     float norm_sq_b = 0.0f;
     float diag_sq_b = 0.0f;
-    if (frontier_b != nullptr && gemm_out_b != nullptr) {
-        const float* env_front_b = frontier_b + (size_t)env_id * 8 * (B * 8);
-        float* env_gemm_b = gemm_out_b + (size_t)env_id * (K * 8) * (B * 8);
-        float B_mat[8][8];
-        #pragma unroll
-        for (int r = 0; r < 8; r++) {
+    if constexpr (HAS_B) {
+        if (frontier_b != nullptr && gemm_out_b != nullptr) {
+            const float* env_front_b = frontier_b + (size_t)env_id * 8 * (B * 8);
+            float* env_gemm_b = gemm_out_b + (size_t)env_id * (K * 8) * (B * 8);
             #pragma unroll
-            for (int c = 0; c < 8; c++) {
-                B_mat[r][c] = env_front_b[r * frontier_cols + parent_col + c];
+            for (int r = 0; r < 8; r++) {
+                const float4* p4 = (const float4*)(env_front_b + r * frontier_cols + parent_col);
+                float4 v0 = p4[0]; float4 v1 = p4[1];
+                A[r][0] = v0.x; A[r][1] = v0.y; A[r][2] = v0.z; A[r][3] = v0.w;
+                A[r][4] = v1.x; A[r][5] = v1.y; A[r][6] = v1.z; A[r][7] = v1.w;
             }
-        }
-        float MB[8][8];
-        #pragma unroll
-        for (int r = 0; r < 8; r++) {
             #pragma unroll
-            for (int c = 0; c < 8; c++) {
-                float sum = 0.0f;
+            for (int r = 0; r < 8; r++) {
                 #pragma unroll
-                for (int k = 0; k < 8; k++) {
-                    sum += G[r][k] * B_mat[k][c];
+                for (int c = 0; c < 8; c++) {
+                    float sum = 0.0f;
+                    #pragma unroll
+                    for (int k = 0; k < 8; k++) {
+                        sum += G[r][k] * A[k][c];
+                    }
+                    M[r][c] = sum;
                 }
-                MB[r][c] = sum;
             }
-        }
-        #pragma unroll
-        for (int r = 0; r < 8; r++) {
             #pragma unroll
-            for (int c = 0; c < 8; c++) {
-                float sum = 0.0f;
+            for (int r = 0; r < 8; r++) {
                 #pragma unroll
-                for (int k = 0; k < 8; k++) {
-                    sum += MB[r][k] * G_inv[k][c];
+                for (int c = 0; c < 8; c++) {
+                    float sum = 0.0f;
+                    #pragma unroll
+                    for (int k = 0; k < 8; k++) {
+                        sum += M[r][k] * G_inv[k][c];
+                    }
+                    A[r][c] = sum;
+                    norm_sq_b += sum * sum;
+                    if (r == c) {
+                        diag_sq_b += sum * sum;
+                    }
                 }
-                env_gemm_b[(out_row_start + r) * out_cols + out_col_start + c] = sum;
-                norm_sq_b += sum * sum;
-                if (r == c) {
-                    diag_sq_b += sum * sum;
+                float4* out4 = (float4*)(env_gemm_b + (out_row_start + r) * out_cols + out_col_start);
+                out4[0] = make_float4(A[r][0], A[r][1], A[r][2], A[r][3]);
+                out4[1] = make_float4(A[r][4], A[r][5], A[r][6], A[r][7]);
+
+                #pragma unroll 4
+                for (int m = 0; m < 16; m++) {
+                    const float4* p4 = (const float4*)(c_proj + m * MAX_COEFFS + r * 8);
+                    float4 p0 = p4[0]; float4 p1 = p4[1];
+                    float row_dot = (p0.x * A[r][0] + p0.y * A[r][1] + p0.z * A[r][2] + p0.w * A[r][3]) +
+                                    (p1.x * A[r][4] + p1.y * A[r][5] + p1.z * A[r][6] + p1.w * A[r][7]);
+                    proj_dots[m] += 0.314159f * row_dot;
                 }
-            }
-            #pragma unroll 4
-            for (int m = 0; m < 16; m++) {
-                const float4* p4 = (const float4*)(c_proj + m * MAX_COEFFS + r * 8);
-                float4 p0 = p4[0]; float4 p1 = p4[1];
-                float row_dot = (p0.x * env_gemm_b[(out_row_start + r) * out_cols + out_col_start] +
-                                 p0.y * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 1] +
-                                 p0.z * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 2] +
-                                 p0.w * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 3]) +
-                                (p1.x * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 4] +
-                                 p1.y * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 5] +
-                                 p1.z * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 6] +
-                                 p1.w * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 7]);
-                proj_dots[m] += 0.314159f * row_dot;
             }
         }
     }
@@ -1795,6 +1803,7 @@ struct CudaSwarmContext {
 
     cublasHandle_t cublas;
     cudaStream_t stream;
+    cudaEvent_t depth_event;
 
     // GPU VRAM Ping-Pong Buffers (Matrix Mode)
     float* d_frontier_a[2];
@@ -1904,6 +1913,7 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     ctx->num_envs = E;
 
     cudaStreamCreate(&ctx->stream);
+    cudaEventCreateWithFlags(&ctx->depth_event, cudaEventDisableTiming);
     cublasCreate(&ctx->cublas);
     cublasSetStream(ctx->cublas, ctx->stream);
 
@@ -1999,7 +2009,16 @@ CudaSwarmContext* serrex_cuda_swarm_create(
             cudaMemcpy(ctx->d_stacked_gens, config->generators, (size_t)K * d * d * sizeof(float), cudaMemcpyHostToDevice);
         }
 
-        bool needs_b = (config->transform_type == TRANSFORM_CONJUGACY_PAIR && config->init_b != nullptr);
+        bool has_b = false;
+        if (config->transform_type == TRANSFORM_CONJUGACY_PAIR && config->init_b != nullptr) {
+            for (int i = 0; i < d * d; i++) {
+                if (fabsf(config->init_b[i]) > 1e-6f) {
+                    has_b = true;
+                    break;
+                }
+            }
+        }
+        bool needs_b = has_b;
         size_t frontier_bytes = (size_t)E * d * (B * d) * sizeof(float);
         for (int i = 0; i < 2; i++) {
             cudaMalloc(&ctx->d_frontier_a[i], frontier_bytes);
@@ -2046,13 +2065,17 @@ CudaSwarmContext* serrex_cuda_swarm_create(
         cudaMemset(ctx->d_frontier_action[i], 0, (size_t)E * B * sizeof(int));
     }
 
-    // 4. Multi-Environment Segmented Radix Sort Offsets & Buffers
-    cudaMalloc(&ctx->d_segment_offsets, (E + 1) * sizeof(int));
-    cudaHostAlloc((void**)&ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaHostAllocMapped);
-    for (int e = 0; e <= E; e++) {
-        ctx->h_pinned_segment_offsets[e] = e * (B * K);
+    // 4. Multi-Environment Segmented Radix Sort Offsets & Buffers (16-slot ring buffer)
+    size_t seg_bytes = 16 * (size_t)(E + 1) * sizeof(int);
+    cudaMalloc(&ctx->d_segment_offsets, seg_bytes);
+    cudaHostAlloc((void**)&ctx->h_pinned_segment_offsets, seg_bytes, cudaHostAllocMapped);
+    for (int slot = 0; slot < 16; slot++) {
+        int* slot_h = ctx->h_pinned_segment_offsets + slot * (E + 1);
+        for (int e = 0; e <= E; e++) {
+            slot_h[e] = e * (B * K);
+        }
     }
-    cudaMemcpy(ctx->d_segment_offsets, ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(ctx->d_segment_offsets, ctx->h_pinned_segment_offsets, seg_bytes, cudaMemcpyHostToDevice);
 
     cudaMalloc(&ctx->d_cand_sort_keys, (size_t)total_cand * sizeof(unsigned long long));
     cudaMalloc(&ctx->d_sorted_sort_keys, (size_t)total_cand * sizeof(unsigned long long));
@@ -2062,14 +2085,24 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     cudaMalloc(&ctx->d_chosen_actions, (size_t)E * B * sizeof(int));
 
     ctx->temp_storage_bytes = 0;
-    cub::DeviceSegmentedRadixSort::SortPairs(
-        NULL, ctx->temp_storage_bytes,
-        ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
-        ctx->d_cand_indices, ctx->d_sorted_indices,
-        total_cand, E,
-        ctx->d_segment_offsets, ctx->d_segment_offsets + 1,
-        0, sizeof(unsigned long long) * 8, ctx->stream
-    );
+    if (E == 1) {
+        cub::DeviceRadixSort::SortPairs(
+            NULL, ctx->temp_storage_bytes,
+            ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
+            ctx->d_cand_indices, ctx->d_sorted_indices,
+            total_cand,
+            0, sizeof(unsigned long long) * 8, ctx->stream
+        );
+    } else {
+        cub::DeviceSegmentedRadixSort::SortPairs(
+            NULL, ctx->temp_storage_bytes,
+            ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
+            ctx->d_cand_indices, ctx->d_sorted_indices,
+            total_cand, E,
+            ctx->d_segment_offsets, ctx->d_segment_offsets + 1,
+            0, sizeof(unsigned long long) * 8, ctx->stream
+        );
+    }
     cudaMalloc(&ctx->d_temp_storage, ctx->temp_storage_bytes);
 
     // 5. GPU Transposition Hash Table (536 MB partitioned per environment)
@@ -2238,31 +2271,59 @@ int serrex_cuda_swarm_search(
                 B
             );
         } else if (d == 8 && ctx->config.transform_type == TRANSFORM_CONJUGACY_PAIR) {
-            vectorized_conjugacy_gemm_defect_kernel_d8<<<grid_size, block_size, 0, ctx->stream>>>(
-                ctx->d_frontier_a[in_buf],
-                ctx->d_frontier_b[in_buf],
-                ctx->d_stacked_gens,
-                ctx->d_gemm_out_a,
-                ctx->d_gemm_out_b,
-                ctx->d_frontier_action[in_buf],
-                ctx->d_cand_sort_keys,
-                ctx->d_cand_indices,
-                ctx->d_hash_table,
-                ctx->d_solve_flags,
-                ctx->d_winning_idx,
-                ctx->d_winning_depth,
-                ctx->d_winning_env,
-                ctx->d_best_defects,
-                ctx->d_dup_counter,
-                E, cur_B, K,
-                ctx->config.loss_mode,
-                ctx->config.base_norm,
-                ctx->hash_delta,
-                ctx->solve_threshold,
-                depth,
-                ctx->d_controller_state,
-                B
-            );
+            if (ctx->d_frontier_b[in_buf] != nullptr && ctx->d_gemm_out_b != nullptr) {
+                vectorized_conjugacy_gemm_defect_kernel_d8<true><<<grid_size, block_size, 0, ctx->stream>>>(
+                    ctx->d_frontier_a[in_buf],
+                    ctx->d_frontier_b[in_buf],
+                    ctx->d_stacked_gens,
+                    ctx->d_gemm_out_a,
+                    ctx->d_gemm_out_b,
+                    ctx->d_frontier_action[in_buf],
+                    ctx->d_cand_sort_keys,
+                    ctx->d_cand_indices,
+                    ctx->d_hash_table,
+                    ctx->d_solve_flags,
+                    ctx->d_winning_idx,
+                    ctx->d_winning_depth,
+                    ctx->d_winning_env,
+                    ctx->d_best_defects,
+                    ctx->d_dup_counter,
+                    E, cur_B, K,
+                    ctx->config.loss_mode,
+                    ctx->config.base_norm,
+                    ctx->hash_delta,
+                    ctx->solve_threshold,
+                    depth,
+                    ctx->d_controller_state,
+                    B
+                );
+            } else {
+                vectorized_conjugacy_gemm_defect_kernel_d8<false><<<grid_size, block_size, 0, ctx->stream>>>(
+                    ctx->d_frontier_a[in_buf],
+                    nullptr,
+                    ctx->d_stacked_gens,
+                    ctx->d_gemm_out_a,
+                    nullptr,
+                    ctx->d_frontier_action[in_buf],
+                    ctx->d_cand_sort_keys,
+                    ctx->d_cand_indices,
+                    ctx->d_hash_table,
+                    ctx->d_solve_flags,
+                    ctx->d_winning_idx,
+                    ctx->d_winning_depth,
+                    ctx->d_winning_env,
+                    ctx->d_best_defects,
+                    ctx->d_dup_counter,
+                    E, cur_B, K,
+                    ctx->config.loss_mode,
+                    ctx->config.base_norm,
+                    ctx->hash_delta,
+                    ctx->solve_threshold,
+                    depth,
+                    ctx->d_controller_state,
+                    B
+                );
+            }
         } else {
             // Unified GEMM Expansion via cuBLAS (Tensor Cores)
             int M_gemm = K * d;
@@ -2369,22 +2430,34 @@ int serrex_cuda_swarm_search(
             }
         }
 
-        // 3. Segmented RadixSort across E parallel environments
-        // Sorts each environment's candidate segment independently
+        // 3. RadixSort across parallel environments
         int cands_per_env = cur_B * K;
-        for (int e = 0; e <= E; e++) {
-            ctx->h_pinned_segment_offsets[e] = e * cands_per_env;
-        }
-        cudaMemcpyAsync(ctx->d_segment_offsets, ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaMemcpyHostToDevice, ctx->stream);
+        if (E == 1) {
+            cub::DeviceRadixSort::SortPairs(
+                ctx->d_temp_storage, ctx->temp_storage_bytes,
+                ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
+                ctx->d_cand_indices, ctx->d_sorted_indices,
+                total_cand, 0, sizeof(unsigned long long) * 8, ctx->stream
+            );
+        } else {
+            // Sorts each environment's candidate segment independently using 16-slot ring buffer
+            int seg_slot = depth & 15;
+            int* h_seg = ctx->h_pinned_segment_offsets + seg_slot * (E + 1);
+            int* d_seg = ctx->d_segment_offsets + seg_slot * (E + 1);
+            for (int e = 0; e <= E; e++) {
+                h_seg[e] = e * cands_per_env;
+            }
+            cudaMemcpyAsync(d_seg, h_seg, (E + 1) * sizeof(int), cudaMemcpyHostToDevice, ctx->stream);
 
-        cub::DeviceSegmentedRadixSort::SortPairs(
-            ctx->d_temp_storage, ctx->temp_storage_bytes,
-            ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
-            ctx->d_cand_indices, ctx->d_sorted_indices,
-            total_cand, E,
-            ctx->d_segment_offsets, ctx->d_segment_offsets + 1,
-            0, sizeof(unsigned long long) * 8, ctx->stream
-        );
+            cub::DeviceSegmentedRadixSort::SortPairs(
+                ctx->d_temp_storage, ctx->temp_storage_bytes,
+                ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
+                ctx->d_cand_indices, ctx->d_sorted_indices,
+                total_cand, E,
+                d_seg, d_seg + 1,
+                0, sizeof(unsigned long long) * 8, ctx->stream
+            );
+        }
 
         int next_B = (cands_per_env < B) ? cands_per_env : B;
 
@@ -2476,26 +2549,31 @@ int serrex_cuda_swarm_search(
             ctx->stream
         );
 
-        // 6b. Stratified Generational Memory Transition Check
-        for (int e = 0; e < E; e++) {
-            if (((volatile int*)ctx->h_pinned_stratum_flags)[e] == 1) {
-                ctx->h_pinned_stratum_flags[e] = 0;
-                cudaMemsetAsync(ctx->d_hash_table + (size_t)e * ctx->env_hash_size, 0, ctx->env_hash_size * sizeof(unsigned long long), ctx->stream);
-                cudaMemsetAsync(ctx->d_archive_count + e, 0, sizeof(int), ctx->stream);
-            }
-        }
+        // 7. Non-blocking Asynchronous Depth Event Record & Query
+        cudaEventRecord(ctx->depth_event, ctx->stream);
 
-        cudaStreamSynchronize(ctx->stream);
-
-        // 7. Non-blocking Poll of Host-Mapped Solve Flags across all environments
-        for (int e = 0; e < E; e++) {
-            if (((volatile int*)ctx->h_pinned_solve_flags)[e] == 1) {
-                solved = 1;
-                winning_env = e;
-                break;
+        // If the GPU has completed execution up to the current stream point,
+        // process stratum advance and solve flags immediately without stalling the host thread.
+        if (cudaEventQuery(ctx->depth_event) == cudaSuccess) {
+            // 7a. Stratified Generational Memory Transition Check
+            for (int e = 0; e < E; e++) {
+                if (((volatile int*)ctx->h_pinned_stratum_flags)[e] == 1) {
+                    ctx->h_pinned_stratum_flags[e] = 0;
+                    cudaMemsetAsync(ctx->d_hash_table + (size_t)e * ctx->env_hash_size, 0, ctx->env_hash_size * sizeof(unsigned long long), ctx->stream);
+                    cudaMemsetAsync(ctx->d_archive_count + e, 0, sizeof(int), ctx->stream);
+                }
             }
+
+            // 7b. Non-blocking Poll of Host-Mapped Solve Flags across all environments
+            for (int e = 0; e < E; e++) {
+                if (((volatile int*)ctx->h_pinned_solve_flags)[e] == 1) {
+                    solved = 1;
+                    winning_env = e;
+                    break;
+                }
+            }
+            if (solved) break;
         }
-        if (solved) break;
 
         // 8. Non-blocking Timeout Check
         clock_gettime(CLOCK_MONOTONIC, &t_now);
@@ -2788,6 +2866,7 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     if (ctx->h_action_tape) free(ctx->h_action_tape);
     if (ctx->h_jump_depth) free(ctx->h_jump_depth);
 
+    if (ctx->depth_event) cudaEventDestroy(ctx->depth_event);
     if (ctx->cublas) cublasDestroy(ctx->cublas);
     if (ctx->stream) cudaStreamDestroy(ctx->stream);
     free(ctx);
