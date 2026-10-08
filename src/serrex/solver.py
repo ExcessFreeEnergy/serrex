@@ -37,6 +37,8 @@ def solve_instance(
     quiet: bool = False,
     certificate_out: str | None = None,
     device: str | torch.device | None = None,
+    num_envs: int = 1,
+    auto_scale: bool = False,
     **kwargs,
 ) -> dict[str, Any]:
     """
@@ -85,6 +87,8 @@ def solve_instance(
         device=device,
         archive_ratio=archive_ratio,
         stagnation_limit=stagnation_limit,
+        num_envs=num_envs,
+        auto_scale=auto_scale,
     )
 
     _solved, winning_word, final_defect, meta_report = swarm.search(

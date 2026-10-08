@@ -13,10 +13,10 @@ extern "C" {
 // Contiguous host pointers and metadata passed to the GPU initialization engine.
 // ---------------------------------------------------------------------------
 typedef struct {
-    int dim;                        // Algebraic matrix dimension d (e.g. 8, 16)
+    int dim;                        // Algebraic matrix dimension d (e.g. 8, 16, 48, 256)
     int num_generators;             // Total active generator count K (including identity)
-    int transform_type;             // 0 = TRANSFORM_CONJUGACY_PAIR, 1 = TRANSFORM_LEFT_MULT
-    int loss_mode;                  // 0..6 (e.g. 6 = LOSS_PAIRWISE_SYNCHRONIZING)
+    int transform_type;             // 0 = TRANSFORM_CONJUGACY_PAIR, 1 = TRANSFORM_LEFT_MULT, 2 = TRANSFORM_DISCRETE_VECTOR
+    int loss_mode;                  // 0..8 (e.g. 6 = LOSS_PAIRWISE_SYNCHRONIZING, 7 = LOSS_IMAGE_DEFECT, 8 = LOSS_DISCRETE_HAMMING)
     int algebra_type;               // 0 = ALGEBRA_GROUP, 1 = ALGEBRA_MONOID
     int target_rank;                // Target rank bound for monoid problems
     float base_norm;                // Base matrix Frobenius norm squared ||A_0||_F^2
@@ -27,6 +27,13 @@ typedef struct {
     const float* gen_invs;          // (num_generators * dim * dim) stacked inverse generators (optional)
     const int* inverse_table;       // (num_generators) inverse mapping table: G_inv[k] (255 if none)
     const uint8_t* idempotent_mask; // (num_generators) boolean mask: 1 if G_k^2 = G_k
+    const uint8_t* init_vec_u8;     // (dim) initial transition vector (if d <= 256)
+    const uint8_t* gen_vecs_u8;     // (num_generators * dim) stacked generator transition vectors (d <= 256)
+    const uint16_t* init_vec_u16;   // (dim) initial transition vector (if d > 256)
+    const uint16_t* gen_vecs_u16;   // (num_generators * dim) stacked generator transition vectors (d > 256)
+    const uint8_t* target_vec_u8;   // (dim) target transition vector (if d <= 256)
+    const uint16_t* target_vec_u16; // (dim) target transition vector (if d > 256)
+    int num_envs;                   // Number of parallel search environments E (default 1)
 } CudaProblemConfig;
 
 // ---------------------------------------------------------------------------
@@ -46,6 +53,8 @@ typedef struct {
     int adaptive_reseed_count;      // Total states reseeded from the Go-Explore milestone archive
     int horizon_extended;           // 1 if search horizon was automatically extended 1.5x on plateaus
     int stratum_flushes;            // Number of Stratified Generational Memory transposition table flushes
+    int num_envs;                   // Number of parallel environments active
+    int winning_env_id;             // Index of the environment that found the solution
 } CudaSwarmStats;
 
 // Opaque swarm handle encapsulating preallocated double-buffered GPU VRAM
@@ -107,6 +116,17 @@ int serrex_cuda_swarm_search(
     float timeout_sec,
     int* out_word,
     CudaSwarmStats* out_stats
+);
+
+/**
+ * Automatically calculates optimal environment count E and beam width B based on available GPU VRAM.
+ * Returns 0 on success, negative error code on failure.
+ */
+int serrex_cuda_swarm_auto_scale(
+    const CudaProblemConfig* config,
+    int max_depth,
+    int* out_num_envs,
+    int* out_beam_width
 );
 
 /**

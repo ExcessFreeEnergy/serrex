@@ -65,6 +65,7 @@ def compute_trajectory_loss(
     dim: int,
     target: np.ndarray,
     base_norm: float,
+    target_rank: int = 1,
 ) -> float:
     """Computes the scalar defect/loss metric for state (A, B)."""
     if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
@@ -91,6 +92,18 @@ def compute_trajectory_loss(
         sum_v_sq = float(np.sum(row_sums * row_sums))
         denom = float(dim * (dim - 1)) if dim > 1 else 1.0
         return max(0.0, float((float(dim * dim) - sum_v_sq) / denom))
+    elif loss_mode in ["LOSS_IMAGE_DEFECT", "image_defect", 7]:
+        row_sums = np.sum(A > 1e-4, axis=1)
+        active_rows = int(np.sum(row_sums > 0))
+        denom = max(1, dim - target_rank)
+        return max(0.0, float(active_rows - target_rank) / denom)
+    elif loss_mode in ["LOSS_DISCRETE_HAMMING", "discrete_hamming", "hamming", 8]:
+        if A.ndim == 2 and target.ndim == 2 and A.shape == target.shape:
+            col_diff = np.any(np.abs(A - target) > 1e-4, axis=0)
+            return float(np.sum(col_diff) / dim)
+        else:
+            diff = np.abs(A - target) > 1e-4
+            return float(np.sum(diff) / dim)
     else:
         diff = A - target
         return float(np.sum(diff * diff) / dim)
@@ -102,6 +115,7 @@ def compute_terminal_defect(
     loss_mode: Any,
     dim: int,
     target: np.ndarray,
+    target_rank: int = 1,
 ) -> float:
     """Computes the maximum element-wise (L_inf) or quotient defect at termination."""
     if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
@@ -123,6 +137,18 @@ def compute_terminal_defect(
         row_sums = np.sum(A, axis=1)
         denom = float(dim * (dim - 1)) if dim > 1 else 1.0
         return max(0.0, float((float(dim * dim) - float(np.sum(row_sums * row_sums))) / denom))
+    elif loss_mode in ["LOSS_IMAGE_DEFECT", "image_defect", 7]:
+        row_sums = np.sum(A > 1e-4, axis=1)
+        active_rows = int(np.sum(row_sums > 0))
+        denom = max(1, dim - target_rank)
+        return max(0.0, float(active_rows - target_rank) / denom)
+    elif loss_mode in ["LOSS_DISCRETE_HAMMING", "discrete_hamming", "hamming", 8]:
+        if A.ndim == 2 and target.ndim == 2 and A.shape == target.shape:
+            col_diff = np.any(np.abs(A - target) > 1e-4, axis=0)
+            return float(np.sum(col_diff) / dim)
+        else:
+            diff = np.abs(A - target) > 1e-4
+            return float(np.sum(diff) / dim)
     else:
         return float(np.max(np.abs(A - target)))
 
@@ -146,9 +172,18 @@ def verify_certificate(
     dim = int(spec.get("active_dim", 8))
     transform_type = spec.get("transform_type", "TRANSFORM_LEFT_MULT")
     loss_mode = spec.get("loss_mode", "LOSS_SYMPLECTIC_IDENTITY")
+    target_rank = int(spec.get("target_rank", 1))
+
     # Load matrices in double precision (np.float64) to eliminate roundoff error
     if "generators" in spec:
         gens = [np.array(g, dtype=np.float64) for g in spec["generators"]]
+    elif "generator_vectors" in spec:
+        gens = []
+        for g_vec in spec["generator_vectors"]:
+            m = np.zeros((dim, dim), dtype=np.float64)
+            for x, dst in enumerate(g_vec):
+                m[int(dst), x] = 1.0
+            gens.append(m)
     else:
         from serrex.compiler import build_solvable_isa, build_symplectic_isa
 
@@ -157,9 +192,26 @@ def verify_certificate(
         else:
             gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
     inv_table = spec.get("inverse_table", list(range(len(gens))))
-    a0 = np.array(spec.get("canonical_a", np.eye(dim)), dtype=np.float64)
+
+    if "canonical_a" in spec:
+        a0 = np.array(spec["canonical_a"], dtype=np.float64)
+    elif "canonical_vector" in spec:
+        a0 = np.zeros((dim, dim), dtype=np.float64)
+        for x, dst in enumerate(spec["canonical_vector"]):
+            a0[int(dst), x] = 1.0
+    else:
+        a0 = np.eye(dim, dtype=np.float64)
+
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
-    target = np.array(spec.get("target_mask", np.eye(dim)), dtype=np.float64)
+
+    if "target_mask" in spec:
+        target = np.array(spec["target_mask"], dtype=np.float64)
+    elif "target_vector" in spec:
+        target = np.zeros((dim, dim), dtype=np.float64)
+        for x, dst in enumerate(spec["target_vector"]):
+            target[int(dst), x] = 1.0
+    else:
+        target = np.eye(dim, dtype=np.float64)
 
     base_norm = float(np.sum(a0 * a0) + np.sum(b0 * b0))
     if base_norm < 1e-6:
@@ -188,7 +240,9 @@ def verify_certificate(
 
     cur_a = a0.copy()
     cur_b = b0.copy()
-    init_loss = compute_trajectory_loss(cur_a, cur_b, loss_mode, dim, target, base_norm)
+    init_loss = compute_trajectory_loss(
+        cur_a, cur_b, loss_mode, dim, target, base_norm, target_rank=target_rank
+    )
 
     trajectory = []
     prev_loss = init_loss
@@ -210,7 +264,9 @@ def verify_certificate(
         else:
             cur_a = G @ cur_a
 
-        loss = compute_trajectory_loss(cur_a, cur_b, loss_mode, dim, target, base_norm)
+        loss = compute_trajectory_loss(
+            cur_a, cur_b, loss_mode, dim, target, base_norm, target_rank=target_rank
+        )
         delta = prev_loss - loss
         cur_rank = int(np.linalg.matrix_rank(cur_a))
         trajectory.append(
@@ -227,7 +283,9 @@ def verify_certificate(
     term_loss = prev_loss
     solved = term_loss < 1e-4
 
-    terminal_defect = compute_terminal_defect(cur_a, cur_b, loss_mode, dim, target)
+    terminal_defect = compute_terminal_defect(
+        cur_a, cur_b, loss_mode, dim, target, target_rank=target_rank
+    )
 
     # Decompile human-readable proof if semantic dictionary is available
     sem_dict = spec.get("semantic_dictionary", {})

@@ -19,6 +19,7 @@ from serrex.compiler import (
     ALGEBRA_MAP,
     LOSS_MAP,
     TRANSFORM_CONJUGACY_PAIR,
+    TRANSFORM_DISCRETE_VECTOR,
     TRANSFORM_MAP,
     build_solvable_isa,
     build_symplectic_isa,
@@ -41,6 +42,8 @@ class CayleySearchSwarm:
         solve_threshold: float = 1e-6,
         archive_ratio: float = 0.20,
         stagnation_limit: int = 3,
+        num_envs: int = 1,
+        auto_scale: bool = False,
         **_kwargs,
     ):
         if device is None:
@@ -52,6 +55,8 @@ class CayleySearchSwarm:
 
         self.spec_data = spec_data
         self.dim = int(spec_data.get("active_dim", spec_data.get("dim", 8)))
+        self.num_envs = max(1, int(num_envs))
+        self.auto_scale = bool(auto_scale)
         raw_beam = int(beam_width)
         if self.dim > 16:
             max_vram_beam = max(1024, int(131072 * (16.0 / self.dim) ** 2))
@@ -73,23 +78,49 @@ class CayleySearchSwarm:
         self.target_rank = int(spec_data.get("target_rank", self.dim))
 
         # Ground state initial matrices (preallocate contiguous flat arrays for ctypes)
-        self.init_a_np = np.ascontiguousarray(
-            spec_data.get("canonical_a", np.eye(self.dim)), dtype=np.float32
-        ).reshape(self.dim, self.dim)
+        if "canonical_a" in spec_data:
+            self.init_a_np = np.ascontiguousarray(
+                spec_data["canonical_a"], dtype=np.float32
+            ).reshape(self.dim, self.dim)
+        elif "canonical_vector" in spec_data:
+            a0 = np.zeros((self.dim, self.dim), dtype=np.float32)
+            for x, dst in enumerate(spec_data["canonical_vector"]):
+                a0[int(dst), x] = 1.0
+            self.init_a_np = np.ascontiguousarray(a0, dtype=np.float32)
+        else:
+            self.init_a_np = np.eye(self.dim, dtype=np.float32)
+
         self.init_b_np = np.ascontiguousarray(
             spec_data.get("canonical_b", np.zeros((self.dim, self.dim))), dtype=np.float32
         ).reshape(self.dim, self.dim)
-        self.target_mask_np = np.ascontiguousarray(
-            spec_data.get("target_mask", np.eye(self.dim)), dtype=np.float32
-        ).reshape(self.dim, self.dim)
+
+        if "target_mask" in spec_data:
+            self.target_mask_np = np.ascontiguousarray(
+                spec_data["target_mask"], dtype=np.float32
+            ).reshape(self.dim, self.dim)
+        elif "target_vector" in spec_data:
+            t = np.zeros((self.dim, self.dim), dtype=np.float32)
+            for x, dst in enumerate(spec_data["target_vector"]):
+                t[int(dst), x] = 1.0
+            self.target_mask_np = np.ascontiguousarray(t, dtype=np.float32)
+        else:
+            self.target_mask_np = np.eye(self.dim, dtype=np.float32)
 
         self.base_norm = float(np.sum(self.init_a_np**2) + np.sum(self.init_b_np**2))
         if self.base_norm < 1e-4:
             self.base_norm = float(self.dim)
 
         # Load generators and inverse pairing
-        raw_gens = spec_data.get("generators", [])
-        if not raw_gens:
+        if "generators" in spec_data:
+            raw_gens = spec_data["generators"]
+        elif "generator_vectors" in spec_data:
+            raw_gens = []
+            for g_vec in spec_data["generator_vectors"]:
+                m = np.zeros((self.dim, self.dim), dtype=np.float32)
+                for x, dst in enumerate(g_vec):
+                    m[int(dst), x] = 1.0
+                raw_gens.append(m)
+        else:
             if self.transform_type == TRANSFORM_CONJUGACY_PAIR:
                 raw_gens = build_solvable_isa(self.dim)
             else:
@@ -100,6 +131,36 @@ class CayleySearchSwarm:
             np.ascontiguousarray(g, dtype=np.float32).reshape(self.dim, self.dim) for g in raw_gens
         ]
         self.gens_np = np.ascontiguousarray(np.stack(gens_list, axis=0), dtype=np.float32)
+
+        # Extract or auto-detect discrete transition vectors if applicable
+        self.init_vec_np = None
+        self.gen_vecs_np = None
+        self.target_vec_np = None
+        vec_dtype = np.uint8 if self.dim <= 256 else np.uint16
+        if "canonical_vector" in spec_data:
+            self.init_vec_np = np.ascontiguousarray(spec_data["canonical_vector"], dtype=vec_dtype)
+        if "target_vector" in spec_data:
+            self.target_vec_np = np.ascontiguousarray(spec_data["target_vector"], dtype=vec_dtype)
+        if "generator_vectors" in spec_data:
+            self.gen_vecs_np = np.ascontiguousarray(spec_data["generator_vectors"], dtype=vec_dtype)
+
+        if (
+            self.target_vec_np is None
+            and self.target_mask_np is not None
+            and np.max(self.target_mask_np) > 0.5
+        ):
+            self.target_vec_np = np.ascontiguousarray(
+                np.argmax(self.target_mask_np, axis=0).astype(vec_dtype)
+            )
+
+        if self.gen_vecs_np is None and self.transform_type == TRANSFORM_DISCRETE_VECTOR:
+            vecs = []
+            for g in gens_list:
+                g_v = np.argmax(g, axis=0).astype(vec_dtype)
+                vecs.append(g_v)
+            self.gen_vecs_np = np.ascontiguousarray(np.stack(vecs, axis=0), dtype=vec_dtype)
+            if self.init_vec_np is None:
+                self.init_vec_np = np.arange(self.dim, dtype=vec_dtype)
 
         # PyTorch generators tensor for testing/reflection compatibility
         self.generators = torch.tensor(self.gens_np, device=self.device, dtype=torch.float32)
@@ -193,6 +254,13 @@ class CayleySearchSwarm:
                 ("gen_invs", ctypes.POINTER(ctypes.c_float)),
                 ("inverse_table", ctypes.POINTER(ctypes.c_int)),
                 ("idempotent_mask", ctypes.POINTER(ctypes.c_uint8)),
+                ("init_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
+                ("gen_vecs_u8", ctypes.POINTER(ctypes.c_uint8)),
+                ("init_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
+                ("gen_vecs_u16", ctypes.POINTER(ctypes.c_uint16)),
+                ("target_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
+                ("target_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
+                ("num_envs", ctypes.c_int),
             ]
 
         class CudaSwarmStats(ctypes.Structure):
@@ -209,6 +277,8 @@ class CayleySearchSwarm:
                 ("adaptive_reseed_count", ctypes.c_int),
                 ("horizon_extended", ctypes.c_int),
                 ("stratum_flushes", ctypes.c_int),
+                ("num_envs", ctypes.c_int),
+                ("winning_env_id", ctypes.c_int),
             ]
 
         lib_path = Path("build/lib/libserrex_cuda_swarm.so").resolve()
@@ -231,6 +301,15 @@ class CayleySearchSwarm:
             ctypes.POINTER(CudaSwarmStats),
         ]
         lib.serrex_cuda_swarm_search.restype = ctypes.c_int
+
+        lib.serrex_cuda_swarm_auto_scale.argtypes = [
+            ctypes.POINTER(CudaProblemConfig),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.serrex_cuda_swarm_auto_scale.restype = ctypes.c_int
+
         lib.serrex_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
         lib.serrex_cuda_swarm_destroy.restype = None
 
@@ -251,11 +330,64 @@ class CayleySearchSwarm:
         cfg.inverse_table = self.inv_table_np.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
         cfg.idempotent_mask = self.idempotent_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
 
+        if self.init_vec_np is not None and self.gen_vecs_np is not None:
+            if self.dim <= 256:
+                cfg.init_vec_u8 = self.init_vec_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+                cfg.gen_vecs_u8 = self.gen_vecs_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+                cfg.init_vec_u16 = None
+                cfg.gen_vecs_u16 = None
+            else:
+                cfg.init_vec_u8 = None
+                cfg.gen_vecs_u8 = None
+                cfg.init_vec_u16 = self.init_vec_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16))
+                cfg.gen_vecs_u16 = self.gen_vecs_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16))
+        else:
+            cfg.init_vec_u8 = None
+            cfg.gen_vecs_u8 = None
+            cfg.init_vec_u16 = None
+            cfg.gen_vecs_u16 = None
+
+        if self.target_vec_np is not None:
+            if self.dim <= 256:
+                cfg.target_vec_u8 = self.target_vec_np.ctypes.data_as(
+                    ctypes.POINTER(ctypes.c_uint8)
+                )
+                cfg.target_vec_u16 = None
+            else:
+                cfg.target_vec_u8 = None
+                cfg.target_vec_u16 = self.target_vec_np.ctypes.data_as(
+                    ctypes.POINTER(ctypes.c_uint16)
+                )
+        else:
+            cfg.target_vec_u8 = None
+            cfg.target_vec_u16 = None
+
+        cfg.num_envs = self.num_envs
+
+        if self.auto_scale:
+            out_e = ctypes.c_int(self.num_envs)
+            out_b = ctypes.c_int(self.beam_width)
+            ret = lib.serrex_cuda_swarm_auto_scale(
+                ctypes.byref(cfg),
+                self.max_depth,
+                ctypes.byref(out_e),
+                ctypes.byref(out_b),
+            )
+            if ret == 0:
+                self.num_envs = out_e.value
+                self.beam_width = out_b.value
+                cfg.num_envs = self.num_envs
+
         if console is not None:
             name = self.spec_data.get("name", "serrex_problem")
+            engine_str = (
+                "Vectorized Transition Vectors"
+                if self.transform_type == TRANSFORM_DISCRETE_VECTOR
+                else "Tensor Core Zero-Copy"
+            )
             console.print(
                 f"[bold cyan][cayley-cuda][/bold cyan] Launching 100% Native CUDA Swarm on [bold green]{name}[/bold green] "
-                f"(dim={self.dim}, beam={self.beam_width:,}, K={self.num_generators}, engine=[bold magenta]Tensor Core Zero-Copy[/bold magenta])"
+                f"(dim={self.dim}, beam={self.beam_width:,}, envs={self.num_envs}, K={self.num_generators}, engine=[bold magenta]{engine_str}[/bold magenta])"
             )
 
         ctx = lib.serrex_cuda_swarm_create(
@@ -292,6 +424,11 @@ class CayleySearchSwarm:
                     f"Throughput: [bold green]{stats.throughput_m_sps:.1f}M SPS[/bold green] | "
                     f"Total: {stats.total_nodes_expanded:,} nodes ({stats.duration_sec * 1000:.2f}ms)"
                 )
+                if stats.num_envs > 1:
+                    console.print(
+                        f"  [cyan]Parallel Environments[/cyan] | Envs: [bold green]{stats.num_envs}[/bold green] | "
+                        f"Winning Env ID: [bold magenta]{stats.winning_env_id}[/bold magenta]"
+                    )
                 if stats.plateau_detected_steps > 0 or stats.stratum_flushes > 0:
                     ext_str = " (Extended 1.5x)" if stats.horizon_extended else ""
                     flush_str = (
@@ -323,6 +460,8 @@ class CayleySearchSwarm:
                 "adaptive_reseed_count": stats.adaptive_reseed_count,
                 "horizon_extended": bool(stats.horizon_extended),
                 "stratum_flushes": stats.stratum_flushes,
+                "num_envs": stats.num_envs,
+                "winning_env_id": stats.winning_env_id,
             }
             return solved, winning_word, final_defect, meta_report
         finally:

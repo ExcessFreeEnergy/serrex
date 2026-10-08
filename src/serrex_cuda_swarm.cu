@@ -24,7 +24,8 @@
 
 enum {
     TRANSFORM_CONJUGACY_PAIR = 0,
-    TRANSFORM_LEFT_MULT      = 1
+    TRANSFORM_LEFT_MULT      = 1,
+    TRANSFORM_DISCRETE_VECTOR = 2
 };
 
 enum {
@@ -34,17 +35,43 @@ enum {
     LOSS_SPECTRAL_DIAGONAL    = 3,
     LOSS_TARGET_MATRIX        = 4,
     LOSS_SUBSPACE_CONTAINMENT = 5,
-    LOSS_PAIRWISE_SYNCHRONIZING = 6
+    LOSS_PAIRWISE_SYNCHRONIZING = 6,
+    LOSS_IMAGE_DEFECT         = 7,
+    LOSS_DISCRETE_HAMMING     = 8
 };
 
 // ---------------------------------------------------------------------------
-// CUDA Constant Memory (< 18 KB total, well below 64 KB limit)
+// CUDA Constant Memory (< 26 KB total, well below 64 KB limit)
 // ---------------------------------------------------------------------------
 __constant__ float c_target_mask[MAX_COEFFS];
 __constant__ float c_proj[HASH_M * MAX_COEFFS];
 __constant__ unsigned long long c_primes[HASH_M];
 __constant__ int c_inv_table[MAX_GENS];
 __constant__ unsigned char c_idempotent[MAX_GENS];
+__constant__ unsigned char c_gen_vecs[MAX_GENS * 256];
+__constant__ unsigned char c_target_vec[256];
+__constant__ unsigned int c_env_hash_mask;
+__constant__ size_t c_env_hash_size;
+
+// ---------------------------------------------------------------------------
+// Fast 64-bit Murmur3 Mix for Exact Discrete Transition Vectors
+// ---------------------------------------------------------------------------
+__device__ inline unsigned long long hash_murmur3_bytes(const unsigned char* key, int len) {
+    unsigned long long h = 0x9e3779b97f4a7c15ULL ^ (unsigned long long)len;
+    for (int i = 0; i < len; i++) {
+        unsigned long long k = (unsigned long long)key[i];
+        k *= 0xff51afd7ed558ccdULL;
+        k ^= k >> 33;
+        k *= 0xc4ceb9fe1a85ec53ULL;
+        h ^= k;
+        h = (h << 31) | (h >> 33);
+        h = h * 5 + 0x52dce729;
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return (h == 0ULL) ? 1ULL : h;
+}
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -84,15 +111,16 @@ __device__ inline unsigned int hash_murmur(unsigned long long k) {
 
 // ---------------------------------------------------------------------------
 // GPU Transposition Deduplication via Open-Addressing atomicCAS in VRAM
-// Probes up to 32 linear slots in the 536 MB device hash table.
+// Probes up to 32 linear slots in the per-environment device hash table partition.
 // Returns true if new unique state was inserted, false if already visited.
 // ---------------------------------------------------------------------------
-__device__ inline bool gpu_hash_insert(unsigned long long* __restrict__ table, unsigned long long h) {
+__device__ inline bool gpu_hash_insert(unsigned long long* __restrict__ table, unsigned long long h, int env_id) {
     if (h == 0ULL) h = 1ULL;
     unsigned int slot = hash_murmur(h);
+    unsigned long long* env_table = table + (size_t)env_id * c_env_hash_size;
     for (int probe = 0; probe < 32; probe++) {
-        unsigned int cur = (slot + probe) & HASH_TABLE_MASK;
-        unsigned long long old = atomicCAS(&table[cur], 0ULL, h);
+        unsigned int cur = (slot + probe) & c_env_hash_mask;
+        unsigned long long old = atomicCAS(&env_table[cur], 0ULL, h);
         if (old == 0ULL) {
             return true;  // Inserted new!
         }
@@ -110,16 +138,18 @@ __device__ inline bool gpu_hash_insert(unsigned long long* __restrict__ table, u
 // Reads directly from contiguous cuBLAS GEMM output without transpose memory traffic
 // ---------------------------------------------------------------------------
 __global__ void fused_defect_hash_prune_kernel(
-    const float* __restrict__ gemm_out_a,    // (K * d, B * d)
-    const int* __restrict__ parent_actions,   // (B)
-    unsigned long long* __restrict__ out_sort_keys, // (B * K)
-    int* __restrict__ out_cand_indices,       // (B * K)
+    const float* __restrict__ gemm_out_a,    // (E * (K * d) * (B * d))
+    const int* __restrict__ parent_actions,   // (E * B)
+    unsigned long long* __restrict__ out_sort_keys, // (E * cur_B * K)
+    int* __restrict__ out_cand_indices,       // (E * cur_B * K)
     unsigned long long* __restrict__ hash_table,
-    int* __restrict__ d_solve_flag,
+    const int* __restrict__ d_solve_flags,
     int* __restrict__ d_winning_idx,
     int* __restrict__ d_winning_depth,
-    float* __restrict__ d_best_defect,
+    int* __restrict__ d_winning_env,
+    float* __restrict__ d_best_defects,
     int* __restrict__ d_dup_counter,
+    int num_envs,
     int cur_B,
     int K,
     int dim,
@@ -129,20 +159,27 @@ __global__ void fused_defect_hash_prune_kernel(
     float solve_threshold,
     int transform_type,
     int depth,
-    const GpuControllerState* __restrict__ ctrl
+    const GpuControllerState* __restrict__ ctrl,
+    int B
 ) {
-    if (*d_solve_flag != 0) return;
-
     int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_cand = cur_B * K;
+    int cands_per_env = cur_B * K;
+    int total_cand = num_envs * cands_per_env;
     if (cand_idx >= total_cand) return;
 
-    int parent_idx = cand_idx / K;
-    int gen_idx = cand_idx % K;
+    int env_id = cand_idx / cands_per_env;
+    int cand_in_env = cand_idx % cands_per_env;
+    int parent_idx = cand_in_env / K;
+    int gen_idx = cand_in_env % K;
 
     out_cand_indices[cand_idx] = cand_idx;
     unsigned int pruned_bits = __float_as_uint(1e9f);
     unsigned long long pruned_key = ((unsigned long long)pruned_bits) << 32;
+
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
 
     // 1. Basic Action Pruning Rules (Immediate tree pruning)
     // - Gen 0 is always the identity NOOP (never branch back into identity)
@@ -153,7 +190,7 @@ __global__ void fused_defect_hash_prune_kernel(
         return;
     }
 
-    int p_act = parent_actions[parent_idx];
+    int p_act = parent_actions[env_id * B + parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
         out_sort_keys[cand_idx] = pruned_key;
@@ -166,8 +203,7 @@ __global__ void fused_defect_hash_prune_kernel(
     }
 
     // 2. Locate child matrix in cuBLAS row-major memory
-    // Memory layout: cuBLAS batched GEMM writes (K * dim) rows by (cur_B * dim) columns.
-    // Child candidate (parent_idx, gen_idx) starts at row (gen_idx * dim) and col (parent_idx * dim).
+    const float* env_gemm = gemm_out_a + (size_t)env_id * (K * dim) * (B * dim);
     int total_cols = cur_B * dim;
     int row_start = gen_idx * dim;
     int col_start = parent_idx * dim;
@@ -183,7 +219,7 @@ __global__ void fused_defect_hash_prune_kernel(
 
     #pragma unroll 4
     for (int r = 0; r < dim; r++) {
-        const float* row_ptr = gemm_out_a + (row_start + r) * total_cols + col_start;
+        const float* row_ptr = env_gemm + (row_start + r) * total_cols + col_start;
         float v_r = 0.0f;
         #pragma unroll 4
         for (int c = 0; c < dim; c++) {
@@ -246,8 +282,7 @@ __global__ void fused_defect_hash_prune_kernel(
     }
 
     // 5. Open-Addressing Deduplication via atomicCAS in VRAM
-    // Prevents redundant re-expansion of previously seen algebraic configurations.
-    bool is_unique = gpu_hash_insert(hash_table, h);
+    bool is_unique = gpu_hash_insert(hash_table, h, env_id);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
         out_sort_keys[cand_idx] = pruned_key;
@@ -255,19 +290,19 @@ __global__ void fused_defect_hash_prune_kernel(
     }
 
     // 6. Encode 64-bit RadixSort Key:
-    // Upper 32 bits = defect float (IEEE-754 positive floats preserve order under unsigned uint).
-    // Lower 32 bits = random projection hash (unbiased reservoir tie-breaking across flat neutral manifolds).
     unsigned int defect_bits = __float_as_uint(defect);
     unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     // Check goal discovery atomically
     if (defect <= solve_threshold) {
-        if (atomicCAS(d_solve_flag, 0, 1) == 0) {
-            *d_winning_idx = cand_idx;
+        int* env_solve_ptr = (int*)d_solve_flags + env_id;
+        if (atomicCAS(env_solve_ptr, 0, 1) == 0) {
+            *d_winning_env = env_id;
+            *d_winning_idx = cand_in_env;
             *d_winning_depth = depth;
-            if (d_best_defect) {
-                *d_best_defect = defect;
+            if (d_best_defects) {
+                d_best_defects[env_id] = defect;
             }
         }
     }
@@ -284,11 +319,13 @@ __global__ void vectorized_defect_hash_kernel_d16(
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
-    int* __restrict__ d_solve_flag,
+    const int* __restrict__ d_solve_flags,
     int* __restrict__ d_winning_idx,
     int* __restrict__ d_winning_depth,
-    float* __restrict__ d_best_defect,
+    int* __restrict__ d_winning_env,
+    float* __restrict__ d_best_defects,
     int* __restrict__ d_dup_counter,
+    int num_envs,
     int cur_B,
     int K,
     int loss_mode,
@@ -297,20 +334,27 @@ __global__ void vectorized_defect_hash_kernel_d16(
     float solve_threshold,
     int transform_type,
     int depth,
-    const GpuControllerState* __restrict__ ctrl
+    const GpuControllerState* __restrict__ ctrl,
+    int B
 ) {
-    if (*d_solve_flag != 0) return;
-
     int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_cand = cur_B * K;
+    int cands_per_env = cur_B * K;
+    int total_cand = num_envs * cands_per_env;
     if (cand_idx >= total_cand) return;
+
+    int env_id = cand_idx / cands_per_env;
+    int cand_in_env = cand_idx % cands_per_env;
+    int parent_idx = cand_in_env / K;
+    int gen_idx = cand_in_env % K;
 
     out_cand_indices[cand_idx] = cand_idx;
     unsigned int pruned_bits = __float_as_uint(1e9f);
     unsigned long long pruned_key = ((unsigned long long)pruned_bits) << 32;
 
-    int parent_idx = cand_idx / K;
-    int gen_idx = cand_idx % K;
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
 
     // 1. Action Pruning Rules
     if (gen_idx == 0) {
@@ -318,7 +362,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
         return;
     }
 
-    int p_act = parent_actions[parent_idx];
+    int p_act = parent_actions[env_id * B + parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
         out_sort_keys[cand_idx] = pruned_key;
@@ -330,6 +374,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
         return;
     }
 
+    const float* env_gemm = gemm_out_a + (size_t)env_id * (K * 16) * (B * 16);
     int total_cols = cur_B * 16;
     int row_start = gen_idx * 16;
     int col_start = parent_idx * 16;
@@ -344,7 +389,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
     // 2. Vectorized 128-bit Loads (4 x float4 = 16 floats per row)
     #pragma unroll 4
     for (int r = 0; r < 16; r++) {
-        const float4* r4 = (const float4*)(gemm_out_a + (row_start + r) * total_cols + col_start);
+        const float4* r4 = (const float4*)(env_gemm + (row_start + r) * total_cols + col_start);
         float4 v0 = r4[0];
         float4 v1 = r4[1];
         float4 v2 = r4[2];
@@ -419,7 +464,7 @@ __global__ void vectorized_defect_hash_kernel_d16(
     }
 
     // 5. Open-Addressing Deduplication via atomicCAS in VRAM
-    bool is_unique = gpu_hash_insert(hash_table, h);
+    bool is_unique = gpu_hash_insert(hash_table, h, env_id);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
         out_sort_keys[cand_idx] = pruned_key;
@@ -432,11 +477,13 @@ __global__ void vectorized_defect_hash_kernel_d16(
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
-        if (atomicCAS(d_solve_flag, 0, 1) == 0) {
-            *d_winning_idx = cand_idx;
+        int* env_solve_ptr = (int*)d_solve_flags + env_id;
+        if (atomicCAS(env_solve_ptr, 0, 1) == 0) {
+            *d_winning_env = env_id;
+            *d_winning_idx = cand_in_env;
             *d_winning_depth = depth;
-            if (d_best_defect) {
-                *d_best_defect = defect;
+            if (d_best_defects) {
+                d_best_defects[env_id] = defect;
             }
         }
     }
@@ -452,11 +499,13 @@ __global__ void vectorized_defect_hash_kernel_d8(
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
-    int* __restrict__ d_solve_flag,
+    const int* __restrict__ d_solve_flags,
     int* __restrict__ d_winning_idx,
     int* __restrict__ d_winning_depth,
-    float* __restrict__ d_best_defect,
+    int* __restrict__ d_winning_env,
+    float* __restrict__ d_best_defects,
     int* __restrict__ d_dup_counter,
+    int num_envs,
     int cur_B,
     int K,
     int loss_mode,
@@ -465,20 +514,27 @@ __global__ void vectorized_defect_hash_kernel_d8(
     float solve_threshold,
     int transform_type,
     int depth,
-    const GpuControllerState* __restrict__ ctrl
+    const GpuControllerState* __restrict__ ctrl,
+    int B
 ) {
-    if (*d_solve_flag != 0) return;
-
     int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_cand = cur_B * K;
+    int cands_per_env = cur_B * K;
+    int total_cand = num_envs * cands_per_env;
     if (cand_idx >= total_cand) return;
+
+    int env_id = cand_idx / cands_per_env;
+    int cand_in_env = cand_idx % cands_per_env;
+    int parent_idx = cand_in_env / K;
+    int gen_idx = cand_in_env % K;
 
     out_cand_indices[cand_idx] = cand_idx;
     unsigned int pruned_bits = __float_as_uint(1e9f);
     unsigned long long pruned_key = ((unsigned long long)pruned_bits) << 32;
 
-    int parent_idx = cand_idx / K;
-    int gen_idx = cand_idx % K;
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
 
     // 1. Action Pruning Rules
     if (gen_idx == 0) {
@@ -486,7 +542,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
         return;
     }
 
-    int p_act = parent_actions[parent_idx];
+    int p_act = parent_actions[env_id * B + parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
         out_sort_keys[cand_idx] = pruned_key;
@@ -498,6 +554,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
         return;
     }
 
+    const float* env_gemm = gemm_out_a + (size_t)env_id * (K * 8) * (B * 8);
     int total_cols = cur_B * 8;
     int row_start = gen_idx * 8;
     int col_start = parent_idx * 8;
@@ -511,7 +568,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
 
     #pragma unroll 4
     for (int r = 0; r < 8; r++) {
-        const float4* r4 = (const float4*)(gemm_out_a + (row_start + r) * total_cols + col_start);
+        const float4* r4 = (const float4*)(env_gemm + (row_start + r) * total_cols + col_start);
         float4 v0 = r4[0];
         float4 v1 = r4[1];
 
@@ -575,7 +632,7 @@ __global__ void vectorized_defect_hash_kernel_d8(
         h += (unsigned long long)(z * c_primes[m]);
     }
 
-    bool is_unique = gpu_hash_insert(hash_table, h);
+    bool is_unique = gpu_hash_insert(hash_table, h, env_id);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
         out_sort_keys[cand_idx] = pruned_key;
@@ -587,11 +644,13 @@ __global__ void vectorized_defect_hash_kernel_d8(
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
-        if (atomicCAS(d_solve_flag, 0, 1) == 0) {
-            *d_winning_idx = cand_idx;
+        int* env_solve_ptr = (int*)d_solve_flags + env_id;
+        if (atomicCAS(env_solve_ptr, 0, 1) == 0) {
+            *d_winning_env = env_id;
+            *d_winning_idx = cand_in_env;
             *d_winning_depth = depth;
-            if (d_best_defect) {
-                *d_best_defect = defect;
+            if (d_best_defects) {
+                d_best_defects[env_id] = defect;
             }
         }
     }
@@ -630,11 +689,13 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     unsigned long long* __restrict__ out_sort_keys,
     int* __restrict__ out_cand_indices,
     unsigned long long* __restrict__ hash_table,
-    int* __restrict__ d_solve_flag,
+    const int* __restrict__ d_solve_flags,
     int* __restrict__ d_winning_idx,
     int* __restrict__ d_winning_depth,
-    float* __restrict__ d_best_defect,
+    int* __restrict__ d_winning_env,
+    float* __restrict__ d_best_defects,
     int* __restrict__ d_dup_counter,
+    int num_envs,
     int cur_B,
     int K,
     int loss_mode,
@@ -642,27 +703,34 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     float hash_delta,
     float solve_threshold,
     int depth,
-    const GpuControllerState* __restrict__ ctrl
+    const GpuControllerState* __restrict__ ctrl,
+    int B
 ) {
-    if (*d_solve_flag != 0) return;
-
     int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_cand = cur_B * K;
+    int cands_per_env = cur_B * K;
+    int total_cand = num_envs * cands_per_env;
     if (cand_idx >= total_cand) return;
+
+    int env_id = cand_idx / cands_per_env;
+    int cand_in_env = cand_idx % cands_per_env;
+    int parent_idx = cand_in_env / K;
+    int gen_idx = cand_in_env % K;
 
     out_cand_indices[cand_idx] = cand_idx;
     unsigned int pruned_bits = __float_as_uint(1e9f);
     unsigned long long pruned_key = ((unsigned long long)pruned_bits) << 32;
 
-    int parent_idx = cand_idx / K;
-    int gen_idx = cand_idx % K;
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
 
     if (gen_idx == 0) {
         out_sort_keys[cand_idx] = pruned_key;
         return;
     }
 
-    int p_act = parent_actions[parent_idx];
+    int p_act = parent_actions[env_id * B + parent_idx];
     int inv_act = c_inv_table[p_act];
     if (inv_act != 255 && gen_idx == inv_act) {
         out_sort_keys[cand_idx] = pruned_key;
@@ -675,6 +743,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     }
 
     // Load parent A (8x8) from frontier_a
+    const float* env_front_a = frontier_a + (size_t)env_id * 8 * (B * 8);
     int frontier_cols = cur_B * 8;
     int parent_col = parent_idx * 8;
     float A[8][8];
@@ -682,7 +751,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     for (int r = 0; r < 8; r++) {
         #pragma unroll
         for (int c = 0; c < 8; c++) {
-            A[r][c] = frontier_a[r * frontier_cols + parent_col + c];
+            A[r][c] = env_front_a[r * frontier_cols + parent_col + c];
         }
     }
 
@@ -760,6 +829,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     }
 
     // Store A_prime into gemm_out_a
+    float* env_gemm_a = gemm_out_a + (size_t)env_id * (K * 8) * (B * 8);
     int out_cols = cur_B * 8;
     int out_row_start = gen_idx * 8;
     int out_col_start = parent_idx * 8;
@@ -767,7 +837,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     for (int r = 0; r < 8; r++) {
         #pragma unroll
         for (int c = 0; c < 8; c++) {
-            gemm_out_a[(out_row_start + r) * out_cols + out_col_start + c] = A_prime[r][c];
+            env_gemm_a[(out_row_start + r) * out_cols + out_col_start + c] = A_prime[r][c];
         }
     }
 
@@ -775,12 +845,14 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     float norm_sq_b = 0.0f;
     float diag_sq_b = 0.0f;
     if (frontier_b != nullptr && gemm_out_b != nullptr) {
-        float B[8][8];
+        const float* env_front_b = frontier_b + (size_t)env_id * 8 * (B * 8);
+        float* env_gemm_b = gemm_out_b + (size_t)env_id * (K * 8) * (B * 8);
+        float B_mat[8][8];
         #pragma unroll
         for (int r = 0; r < 8; r++) {
             #pragma unroll
             for (int c = 0; c < 8; c++) {
-                B[r][c] = frontier_b[r * frontier_cols + parent_col + c];
+                B_mat[r][c] = env_front_b[r * frontier_cols + parent_col + c];
             }
         }
         float MB[8][8];
@@ -791,7 +863,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
                 float sum = 0.0f;
                 #pragma unroll
                 for (int k = 0; k < 8; k++) {
-                    sum += G[r][k] * B[k][c];
+                    sum += G[r][k] * B_mat[k][c];
                 }
                 MB[r][c] = sum;
             }
@@ -805,7 +877,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
                 for (int k = 0; k < 8; k++) {
                     sum += MB[r][k] * G_inv[k][c];
                 }
-                gemm_out_b[(out_row_start + r) * out_cols + out_col_start + c] = sum;
+                env_gemm_b[(out_row_start + r) * out_cols + out_col_start + c] = sum;
                 norm_sq_b += sum * sum;
                 if (r == c) {
                     diag_sq_b += sum * sum;
@@ -815,14 +887,14 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
             for (int m = 0; m < 16; m++) {
                 const float4* p4 = (const float4*)(c_proj + m * MAX_COEFFS + r * 8);
                 float4 p0 = p4[0]; float4 p1 = p4[1];
-                float row_dot = (p0.x * gemm_out_b[(out_row_start + r) * out_cols + out_col_start] +
-                                 p0.y * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 1] +
-                                 p0.z * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 2] +
-                                 p0.w * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 3]) +
-                                (p1.x * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 4] +
-                                 p1.y * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 5] +
-                                 p1.z * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 6] +
-                                 p1.w * gemm_out_b[(out_row_start + r) * out_cols + out_col_start + 7]);
+                float row_dot = (p0.x * env_gemm_b[(out_row_start + r) * out_cols + out_col_start] +
+                                 p0.y * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 1] +
+                                 p0.z * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 2] +
+                                 p0.w * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 3]) +
+                                (p1.x * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 4] +
+                                 p1.y * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 5] +
+                                 p1.z * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 6] +
+                                 p1.w * env_gemm_b[(out_row_start + r) * out_cols + out_col_start + 7]);
                 proj_dots[m] += 0.314159f * row_dot;
             }
         }
@@ -857,7 +929,7 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
         h += (unsigned long long)(z * c_primes[m]);
     }
 
-    bool is_unique = gpu_hash_insert(hash_table, h);
+    bool is_unique = gpu_hash_insert(hash_table, h, env_id);
     if (!is_unique) {
         atomicAdd(d_dup_counter, 1);
         out_sort_keys[cand_idx] = pruned_key;
@@ -869,12 +941,321 @@ __global__ void vectorized_conjugacy_gemm_defect_kernel_d8(
     out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
 
     if (defect <= solve_threshold) {
-        if (atomicCAS(d_solve_flag, 0, 1) == 0) {
-            *d_winning_idx = cand_idx;
+        int* env_solve_ptr = (int*)d_solve_flags + env_id;
+        if (atomicCAS(env_solve_ptr, 0, 1) == 0) {
+            *d_winning_env = env_id;
+            *d_winning_idx = cand_in_env;
             *d_winning_depth = depth;
-            if (d_best_defect) {
-                *d_best_defect = defect;
+            if (d_best_defects) {
+                d_best_defects[env_id] = defect;
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// High-Throughput Fused Transition Vector Composition & Evaluation Kernel
+// Evaluates discrete endomorphism composition child[x] = g[parent[x]] in registers.
+// Supports multi-environment batched execution (E environments x cur_B parents x K generators).
+// ---------------------------------------------------------------------------
+__global__ void vectorized_transition_vector_kernel(
+    const unsigned char* __restrict__ frontier_vec,  // (E * cur_B * dim)
+    const int* __restrict__ parent_actions,          // (E * cur_B)
+    const unsigned char* __restrict__ gen_vecs,      // (K * dim)
+    const unsigned char* __restrict__ target_vec,    // (dim)
+    unsigned char* __restrict__ out_cand_vec,        // (E * cur_B * K * dim)
+    unsigned long long* __restrict__ out_sort_keys,  // (E * cur_B * K)
+    int* __restrict__ out_cand_indices,              // (E * cur_B * K)
+    unsigned long long* __restrict__ hash_table,
+    const int* __restrict__ d_solve_flags,           // (E)
+    int* __restrict__ d_winning_idx,
+    int* __restrict__ d_winning_depth,
+    int* __restrict__ d_winning_env,
+    float* __restrict__ d_best_defects,              // (E)
+    int* __restrict__ d_dup_counter,
+    int num_envs,
+    int cur_B,
+    int K,
+    int dim,
+    int loss_mode,
+    int target_rank,
+    float solve_threshold,
+    int depth,
+    const GpuControllerState* __restrict__ ctrl,
+    int B
+) {
+    int cand_idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int cands_per_env = cur_B * K;
+    int total_cand = num_envs * cands_per_env;
+    if (cand_idx >= total_cand) return;
+
+    int env_id = cand_idx / cands_per_env;
+    int cand_in_env = cand_idx % cands_per_env;
+    int parent_idx = cand_in_env / K;
+    int gen_idx = cand_in_env % K;
+
+    out_cand_indices[cand_idx] = cand_idx;
+    unsigned int pruned_bits = __float_as_uint(1e9f);
+    unsigned long long pruned_key = ((unsigned long long)pruned_bits) << 32;
+
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
+
+    // Functional composition: child[x] = g[parent[x]]
+    const unsigned char* p_vec = frontier_vec + (env_id * B + parent_idx) * dim;
+    const unsigned char* g_vec = gen_vecs ? (gen_vecs + gen_idx * dim) : (c_gen_vecs + gen_idx * dim);
+    unsigned char* c_vec = out_cand_vec + cand_idx * dim;
+
+    unsigned char local_child[MAX_DIM];
+    #pragma unroll 16
+    for (int x = 0; x < dim; x++) {
+        unsigned char px = p_vec[x];
+        unsigned char cx = (px < dim) ? g_vec[px] : px;
+        local_child[x] = cx;
+        c_vec[x] = cx;
+    }
+
+    // Generator 0 is always the identity NOOP
+    if (gen_idx == 0) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
+
+    int p_act = parent_actions[env_id * B + parent_idx];
+    int inv_act = c_inv_table[p_act];
+    if (inv_act != 255 && gen_idx == inv_act) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
+
+    if (c_idempotent[gen_idx] && gen_idx == p_act) {
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
+
+    // Calculate defect
+    float defect = 0.0f;
+    if (loss_mode == LOSS_PAIRWISE_SYNCHRONIZING) {
+        int counts[MAX_DIM] = {0};
+        #pragma unroll 16
+        for (int x = 0; x < dim; x++) {
+            if (local_child[x] < dim) counts[local_child[x]]++;
+        }
+        float sum_v_sq = 0.0f;
+        #pragma unroll 16
+        for (int r = 0; r < dim; r++) {
+            sum_v_sq += (float)(counts[r] * counts[r]);
+        }
+        float denom = (float)(dim * (dim - 1));
+        if (denom < 1.0f) denom = 1.0f;
+        defect = ((float)(dim * dim) - sum_v_sq) / denom;
+    } else if (loss_mode == LOSS_IMAGE_DEFECT) {
+        unsigned int mask = 0;
+        #pragma unroll 16
+        for (int x = 0; x < dim; x++) {
+            if (local_child[x] < 32) mask |= (1U << local_child[x]);
+        }
+        int rank = __popc(mask);
+        int denom = dim - target_rank;
+        if (denom <= 0) denom = 1;
+        defect = (float)(rank - target_rank) / (float)denom;
+    } else if (loss_mode == LOSS_DISCRETE_HAMMING) {
+        int diffs = 0;
+        const unsigned char* t_vec = target_vec ? target_vec : c_target_vec;
+        #pragma unroll 16
+        for (int x = 0; x < dim; x++) {
+            unsigned char t_val = t_vec ? t_vec[x] : (unsigned char)x;
+            if (local_child[x] != t_val) diffs++;
+        }
+        defect = (float)diffs / (float)dim;
+    } else {
+        int counts[MAX_DIM] = {0};
+        #pragma unroll 16
+        for (int x = 0; x < dim; x++) {
+            if (local_child[x] < dim) counts[local_child[x]]++;
+        }
+        float sum_v_sq = 0.0f;
+        #pragma unroll 16
+        for (int r = 0; r < dim; r++) {
+            sum_v_sq += (float)(counts[r] * counts[r]);
+        }
+        float denom = (float)(dim * (dim - 1));
+        if (denom < 1.0f) denom = 1.0f;
+        defect = ((float)(dim * dim) - sum_v_sq) / denom;
+    }
+    if (defect < 0.0f) defect = 0.0f;
+
+    // Fast 64-bit integer hash on vector bytes
+    unsigned long long h = hash_murmur3_bytes(local_child, dim);
+
+    bool is_unique = gpu_hash_insert(hash_table, h, env_id);
+    if (!is_unique) {
+        atomicAdd(d_dup_counter, 1);
+        out_sort_keys[cand_idx] = pruned_key;
+        return;
+    }
+
+    unsigned int defect_bits = __float_as_uint(defect);
+    unsigned int secondary_key = (unsigned int)(h ^ (h >> 32));
+    out_sort_keys[cand_idx] = (((unsigned long long)defect_bits) << 32) | (unsigned long long)secondary_key;
+
+    if (defect <= solve_threshold) {
+        int* env_solve_ptr = (int*)d_solve_flags + env_id;
+        if (atomicCAS(env_solve_ptr, 0, 1) == 0) {
+            *d_winning_env = env_id;
+            *d_winning_idx = cand_in_env;
+            *d_winning_depth = depth;
+            if (d_best_defects) {
+                d_best_defects[env_id] = defect;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fused Frontier Gather, Reseed & Milestone Archive Kernel for Transition Vectors
+// Supports batched multi-environment swarms with cross-island pollination.
+// ---------------------------------------------------------------------------
+__global__ void fused_gather_reseed_milestones_vector_kernel(
+    const unsigned char* __restrict__ cand_vec,      // (E * cur_B * K * dim)
+    const int* __restrict__ parent_depths,           // (E * cur_B)
+    const unsigned long long* __restrict__ sorted_sort_keys, // (E * cur_B * K)
+    const int* __restrict__ sorted_cand_idx,         // (E * cur_B * K)
+    unsigned char* __restrict__ next_frontier_vec,   // (E * next_B * dim)
+    int* __restrict__ next_depths,                   // (E * next_B)
+    int* __restrict__ next_actions,                  // (E * next_B)
+    int* __restrict__ out_chosen_parents,            // (E * next_B)
+    int* __restrict__ out_chosen_actions,            // (E * next_B)
+    int* __restrict__ out_jump_depth,                // (E * next_B)
+    int cur_B,
+    int next_B,
+    int K,
+    int dim,
+    int num_envs,
+    int B,
+    unsigned char* __restrict__ archive_vec,         // (E * archive_capacity * dim)
+    int* __restrict__ archive_depth,                 // (E * archive_capacity)
+    int* __restrict__ archive_action,                // (E * archive_capacity)
+    float* __restrict__ archive_defect,              // (E * archive_capacity)
+    int* __restrict__ archive_parent_idx,            // (E * archive_capacity)
+    int* __restrict__ archive_count,                 // (E)
+    int archive_capacity,
+    const int* __restrict__ d_solve_flags,           // (E)
+    const GpuControllerState* __restrict__ ctrl      // (E)
+) {
+    int env_id = blockIdx.x;
+    if (d_solve_flags && d_solve_flags[env_id] != 0) return;
+
+    int new_b = blockIdx.y * blockDim.x + threadIdx.x;
+    if (new_b >= next_B) return;
+
+    const GpuControllerState* env_ctrl = ctrl ? (ctrl + env_id) : nullptr;
+    int total_in_archive = archive_count ? archive_count[env_id] : 0;
+    int reseed_count = (env_ctrl && total_in_archive > 0) ? env_ctrl->reseed_count : 0;
+    if (reseed_count > total_in_archive) reseed_count = total_in_archive;
+    int normal_count = next_B - reseed_count;
+
+    int env_sorted_offset = env_id * (cur_B * K);
+    int env_front_offset = env_id * B;
+    int env_next_offset = env_id * B;
+    int env_arch_offset = env_id * archive_capacity;
+
+    if (new_b < normal_count) {
+        int cand_idx = sorted_cand_idx[env_sorted_offset + new_b];
+        unsigned long long key = sorted_sort_keys[env_sorted_offset + new_b];
+        float defect_val = __uint_as_float((unsigned int)(key >> 32));
+
+        if (defect_val >= 1e8f) {
+            cand_idx = sorted_cand_idx[env_sorted_offset];
+            key = sorted_sort_keys[env_sorted_offset];
+            defect_val = __uint_as_float((unsigned int)(key >> 32));
+        }
+
+        if (defect_val >= 1e8f && total_in_archive > 0) {
+            // All candidates in this step were pruned / duplicate; fallback to sampling milestone archive
+            int arch_slot = ((new_b * 37 + env_id * 101) % total_in_archive) % archive_capacity;
+            int global_arch_slot = env_id * archive_capacity + arch_slot;
+
+            next_depths[env_next_offset + new_b] = archive_depth[global_arch_slot];
+            next_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+            out_chosen_parents[env_next_offset + new_b] = archive_parent_idx[global_arch_slot];
+            out_chosen_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+            out_jump_depth[env_next_offset + new_b] = (env_id << 16) | (archive_depth[global_arch_slot] & 0xFFFF);
+
+            const unsigned char* arch_v = archive_vec + global_arch_slot * dim;
+            unsigned char* dst_v = next_frontier_vec + (env_next_offset + new_b) * dim;
+            #pragma unroll 16
+            for (int x = 0; x < dim; x++) {
+                dst_v[x] = arch_v[x];
+            }
+        } else {
+            int cand_in_env = cand_idx % (cur_B * K);
+            int parent_idx = cand_in_env / K;
+            int gen_idx = cand_in_env % K;
+
+            out_chosen_parents[env_next_offset + new_b] = parent_idx;
+            out_chosen_actions[env_next_offset + new_b] = gen_idx;
+            out_jump_depth[env_next_offset + new_b] = -1;
+
+            next_depths[env_next_offset + new_b] = parent_depths[env_front_offset + parent_idx] + 1;
+            next_actions[env_next_offset + new_b] = gen_idx;
+
+            const unsigned char* src_v = cand_vec + cand_idx * dim;
+            unsigned char* dst_v = next_frontier_vec + (env_next_offset + new_b) * dim;
+            #pragma unroll 16
+            for (int x = 0; x < dim; x++) {
+                dst_v[x] = src_v[x];
+            }
+
+            // Sampling diverse stepping stones into milestone archive (must be valid, non-pruned candidate)
+            bool is_milestone = (defect_val < 1e8f) && (
+                (blockIdx.y == 0 && threadIdx.x < 16 && threadIdx.x < normal_count) ||
+                (threadIdx.x == 0 && blockIdx.y < 32 && new_b < normal_count)
+            );
+            if (is_milestone) {
+                int slot = atomicAdd(&archive_count[env_id], 1) % archive_capacity;
+                archive_depth[env_arch_offset + slot] = next_depths[env_next_offset + new_b];
+                archive_action[env_arch_offset + slot] = gen_idx;
+                archive_defect[env_arch_offset + slot] = defect_val;
+                archive_parent_idx[env_arch_offset + slot] = parent_idx;
+
+                unsigned char* arch_v = archive_vec + (env_arch_offset + slot) * dim;
+                #pragma unroll 16
+                for (int x = 0; x < dim; x++) {
+                    arch_v[x] = src_v[x];
+                }
+            }
+        }
+    } else {
+        // Reseed stepping stone injection from Go-Explore archive
+        int inj_i = new_b - normal_count;
+        int total_in_archive = archive_count[env_id];
+        if (total_in_archive <= 0) total_in_archive = 1;
+
+        int arch_env = env_id;
+        // Cross-island pollination: if deeply stagnated, sample from sibling island
+        if (num_envs > 1 && env_ctrl && env_ctrl->stagnation_count >= 4 && (inj_i % 3 == 0)) {
+            arch_env = (env_id + 1) % num_envs;
+            if (archive_count[arch_env] > 0) total_in_archive = archive_count[arch_env];
+            else arch_env = env_id;
+        }
+
+        int arch_slot = ((inj_i * 37 + env_id * 101) % total_in_archive) % archive_capacity;
+        int global_arch_slot = arch_env * archive_capacity + arch_slot;
+
+        next_depths[env_next_offset + new_b] = archive_depth[global_arch_slot];
+        next_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+        out_chosen_parents[env_next_offset + new_b] = archive_parent_idx[global_arch_slot];
+        out_chosen_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+        out_jump_depth[env_next_offset + new_b] = (arch_env << 16) | (archive_depth[global_arch_slot] & 0xFFFF);
+
+        const unsigned char* arch_v = archive_vec + global_arch_slot * dim;
+        unsigned char* dst_v = next_frontier_vec + (env_next_offset + new_b) * dim;
+        #pragma unroll 16
+        for (int x = 0; x < dim; x++) {
+            dst_v[x] = arch_v[x];
         }
     }
 }
@@ -929,7 +1310,8 @@ __global__ void fused_variance_controller_kernel(
     int* __restrict__ d_stratum_flag,
     GpuControllerState* __restrict__ ctrl
 ) {
-    if (*d_solve_flag != 0) return;
+    int env_id = blockIdx.x;
+    if (d_solve_flag != nullptr && d_solve_flag[env_id] != 0) return;
 
     __shared__ float s_sum[256];
     __shared__ float s_sum_sq[256];
@@ -942,9 +1324,12 @@ __global__ void fused_variance_controller_kernel(
     int local_count = 0;
     float local_max = 0.0f;
 
+    const unsigned long long* env_keys = sorted_sort_keys + env_id * total_cand;
+    GpuControllerState* env_ctrl = ctrl + env_id;
+
     // Strided accumulation across the active beam width
     for (int i = tid; i < beam_count; i += blockDim.x) {
-        float d = __uint_as_float((unsigned int)(sorted_sort_keys[i] >> 32));
+        float d = __uint_as_float((unsigned int)(env_keys[i] >> 32));
         if (d < 1e8f) { // Exclude pruned / unassigned slots
             local_sum += d;
             local_sum_sq += d * d;
@@ -980,69 +1365,69 @@ __global__ void fused_variance_controller_kernel(
         float var = (s_sum_sq[0] / n) - (mean * mean);
         if (var < 0.0f) var = 0.0f;
 
-        // Since keys are sorted, sorted_sort_keys[0] holds the global minimum defect
-        float min_d = (valid_n > 0) ? __uint_as_float((unsigned int)(sorted_sort_keys[0] >> 32)) : 1e9f;
+        // Since keys are sorted, env_keys[0] holds the global minimum defect
+        float min_d = (valid_n > 0) ? __uint_as_float((unsigned int)(env_keys[0] >> 32)) : 1e9f;
         float max_d = (valid_n > 0) ? s_max[0] : 0.0f;
 
-        if (min_d < ctrl->best_defect) {
-            ctrl->best_defect = min_d;
+        if (min_d < env_ctrl->best_defect) {
+            env_ctrl->best_defect = min_d;
         }
         if (d_best_defect) {
-            *d_best_defect = ctrl->best_defect;
+            d_best_defect[env_id] = env_ctrl->best_defect;
         }
 
         // Track velocity, stagnation, and stratum transitions
         if (depth == 0) {
-            ctrl->prev_best = min_d;
-            ctrl->stagnation_count = 0;
-            ctrl->stratum_transition = 0;
-            ctrl->stratum_flushes = 0;
+            env_ctrl->prev_best = min_d;
+            env_ctrl->stagnation_count = 0;
+            env_ctrl->stratum_transition = 0;
+            env_ctrl->stratum_flushes = 0;
         } else {
-            float delta_best = ctrl->prev_best - min_d;
+            float delta_best = env_ctrl->prev_best - min_d;
             if (delta_best > 1e-4f) {
                 // Stratum advance! Signal host to flush hash table and milestone archive
-                ctrl->stratum_transition = 1;
-                ctrl->stratum_flushes++;
-                ctrl->stagnation_count = 0;
-                ctrl->prev_best = min_d;
-                if (d_stratum_flag) *d_stratum_flag = 1;
+                env_ctrl->stratum_transition = 1;
+                env_ctrl->stratum_flushes++;
+                env_ctrl->stagnation_count = 0;
+                env_ctrl->prev_best = min_d;
+                if (d_stratum_flag) d_stratum_flag[env_id] = 1;
             } else if (delta_best < 1e-5f) {
                 // Search has stagnated at current best defect
-                ctrl->stagnation_count++;
-                ctrl->stratum_transition = 0;
+                env_ctrl->stagnation_count++;
+                env_ctrl->stratum_transition = 0;
             } else {
-                ctrl->stagnation_count = 0;
-                ctrl->prev_best = min_d;
-                ctrl->stratum_transition = 0;
+                env_ctrl->stagnation_count = 0;
+                env_ctrl->prev_best = min_d;
+                env_ctrl->stratum_transition = 0;
             }
         }
 
         // Plateau Detection: Detect ultra-flat defect distribution or zero variance
-        bool is_plateau = ((var < 0.02f) || (max_d - min_d < 0.2f)) && (ctrl->stagnation_count >= 2);
+        bool is_plateau = ((var < 0.02f) || (max_d - min_d < 0.2f)) && (env_ctrl->stagnation_count >= 2);
         if (is_plateau) {
-            ctrl->plateau_mode = 1;
-            ctrl->plateau_steps++;
-            if (var < ctrl->min_var) ctrl->min_var = var;
+            env_ctrl->plateau_mode = 1;
+            env_ctrl->plateau_steps++;
+            if (var < env_ctrl->min_var) env_ctrl->min_var = var;
         } else {
-            ctrl->plateau_mode = 0;
+            env_ctrl->plateau_mode = 0;
         }
-        ctrl->beam_var = var;
+        env_ctrl->beam_var = var;
 
         // Dynamic Go-Explore Reseeding from Milestone Archive
-        int total_arch = *d_archive_count;
+        int total_arch = d_archive_count ? d_archive_count[env_id] : 0;
         if (total_arch > archive_capacity) total_arch = archive_capacity;
-        ctrl->arch_count_snapshot = total_arch;
+        env_ctrl->arch_count_snapshot = total_arch;
 
         int inject_count = 0;
-        if (ctrl->stagnation_count >= 2 && total_arch > 1) {
-            // Plateau mode triggers heavy 60% reseed injection; mild stagnation uses 15%
-            float alpha_reseed = is_plateau ? 0.60f : 0.15f;
+        if (env_ctrl->stagnation_count >= 2 && total_arch > 1) {
+            // Plateau mode triggers 30% diverse reseed injection; mild stagnation uses 10%
+            float alpha_reseed = is_plateau ? 0.30f : 0.10f;
             inject_count = (int)(next_B * alpha_reseed);
             if (inject_count > total_arch) inject_count = total_arch;
-            if (inject_count > next_B / 2) inject_count = next_B / 2;
+            if (inject_count > next_B / 3) inject_count = next_B / 3;
         }
-        ctrl->reseed_count = inject_count;
-        ctrl->total_reseeds += inject_count;
+        env_ctrl->reseed_count = inject_count;
+        env_ctrl->total_reseeds += inject_count;
     }
 }
 
@@ -1085,22 +1470,23 @@ __global__ void fused_variance_controller_kernel(
 //   depth to correctly bridge non-contiguous exploration jumps back to the root.
 // ---------------------------------------------------------------------------
 __global__ void fused_gather_reseed_milestones_kernel(
-    const float* __restrict__ gemm_out_a,            // (K * d, cur_B * d)
-    const float* __restrict__ gemm_out_b,            // (K * d, cur_B * d)
-    const int* __restrict__ parent_depths,           // (cur_B)
-    const unsigned long long* __restrict__ sorted_sort_keys, // (sorted B * K)
-    const int* __restrict__ sorted_cand_idx,         // (sorted B * K)
-    float* __restrict__ next_frontier_a,             // (d, next_B * d)
-    float* __restrict__ next_frontier_b,             // (d, next_B * d)
-    int* __restrict__ next_depths,                   // (next_B)
-    int* __restrict__ next_actions,                  // (next_B)
-    int* __restrict__ out_chosen_parents,            // (next_B)
-    int* __restrict__ out_chosen_actions,            // (next_B)
-    int* __restrict__ out_jump_depth,                // (next_B)
+    const float* __restrict__ gemm_out_a,            // (E * (K * d) * (B * d))
+    const float* __restrict__ gemm_out_b,            // (E * (K * d) * (B * d))
+    const int* __restrict__ parent_depths,           // (E * B)
+    const unsigned long long* __restrict__ sorted_sort_keys, // (E * cur_B * K)
+    const int* __restrict__ sorted_cand_idx,         // (E * cur_B * K)
+    float* __restrict__ next_frontier_a,             // (E * d * (B * d))
+    float* __restrict__ next_frontier_b,             // (E * d * (B * d))
+    int* __restrict__ next_depths,                   // (E * B)
+    int* __restrict__ next_actions,                  // (E * B)
+    int* __restrict__ out_chosen_parents,            // (E * B)
+    int* __restrict__ out_chosen_actions,            // (E * B)
+    int* __restrict__ out_jump_depth,                // (E * B)
     int cur_B,
     int next_B,
     int K,
     int dim,
+    int num_envs,
     int transform_type,
     float* __restrict__ archive_a,
     float* __restrict__ archive_b,
@@ -1110,134 +1496,211 @@ __global__ void fused_gather_reseed_milestones_kernel(
     int* __restrict__ archive_parent_idx,
     int* __restrict__ archive_count,
     int archive_capacity,
-    const int* __restrict__ d_solve_flag,
-    const GpuControllerState* __restrict__ ctrl
+    const int* __restrict__ d_solve_flags,
+    const GpuControllerState* __restrict__ ctrl,
+    int B
 ) {
-    if (*d_solve_flag != 0) return;
+    int env_id = blockIdx.x;
+    if (d_solve_flags != nullptr && d_solve_flags[env_id] != 0) return;
 
-    int new_b = blockIdx.x * blockDim.x + threadIdx.x;
+    int new_b = blockIdx.y * blockDim.x + threadIdx.x;
     if (new_b >= next_B) return;
 
-    int reseed_count = ctrl ? ctrl->reseed_count : 0;
+    const GpuControllerState* env_ctrl = ctrl ? (ctrl + env_id) : nullptr;
+    int total_in_archive = archive_count ? archive_count[env_id] : 0;
+    int reseed_count = (env_ctrl && total_in_archive > 0) ? env_ctrl->reseed_count : 0;
+    if (reseed_count > total_in_archive) reseed_count = total_in_archive;
     int normal_count = next_B - reseed_count;
+
+    int env_sorted_offset = env_id * (cur_B * K);
+    int env_front_offset = env_id * B;
+    int env_next_offset = env_id * B;
+    int env_arch_offset = env_id * archive_capacity;
+
+    const float* env_gemm_a = gemm_out_a + (size_t)env_id * (K * dim) * (B * dim);
+    const float* env_gemm_b = gemm_out_b ? (gemm_out_b + (size_t)env_id * (K * dim) * (B * dim)) : nullptr;
+    float* env_next_a = next_frontier_a + (size_t)env_id * dim * (B * dim);
+    float* env_next_b = next_frontier_b ? (next_frontier_b + (size_t)env_id * dim * (B * dim)) : nullptr;
+    float* env_arch_a = archive_a + (size_t)env_id * archive_capacity * dim * dim;
+    float* env_arch_b = archive_b ? (archive_b + (size_t)env_id * archive_capacity * dim * dim) : nullptr;
 
     if (new_b < normal_count) {
         // Standard Frontier Candidate
-        int cand_idx = sorted_cand_idx[new_b];
-        unsigned long long key = sorted_sort_keys[new_b];
+        int cand_idx = sorted_cand_idx[env_sorted_offset + new_b];
+        unsigned long long key = sorted_sort_keys[env_sorted_offset + new_b];
         float defect_val = __uint_as_float((unsigned int)(key >> 32));
 
         if (defect_val >= 1e8f) {
-            cand_idx = sorted_cand_idx[0];
-            key = sorted_sort_keys[0];
+            cand_idx = sorted_cand_idx[env_sorted_offset];
+            key = sorted_sort_keys[env_sorted_offset];
             defect_val = __uint_as_float((unsigned int)(key >> 32));
         }
 
-        int parent_idx = cand_idx / K;
-        int gen_idx = cand_idx % K;
+        if (defect_val >= 1e8f && total_in_archive > 0) {
+            // Entire candidate beam pruned; fallback to milestone archive
+            int arch_slot = ((new_b * 37 + env_id * 101) % total_in_archive) % archive_capacity;
+            int global_arch_slot = env_id * archive_capacity + arch_slot;
 
-        out_chosen_parents[new_b] = parent_idx;
-        out_chosen_actions[new_b] = gen_idx;
-        out_jump_depth[new_b] = -1;
+            next_depths[env_next_offset + new_b] = archive_depth[global_arch_slot];
+            next_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+            out_chosen_parents[env_next_offset + new_b] = archive_parent_idx[global_arch_slot];
+            out_chosen_actions[env_next_offset + new_b] = archive_action[global_arch_slot];
+            out_jump_depth[env_next_offset + new_b] = (env_id << 16) | (archive_depth[global_arch_slot] & 0xFFFF);
 
-        next_depths[new_b] = parent_depths[parent_idx] + 1;
-        next_actions[new_b] = gen_idx;
+            int dst_cols = next_B * dim;
+            int dst_col_start = new_b * dim;
 
-        int src_cols = cur_B * dim;
-        int dst_cols = next_B * dim;
-        int src_row_start = gen_idx * dim;
-        int src_col_start = parent_idx * dim;
-        int dst_col_start = new_b * dim;
-
-        // Sampling diverse stepping stones into milestone archive
-        bool is_milestone = (blockIdx.x == 0 && threadIdx.x < 16 && threadIdx.x < normal_count) ||
-                            (threadIdx.x == 0 && blockIdx.x < 32 && new_b < normal_count);
-        int arch_slot = -1;
-        if (is_milestone) {
-            arch_slot = (atomicAdd(archive_count, 1)) % archive_capacity;
-            archive_depth[arch_slot] = parent_depths[parent_idx] + 1;
-            archive_action[arch_slot] = gen_idx;
-            archive_defect[arch_slot] = defect_val;
-            archive_parent_idx[arch_slot] = parent_idx;
-        }
-        int arch_cols = archive_capacity * dim;
-        int arch_col_start = arch_slot * dim;
-
-        if (dim == 16) {
-            #pragma unroll 4
-            for (int r = 0; r < 16; r++) {
-                const float4* s4 = (const float4*)(gemm_out_a + (src_row_start + r) * src_cols + src_col_start);
-                float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
-                d4[0] = s4[0]; d4[1] = s4[1]; d4[2] = s4[2]; d4[3] = s4[3];
-
-                if (is_milestone) {
-                    float4* a4 = (float4*)(archive_a + r * arch_cols + arch_col_start);
-                    a4[0] = s4[0]; a4[1] = s4[1]; a4[2] = s4[2]; a4[3] = s4[3];
-                }
-
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float4* sb4 = (const float4*)(gemm_out_b + (src_row_start + r) * src_cols + src_col_start);
-                    float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
-                    db4[0] = sb4[0]; db4[1] = sb4[1]; db4[2] = sb4[2]; db4[3] = sb4[3];
-
-                    if (is_milestone) {
-                        float4* ab4 = (float4*)(archive_b + r * arch_cols + arch_col_start);
-                        ab4[0] = sb4[0]; ab4[1] = sb4[1]; ab4[2] = sb4[2]; ab4[3] = sb4[3];
+            if (dim == 16) {
+                #pragma unroll 4
+                for (int r = 0; r < 16; r++) {
+                    const float4* a4 = (const float4*)(env_arch_a + global_arch_slot * 256 + r * 16);
+                    float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
+                    d4[0] = a4[0]; d4[1] = a4[1]; d4[2] = a4[2]; d4[3] = a4[3];
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_arch_b && env_next_b) {
+                        const float4* b4 = (const float4*)(env_arch_b + global_arch_slot * 256 + r * 16);
+                        float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
+                        db4[0] = b4[0]; db4[1] = b4[1]; db4[2] = b4[2]; db4[3] = b4[3];
                     }
                 }
-            }
-        } else if (dim == 8) {
-            #pragma unroll 4
-            for (int r = 0; r < 8; r++) {
-                const float4* s4 = (const float4*)(gemm_out_a + (src_row_start + r) * src_cols + src_col_start);
-                float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
-                d4[0] = s4[0]; d4[1] = s4[1];
-
-                if (is_milestone) {
-                    float4* a4 = (float4*)(archive_a + r * arch_cols + arch_col_start);
-                    a4[0] = s4[0]; a4[1] = s4[1];
+            } else if (dim == 8) {
+                #pragma unroll 4
+                for (int r = 0; r < 8; r++) {
+                    const float4* a4 = (const float4*)(env_arch_a + global_arch_slot * 64 + r * 8);
+                    float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
+                    d4[0] = a4[0]; d4[1] = a4[1];
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_arch_b && env_next_b) {
+                        const float4* b4 = (const float4*)(env_arch_b + global_arch_slot * 64 + r * 8);
+                        float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
+                        db4[0] = b4[0]; db4[1] = b4[1];
+                    }
                 }
-
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float4* sb4 = (const float4*)(gemm_out_b + (src_row_start + r) * src_cols + src_col_start);
-                    float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
-                    db4[0] = sb4[0]; db4[1] = sb4[1];
-
-                    if (is_milestone) {
-                        float4* ab4 = (float4*)(archive_b + r * arch_cols + arch_col_start);
-                        ab4[0] = sb4[0]; ab4[1] = sb4[1];
+            } else {
+                #pragma unroll 4
+                for (int r = 0; r < dim; r++) {
+                    const float* a_ptr = env_arch_a + global_arch_slot * dim * dim + r * dim;
+                    float* d_ptr = env_next_a + r * dst_cols + dst_col_start;
+                    #pragma unroll 4
+                    for (int c = 0; c < dim; c++) {
+                        d_ptr[c] = a_ptr[c];
+                    }
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_arch_b && env_next_b) {
+                        const float* b_ptr = env_arch_b + global_arch_slot * dim * dim + r * dim;
+                        float* db_ptr = env_next_b + r * dst_cols + dst_col_start;
+                        #pragma unroll 4
+                        for (int c = 0; c < dim; c++) {
+                            db_ptr[c] = b_ptr[c];
+                        }
                     }
                 }
             }
         } else {
-            #pragma unroll 4
-            for (int r = 0; r < dim; r++) {
-                const float* src_ptr_a = gemm_out_a + (src_row_start + r) * src_cols + src_col_start;
-                float* dst_ptr_a = next_frontier_a + r * dst_cols + dst_col_start;
-                #pragma unroll 4
-                for (int c = 0; c < dim; c++) {
-                    dst_ptr_a[c] = src_ptr_a[c];
-                }
-                if (is_milestone) {
-                    float* a_ptr = archive_a + r * arch_cols + arch_col_start;
-                    #pragma unroll 4
-                    for (int c = 0; c < dim; c++) {
-                        a_ptr[c] = src_ptr_a[c];
-                    }
-                }
+            int cand_in_env = cand_idx % (cur_B * K);
+            int parent_idx = cand_in_env / K;
+            int gen_idx = cand_in_env % K;
 
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float* src_ptr_b = gemm_out_b + (src_row_start + r) * src_cols + src_col_start;
-                    float* dst_ptr_b = next_frontier_b + r * dst_cols + dst_col_start;
+            out_chosen_parents[env_next_offset + new_b] = parent_idx;
+            out_chosen_actions[env_next_offset + new_b] = gen_idx;
+            out_jump_depth[env_next_offset + new_b] = -1;
+
+            next_depths[env_next_offset + new_b] = parent_depths[env_front_offset + parent_idx] + 1;
+            next_actions[env_next_offset + new_b] = gen_idx;
+
+            int src_cols = cur_B * dim;
+            int dst_cols = next_B * dim;
+            int src_row_start = gen_idx * dim;
+            int src_col_start = parent_idx * dim;
+            int dst_col_start = new_b * dim;
+
+            // Sampling diverse stepping stones into milestone archive (must be valid, non-pruned candidate)
+            bool is_milestone = (defect_val < 1e8f) && (
+                (blockIdx.y == 0 && threadIdx.x < 16 && threadIdx.x < normal_count) ||
+                (threadIdx.x == 0 && blockIdx.y < 32 && new_b < normal_count)
+            );
+            int arch_slot = -1;
+            if (is_milestone) {
+                arch_slot = (atomicAdd(&archive_count[env_id], 1)) % archive_capacity;
+                archive_depth[env_arch_offset + arch_slot] = next_depths[env_next_offset + new_b];
+                archive_action[env_arch_offset + arch_slot] = gen_idx;
+                archive_defect[env_arch_offset + arch_slot] = defect_val;
+                archive_parent_idx[env_arch_offset + arch_slot] = parent_idx;
+            }
+
+            if (dim == 16) {
+                #pragma unroll 4
+                for (int r = 0; r < 16; r++) {
+                    const float4* s4 = (const float4*)(env_gemm_a + (src_row_start + r) * src_cols + src_col_start);
+                    float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
+                    d4[0] = s4[0]; d4[1] = s4[1]; d4[2] = s4[2]; d4[3] = s4[3];
+
+                    if (is_milestone && env_arch_a) {
+                        float4* a4 = (float4*)(env_arch_a + arch_slot * 256 + r * 16);
+                        a4[0] = s4[0]; a4[1] = s4[1]; a4[2] = s4[2]; a4[3] = s4[3];
+                    }
+
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_gemm_b && env_next_b) {
+                        const float4* sb4 = (const float4*)(env_gemm_b + (src_row_start + r) * src_cols + src_col_start);
+                        float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
+                        db4[0] = sb4[0]; db4[1] = sb4[1]; db4[2] = sb4[2]; db4[3] = sb4[3];
+
+                        if (is_milestone && env_arch_b) {
+                            float4* ab4 = (float4*)(env_arch_b + arch_slot * 256 + r * 16);
+                            ab4[0] = sb4[0]; ab4[1] = sb4[1]; ab4[2] = sb4[2]; ab4[3] = sb4[3];
+                        }
+                    }
+                }
+            } else if (dim == 8) {
+                #pragma unroll 4
+                for (int r = 0; r < 8; r++) {
+                    const float4* s4 = (const float4*)(env_gemm_a + (src_row_start + r) * src_cols + src_col_start);
+                    float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
+                    d4[0] = s4[0]; d4[1] = s4[1];
+
+                    if (is_milestone && env_arch_a) {
+                        float4* a4 = (float4*)(env_arch_a + arch_slot * 64 + r * 8);
+                        a4[0] = s4[0]; a4[1] = s4[1];
+                    }
+
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_gemm_b && env_next_b) {
+                        const float4* sb4 = (const float4*)(env_gemm_b + (src_row_start + r) * src_cols + src_col_start);
+                        float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
+                        db4[0] = sb4[0]; db4[1] = sb4[1];
+
+                        if (is_milestone && env_arch_b) {
+                            float4* ab4 = (float4*)(env_arch_b + arch_slot * 64 + r * 8);
+                            ab4[0] = sb4[0]; ab4[1] = sb4[1];
+                        }
+                    }
+                }
+            } else {
+                #pragma unroll 4
+                for (int r = 0; r < dim; r++) {
+                    const float* src_ptr_a = env_gemm_a + (src_row_start + r) * src_cols + src_col_start;
+                    float* dst_ptr_a = env_next_a + r * dst_cols + dst_col_start;
                     #pragma unroll 4
                     for (int c = 0; c < dim; c++) {
-                        dst_ptr_b[c] = src_ptr_b[c];
+                        dst_ptr_a[c] = src_ptr_a[c];
                     }
-                    if (is_milestone) {
-                        float* ab_ptr = archive_b + r * arch_cols + arch_col_start;
+                    if (is_milestone && env_arch_a) {
+                        float* a_ptr = env_arch_a + arch_slot * dim * dim + r * dim;
                         #pragma unroll 4
                         for (int c = 0; c < dim; c++) {
-                            ab_ptr[c] = src_ptr_b[c];
+                            a_ptr[c] = src_ptr_a[c];
+                        }
+                    }
+
+                    if (transform_type == TRANSFORM_CONJUGACY_PAIR && env_gemm_b && env_next_b) {
+                        const float* src_ptr_b = env_gemm_b + (src_row_start + r) * src_cols + src_col_start;
+                        float* dst_ptr_b = env_next_b + r * dst_cols + dst_col_start;
+                        #pragma unroll 4
+                        for (int c = 0; c < dim; c++) {
+                            dst_ptr_b[c] = src_ptr_b[c];
+                        }
+                        if (is_milestone && env_arch_b) {
+                            float* ab_ptr = env_arch_b + arch_slot * dim * dim + r * dim;
+                            #pragma unroll 4
+                            for (int c = 0; c < dim; c++) {
+                                ab_ptr[c] = src_ptr_b[c];
+                            }
                         }
                     }
                 }
@@ -1246,60 +1709,69 @@ __global__ void fused_gather_reseed_milestones_kernel(
     } else {
         // Reseed Candidate from Milestone Archive
         int inj_i = new_b - normal_count;
-        int total_in_archive = ctrl ? ctrl->arch_count_snapshot : 1;
+        int total_in_archive = archive_count[env_id];
         if (total_in_archive <= 0) total_in_archive = 1;
-        int arch_slot = ((inj_i * 37) % total_in_archive) % archive_capacity;
 
-        next_depths[new_b] = archive_depth[arch_slot];
-        next_actions[new_b] = archive_action[arch_slot];
-        out_chosen_parents[new_b] = archive_parent_idx[arch_slot];
-        out_chosen_actions[new_b] = archive_action[arch_slot];
-        out_jump_depth[new_b] = archive_depth[arch_slot];
+        int arch_env = env_id;
+        if (num_envs > 1 && env_ctrl && env_ctrl->stagnation_count >= 4 && (inj_i % 3 == 0)) {
+            arch_env = (env_id + 1) % num_envs;
+            if (archive_count[arch_env] > 0) total_in_archive = archive_count[arch_env];
+            else arch_env = env_id;
+        }
+
+        int arch_slot = ((inj_i * 37) % total_in_archive) % archive_capacity;
+        int src_arch_offset = arch_env * archive_capacity;
+
+        next_depths[env_next_offset + new_b] = archive_depth[src_arch_offset + arch_slot];
+        next_actions[env_next_offset + new_b] = archive_action[src_arch_offset + arch_slot];
+        out_chosen_parents[env_next_offset + new_b] = archive_parent_idx[src_arch_offset + arch_slot];
+        out_chosen_actions[env_next_offset + new_b] = archive_action[src_arch_offset + arch_slot];
+        out_jump_depth[env_next_offset + new_b] = (arch_env << 16) | (archive_depth[src_arch_offset + arch_slot] & 0xFFFF);
 
         int dst_cols = next_B * dim;
-        int arch_cols = archive_capacity * dim;
-        int arch_col_start = arch_slot * dim;
         int dst_col_start = new_b * dim;
+        const float* src_arch_a = archive_a + (size_t)arch_env * archive_capacity * dim * dim;
+        const float* src_arch_b = archive_b ? (archive_b + (size_t)arch_env * archive_capacity * dim * dim) : nullptr;
 
         if (dim == 16) {
             #pragma unroll 4
             for (int r = 0; r < 16; r++) {
-                const float4* a4 = (const float4*)(archive_a + r * arch_cols + arch_col_start);
-                float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
+                const float4* a4 = (const float4*)(src_arch_a + arch_slot * 256 + r * 16);
+                float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
                 d4[0] = a4[0]; d4[1] = a4[1]; d4[2] = a4[2]; d4[3] = a4[3];
 
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float4* ab4 = (const float4*)(archive_b + r * arch_cols + arch_col_start);
-                    float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
+                if (transform_type == TRANSFORM_CONJUGACY_PAIR && src_arch_b && env_next_b) {
+                    const float4* ab4 = (const float4*)(src_arch_b + arch_slot * 256 + r * 16);
+                    float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
                     db4[0] = ab4[0]; db4[1] = ab4[1]; db4[2] = ab4[2]; db4[3] = ab4[3];
                 }
             }
         } else if (dim == 8) {
             #pragma unroll 4
             for (int r = 0; r < 8; r++) {
-                const float4* a4 = (const float4*)(archive_a + r * arch_cols + arch_col_start);
-                float4* d4 = (float4*)(next_frontier_a + r * dst_cols + dst_col_start);
+                const float4* a4 = (const float4*)(src_arch_a + arch_slot * 64 + r * 8);
+                float4* d4 = (float4*)(env_next_a + r * dst_cols + dst_col_start);
                 d4[0] = a4[0]; d4[1] = a4[1];
 
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float4* ab4 = (const float4*)(archive_b + r * arch_cols + arch_col_start);
-                    float4* db4 = (float4*)(next_frontier_b + r * dst_cols + dst_col_start);
-                    db4[0] = ab4[0]; db4[1] = db4[1];
+                if (transform_type == TRANSFORM_CONJUGACY_PAIR && src_arch_b && env_next_b) {
+                    const float4* ab4 = (const float4*)(src_arch_b + arch_slot * 64 + r * 8);
+                    float4* db4 = (float4*)(env_next_b + r * dst_cols + dst_col_start);
+                    db4[0] = ab4[0]; db4[1] = ab4[1];
                 }
             }
         } else {
             #pragma unroll 4
             for (int r = 0; r < dim; r++) {
-                const float* a_ptr = archive_a + r * arch_cols + arch_col_start;
-                float* d_ptr = next_frontier_a + r * dst_cols + dst_col_start;
+                const float* a_ptr = src_arch_a + arch_slot * dim * dim + r * dim;
+                float* d_ptr = env_next_a + r * dst_cols + dst_col_start;
                 #pragma unroll 4
                 for (int c = 0; c < dim; c++) {
                     d_ptr[c] = a_ptr[c];
                 }
 
-                if (transform_type == TRANSFORM_CONJUGACY_PAIR) {
-                    const float* ab_ptr = archive_b + r * arch_cols + arch_col_start;
-                    float* db_ptr = next_frontier_b + r * dst_cols + dst_col_start;
+                if (transform_type == TRANSFORM_CONJUGACY_PAIR && src_arch_b && env_next_b) {
+                    const float* ab_ptr = src_arch_b + arch_slot * dim * dim + r * dim;
+                    float* db_ptr = env_next_b + r * dst_cols + dst_col_start;
                     #pragma unroll 4
                     for (int c = 0; c < dim; c++) {
                         db_ptr[c] = ab_ptr[c];
@@ -1319,15 +1791,23 @@ struct CudaSwarmContext {
     int max_depth;
     float hash_delta;
     float solve_threshold;
+    int num_envs;
 
     cublasHandle_t cublas;
     cudaStream_t stream;
 
-    // GPU VRAM Ping-Pong Buffers
+    // GPU VRAM Ping-Pong Buffers (Matrix Mode)
     float* d_frontier_a[2];
     float* d_frontier_b[2];
     int* d_frontier_depth[2];
     int* d_frontier_action[2];
+
+    // GPU VRAM Ping-Pong Buffers (Transition Vector Mode)
+    unsigned char* d_frontier_vec[2];
+    unsigned char* d_cand_vec;
+    unsigned char* d_gen_vecs_u8;
+    unsigned char* d_target_vec_u8;
+    unsigned char* d_archive_vec;
 
     // Preallocated GEMM output buffer
     float* d_gemm_out_a;
@@ -1341,6 +1821,8 @@ struct CudaSwarmContext {
     unsigned long long* d_sorted_sort_keys;
     int* d_cand_indices;
     int* d_sorted_indices;
+    int* d_segment_offsets;
+    int* h_pinned_segment_offsets;
     void* d_temp_storage;
     size_t temp_storage_bytes;
 
@@ -1349,15 +1831,16 @@ struct CudaSwarmContext {
 
     // GPU Transposition Hash Table
     unsigned long long* d_hash_table;
+    size_t env_hash_size;
 
     // Dynamic Plateau Telemetry & Counters
     int* d_dup_counter;
 
-    // On-Chip Controller State
+    // On-Chip Controller State (E environments)
     GpuControllerState* d_controller_state;
     GpuControllerState* h_pinned_controller_state;
 
-    // On-Chip Go-Explore Milestone Archive
+    // On-Chip Go-Explore Milestone Archive (E environments)
     int archive_capacity;
     int* d_archive_count;
     float* d_archive_a;
@@ -1367,13 +1850,23 @@ struct CudaSwarmContext {
     float* d_archive_defect;
     int* d_archive_parent;
 
-    // Host-Mapped Zero-Copy Flags & Winning Info
-    int* d_solve_flag;
-    int* h_pinned_solve_flag;
+    // Host-Mapped Zero-Copy Flags & Winning Info (E environments)
+    int* d_solve_flags;
+    int* h_pinned_solve_flags;
     int* d_winning_idx;
     int* h_pinned_winning_idx;
     int* d_winning_depth;
     int* h_pinned_winning_depth;
+    int* d_winning_env;
+    int* h_pinned_winning_env;
+    float* d_best_defects;
+    float* h_pinned_best_defects;
+    int* d_stratum_flags;
+    int* h_pinned_stratum_flags;
+
+    // Legacy pointer aliases for single-env backwards compatibility
+    int* d_solve_flag;
+    int* h_pinned_solve_flag;
     float* d_best_defect;
     float* h_pinned_best_defect;
     int* d_stratum_flag;
@@ -1407,6 +1900,9 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     ctx->hash_delta = hash_delta;
     ctx->solve_threshold = solve_threshold;
 
+    int E = (config->num_envs > 0) ? config->num_envs : 1;
+    ctx->num_envs = E;
+
     cudaStreamCreate(&ctx->stream);
     cublasCreate(&ctx->cublas);
     cublasSetStream(ctx->cublas, ctx->stream);
@@ -1414,7 +1910,7 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     int d = config->dim;
     int K = config->num_generators;
     int B = beam_width;
-    int total_cand = B * K;
+    int total_cand = E * B * K;
 
     // 1. Copy projection vectors, primes and tables to constant memory
     if (config->target_mask) {
@@ -1425,6 +1921,10 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     }
     if (config->idempotent_mask) {
         cudaMemcpyToSymbol(c_idempotent, config->idempotent_mask, K * sizeof(unsigned char));
+    }
+    if (config->gen_vecs_u8) {
+        size_t copy_sz = std::min((size_t)(K * d), sizeof(c_gen_vecs));
+        cudaMemcpyToSymbol(c_gen_vecs, config->gen_vecs_u8, copy_sz);
     }
 
     // Deterministic random projection matrix
@@ -1452,139 +1952,203 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     };
     cudaMemcpyToSymbol(c_primes, h_primes, HASH_M * sizeof(unsigned long long));
 
-    // 2. Preallocate Stacked Generators in GPU VRAM
-    cudaMalloc(&ctx->d_stacked_gens, K * d * d * sizeof(float));
-    cudaMemcpy(ctx->d_stacked_gens, config->generators, K * d * d * sizeof(float), cudaMemcpyHostToDevice);
-
-    // 3. Preallocate Ping-Pong Frontier Buffers (d, B * d)
-    bool needs_b = (config->transform_type == TRANSFORM_CONJUGACY_PAIR && config->init_b != nullptr);
-    size_t frontier_bytes = d * (B * d) * sizeof(float);
-    for (int i = 0; i < 2; i++) {
-        cudaMalloc(&ctx->d_frontier_a[i], frontier_bytes);
-        if (needs_b) {
-            cudaMalloc(&ctx->d_frontier_b[i], frontier_bytes);
-            cudaMemset(ctx->d_frontier_b[i], 0, frontier_bytes);
-        } else {
-            ctx->d_frontier_b[i] = nullptr;
+    // 2. State & Frontier Allocation based on Representation Type
+    ctx->archive_capacity = ARCHIVE_CAPACITY;
+    if (config->transform_type == TRANSFORM_DISCRETE_VECTOR) {
+        size_t frontier_bytes = (size_t)E * B * d;
+        for (int i = 0; i < 2; i++) {
+            cudaMalloc(&ctx->d_frontier_vec[i], frontier_bytes);
+            cudaMemset(ctx->d_frontier_vec[i], 0, frontier_bytes);
         }
-        cudaMalloc(&ctx->d_frontier_depth[i], B * sizeof(int));
-        cudaMalloc(&ctx->d_frontier_action[i], B * sizeof(int));
-        cudaMemset(ctx->d_frontier_a[i], 0, frontier_bytes);
-    }
+        cudaMalloc(&ctx->d_cand_vec, (size_t)E * B * K * d);
+        cudaMemset(ctx->d_cand_vec, 0, (size_t)E * B * K * d);
 
-    // 4. Preallocate Unified GEMM Output Buffer: (K * d) * (B * d)
-    size_t gemm_bytes = (size_t)(K * d) * (B * d) * sizeof(float);
-    cudaMalloc(&ctx->d_gemm_out_a, gemm_bytes);
-    if (needs_b) {
-        cudaMalloc(&ctx->d_gemm_out_b, gemm_bytes);
+        cudaMalloc(&ctx->d_gen_vecs_u8, (size_t)K * d);
+        if (config->gen_vecs_u8) {
+            cudaMemcpy(ctx->d_gen_vecs_u8, config->gen_vecs_u8, (size_t)K * d, cudaMemcpyHostToDevice);
+        }
+
+        cudaMalloc(&ctx->d_target_vec_u8, (size_t)d);
+        if (config->target_vec_u8) {
+            cudaMemcpy(ctx->d_target_vec_u8, config->target_vec_u8, (size_t)d, cudaMemcpyHostToDevice);
+            if (d <= 256) {
+                cudaMemcpyToSymbol(c_target_vec, config->target_vec_u8, d);
+            }
+        } else {
+            cudaMemset(ctx->d_target_vec_u8, 0, (size_t)d);
+        }
+
+        size_t arch_vec_bytes = (size_t)E * ctx->archive_capacity * d;
+        cudaMalloc(&ctx->d_archive_vec, arch_vec_bytes);
+        cudaMemset(ctx->d_archive_vec, 0, arch_vec_bytes);
+
+        // Initialize Frontier 0 ground state for all E environments
+        std::vector<unsigned char> init_vec(d);
+        if (config->init_vec_u8) {
+            memcpy(init_vec.data(), config->init_vec_u8, d);
+        } else {
+            for (int i = 0; i < d; i++) init_vec[i] = (unsigned char)i;
+        }
+        for (int e = 0; e < E; e++) {
+            cudaMemcpy(ctx->d_frontier_vec[0] + (size_t)e * B * d, init_vec.data(), d, cudaMemcpyHostToDevice);
+        }
     } else {
-        ctx->d_gemm_out_b = nullptr;
+        // Matrix Mode (dense float)
+        cudaMalloc(&ctx->d_stacked_gens, (size_t)K * d * d * sizeof(float));
+        if (config->generators) {
+            cudaMemcpy(ctx->d_stacked_gens, config->generators, (size_t)K * d * d * sizeof(float), cudaMemcpyHostToDevice);
+        }
+
+        bool needs_b = (config->transform_type == TRANSFORM_CONJUGACY_PAIR && config->init_b != nullptr);
+        size_t frontier_bytes = (size_t)E * d * (B * d) * sizeof(float);
+        for (int i = 0; i < 2; i++) {
+            cudaMalloc(&ctx->d_frontier_a[i], frontier_bytes);
+            if (needs_b) {
+                cudaMalloc(&ctx->d_frontier_b[i], frontier_bytes);
+                cudaMemset(ctx->d_frontier_b[i], 0, frontier_bytes);
+            } else {
+                ctx->d_frontier_b[i] = nullptr;
+            }
+            cudaMemset(ctx->d_frontier_a[i], 0, frontier_bytes);
+        }
+
+        size_t gemm_bytes = (size_t)E * (K * d) * (B * d) * sizeof(float);
+        cudaMalloc(&ctx->d_gemm_out_a, gemm_bytes);
+        if (needs_b) {
+            cudaMalloc(&ctx->d_gemm_out_b, gemm_bytes);
+        } else {
+            ctx->d_gemm_out_b = nullptr;
+        }
+
+        size_t arch_mat_bytes = (size_t)E * ctx->archive_capacity * d * d * sizeof(float);
+        cudaMalloc(&ctx->d_archive_a, arch_mat_bytes);
+        if (needs_b) {
+            cudaMalloc(&ctx->d_archive_b, arch_mat_bytes);
+        } else {
+            ctx->d_archive_b = nullptr;
+        }
+
+        if (config->init_a) {
+            for (int e = 0; e < E; e++) {
+                cudaMemcpy(ctx->d_frontier_a[0] + (size_t)e * d * (B * d), config->init_a, d * d * sizeof(float), cudaMemcpyHostToDevice);
+                if (needs_b) {
+                    cudaMemcpy(ctx->d_frontier_b[0] + (size_t)e * d * (B * d), config->init_b, d * d * sizeof(float), cudaMemcpyHostToDevice);
+                }
+            }
+        }
     }
 
-    // 5. Preallocate Candidate and Sorting Buffers (64-bit RadixSort Keys)
-    cudaMalloc(&ctx->d_cand_sort_keys, total_cand * sizeof(unsigned long long));
-    cudaMalloc(&ctx->d_sorted_sort_keys, total_cand * sizeof(unsigned long long));
-    cudaMalloc(&ctx->d_cand_indices, total_cand * sizeof(int));
-    cudaMalloc(&ctx->d_sorted_indices, total_cand * sizeof(int));
-    cudaMalloc(&ctx->d_chosen_parents, B * sizeof(int));
-    cudaMalloc(&ctx->d_chosen_actions, B * sizeof(int));
+    // 3. Frontier Metadata (Depth & Action) for all E environments
+    for (int i = 0; i < 2; i++) {
+        cudaMalloc(&ctx->d_frontier_depth[i], (size_t)E * B * sizeof(int));
+        cudaMalloc(&ctx->d_frontier_action[i], (size_t)E * B * sizeof(int));
+        cudaMemset(ctx->d_frontier_depth[i], 0, (size_t)E * B * sizeof(int));
+        cudaMemset(ctx->d_frontier_action[i], 0, (size_t)E * B * sizeof(int));
+    }
+
+    // 4. Multi-Environment Segmented Radix Sort Offsets & Buffers
+    cudaMalloc(&ctx->d_segment_offsets, (E + 1) * sizeof(int));
+    cudaHostAlloc((void**)&ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaHostAllocMapped);
+    for (int e = 0; e <= E; e++) {
+        ctx->h_pinned_segment_offsets[e] = e * (B * K);
+    }
+    cudaMemcpy(ctx->d_segment_offsets, ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaMemcpyHostToDevice);
+
+    cudaMalloc(&ctx->d_cand_sort_keys, (size_t)total_cand * sizeof(unsigned long long));
+    cudaMalloc(&ctx->d_sorted_sort_keys, (size_t)total_cand * sizeof(unsigned long long));
+    cudaMalloc(&ctx->d_cand_indices, (size_t)total_cand * sizeof(int));
+    cudaMalloc(&ctx->d_sorted_indices, (size_t)total_cand * sizeof(int));
+    cudaMalloc(&ctx->d_chosen_parents, (size_t)E * B * sizeof(int));
+    cudaMalloc(&ctx->d_chosen_actions, (size_t)E * B * sizeof(int));
 
     ctx->temp_storage_bytes = 0;
-    cub::DeviceRadixSort::SortPairs(
+    cub::DeviceSegmentedRadixSort::SortPairs(
         NULL, ctx->temp_storage_bytes,
         ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
         ctx->d_cand_indices, ctx->d_sorted_indices,
-        total_cand, 0, sizeof(unsigned long long) * 8, ctx->stream
+        total_cand, E,
+        ctx->d_segment_offsets, ctx->d_segment_offsets + 1,
+        0, sizeof(unsigned long long) * 8, ctx->stream
     );
     cudaMalloc(&ctx->d_temp_storage, ctx->temp_storage_bytes);
 
-    // 6. Preallocate GPU Transposition Hash Table (536 MB)
+    // 5. GPU Transposition Hash Table (536 MB partitioned per environment)
     cudaMalloc(&ctx->d_hash_table, HASH_TABLE_SIZE * sizeof(unsigned long long));
     cudaMemset(ctx->d_hash_table, 0, HASH_TABLE_SIZE * sizeof(unsigned long long));
 
-    // 7. Dynamic Plateau Telemetry & Counters
-    cudaMalloc(&ctx->d_dup_counter, sizeof(int));
-    cudaMalloc(&ctx->d_controller_state, sizeof(GpuControllerState));
-    cudaHostAlloc((void**)&ctx->h_pinned_controller_state, sizeof(GpuControllerState), cudaHostAllocMapped);
-
-    // 8. Preallocate On-Chip Go-Explore Milestone Archive (< 17 MB)
-    ctx->archive_capacity = ARCHIVE_CAPACITY;
-    size_t arch_mat_bytes = (size_t)ctx->archive_capacity * d * d * sizeof(float);
-    cudaMalloc(&ctx->d_archive_a, arch_mat_bytes);
-    if (needs_b) {
-        cudaMalloc(&ctx->d_archive_b, arch_mat_bytes);
-    } else {
-        ctx->d_archive_b = nullptr;
+    // Calculate per-environment hash partition size (power of two <= HASH_TABLE_SIZE / E)
+    size_t env_h_size = HASH_TABLE_SIZE / (size_t)E;
+    size_t p2 = 1;
+    while ((p2 << 1) <= env_h_size) {
+        p2 <<= 1;
     }
-    cudaMalloc(&ctx->d_archive_depth, ctx->archive_capacity * sizeof(int));
-    cudaMalloc(&ctx->d_archive_action, ctx->archive_capacity * sizeof(int));
-    cudaMalloc(&ctx->d_archive_defect, ctx->archive_capacity * sizeof(float));
-    cudaMalloc(&ctx->d_archive_parent, ctx->archive_capacity * sizeof(int));
-    cudaMalloc(&ctx->d_archive_count, sizeof(int));
-    cudaMemset(ctx->d_archive_count, 0, sizeof(int));
+    ctx->env_hash_size = p2;
+    unsigned int h_env_mask = (unsigned int)(p2 - 1);
+    cudaMemcpyToSymbol(c_env_hash_size, &ctx->env_hash_size, sizeof(size_t));
+    cudaMemcpyToSymbol(c_env_hash_mask, &h_env_mask, sizeof(unsigned int));
 
-    // 9. Preallocate Host-Mapped Zero-Copy Flags & Winning Info
-    cudaHostAlloc((void**)&ctx->h_pinned_solve_flag, sizeof(int), cudaHostAllocMapped);
-    cudaHostGetDevicePointer((void**)&ctx->d_solve_flag, ctx->h_pinned_solve_flag, 0);
+    // 6. Dynamic Plateau Telemetry & Controller (E environments)
+    cudaMalloc(&ctx->d_dup_counter, sizeof(int));
+    cudaMalloc(&ctx->d_controller_state, (size_t)E * sizeof(GpuControllerState));
+    cudaHostAlloc((void**)&ctx->h_pinned_controller_state, (size_t)E * sizeof(GpuControllerState), cudaHostAllocMapped);
+
+    // 7. On-Chip Go-Explore Milestone Archive Metadata
+    cudaMalloc(&ctx->d_archive_depth, (size_t)E * ctx->archive_capacity * sizeof(int));
+    cudaMalloc(&ctx->d_archive_action, (size_t)E * ctx->archive_capacity * sizeof(int));
+    cudaMalloc(&ctx->d_archive_defect, (size_t)E * ctx->archive_capacity * sizeof(float));
+    cudaMalloc(&ctx->d_archive_parent, (size_t)E * ctx->archive_capacity * sizeof(int));
+    cudaMalloc(&ctx->d_archive_count, (size_t)E * sizeof(int));
+    cudaMemset(ctx->d_archive_count, 0, (size_t)E * sizeof(int));
+
+    // 8. Host-Mapped Zero-Copy Flags & Winning Info
+    cudaHostAlloc((void**)&ctx->h_pinned_solve_flags, (size_t)E * sizeof(int), cudaHostAllocMapped);
+    cudaHostGetDevicePointer((void**)&ctx->d_solve_flags, ctx->h_pinned_solve_flags, 0);
+    memset(ctx->h_pinned_solve_flags, 0, (size_t)E * sizeof(int));
+
+    cudaHostAlloc((void**)&ctx->h_pinned_stratum_flags, (size_t)E * sizeof(int), cudaHostAllocMapped);
+    cudaHostGetDevicePointer((void**)&ctx->d_stratum_flags, ctx->h_pinned_stratum_flags, 0);
+    memset(ctx->h_pinned_stratum_flags, 0, (size_t)E * sizeof(int));
+
+    cudaHostAlloc((void**)&ctx->h_pinned_best_defects, (size_t)E * sizeof(float), cudaHostAllocMapped);
+    cudaHostGetDevicePointer((void**)&ctx->d_best_defects, ctx->h_pinned_best_defects, 0);
+    for (int e = 0; e < E; e++) ctx->h_pinned_best_defects[e] = 1e9f;
 
     cudaHostAlloc((void**)&ctx->h_pinned_winning_idx, sizeof(int), cudaHostAllocMapped);
     cudaHostGetDevicePointer((void**)&ctx->d_winning_idx, ctx->h_pinned_winning_idx, 0);
+    *ctx->h_pinned_winning_idx = -1;
 
     cudaHostAlloc((void**)&ctx->h_pinned_winning_depth, sizeof(int), cudaHostAllocMapped);
     cudaHostGetDevicePointer((void**)&ctx->d_winning_depth, ctx->h_pinned_winning_depth, 0);
+    *ctx->h_pinned_winning_depth = -1;
 
-    cudaHostAlloc((void**)&ctx->h_pinned_best_defect, sizeof(float), cudaHostAllocMapped);
-    cudaHostGetDevicePointer((void**)&ctx->d_best_defect, ctx->h_pinned_best_defect, 0);
+    cudaHostAlloc((void**)&ctx->h_pinned_winning_env, sizeof(int), cudaHostAllocMapped);
+    cudaHostGetDevicePointer((void**)&ctx->d_winning_env, ctx->h_pinned_winning_env, 0);
+    *ctx->h_pinned_winning_env = 0;
 
-    cudaHostAlloc((void**)&ctx->h_pinned_stratum_flag, sizeof(int), cudaHostAllocMapped);
-    cudaHostGetDevicePointer((void**)&ctx->d_stratum_flag, ctx->h_pinned_stratum_flag, 0);
-    *ctx->h_pinned_stratum_flag = 0;
+    // Backward-compatible single-env pointer aliases
+    ctx->d_solve_flag = ctx->d_solve_flags;
+    ctx->h_pinned_solve_flag = ctx->h_pinned_solve_flags;
+    ctx->d_stratum_flag = ctx->d_stratum_flags;
+    ctx->h_pinned_stratum_flag = ctx->h_pinned_stratum_flags;
+    ctx->d_best_defect = ctx->d_best_defects;
+    ctx->h_pinned_best_defect = ctx->h_pinned_best_defects;
 
-    // 10. Preallocate Host & Device Backtracking Tape with DAG Jump Depth
+    // 9. Preallocate Host & Device Backtracking Tape with DAG Jump Depth
     int tape_capacity = (int)(max_depth * 1.5f) + 16;
     ctx->max_depth = tape_capacity;
-    cudaMalloc(&ctx->d_parent_tape, (size_t)tape_capacity * B * sizeof(int));
-    cudaMalloc(&ctx->d_action_tape, (size_t)tape_capacity * B * sizeof(int));
-    cudaMalloc(&ctx->d_jump_depth, (size_t)tape_capacity * B * sizeof(int));
-    ctx->h_parent_tape = (int*)malloc((size_t)tape_capacity * B * sizeof(int));
-    ctx->h_action_tape = (int*)malloc((size_t)tape_capacity * B * sizeof(int));
-    ctx->h_jump_depth = (int*)malloc((size_t)tape_capacity * B * sizeof(int));
-
-    // 11. Initialize Frontier 0 with Ground State (cur_B = 1, stride is d)
-    cudaMemcpy(ctx->d_frontier_a[0], config->init_a, d * d * sizeof(float), cudaMemcpyHostToDevice);
-    if (needs_b) {
-        cudaMemcpy(ctx->d_frontier_b[0], config->init_b, d * d * sizeof(float), cudaMemcpyHostToDevice);
-    }
-
-    cudaMemset(ctx->d_frontier_depth[0], 0, sizeof(int));
-    cudaMemset(ctx->d_frontier_action[0], 0, sizeof(int));
+    size_t tape_entries = (size_t)tape_capacity * E * B;
+    cudaMalloc(&ctx->d_parent_tape, tape_entries * sizeof(int));
+    cudaMalloc(&ctx->d_action_tape, tape_entries * sizeof(int));
+    cudaMalloc(&ctx->d_jump_depth, tape_entries * sizeof(int));
+    ctx->h_parent_tape = (int*)malloc(tape_entries * sizeof(int));
+    ctx->h_action_tape = (int*)malloc(tape_entries * sizeof(int));
+    ctx->h_jump_depth = (int*)malloc(tape_entries * sizeof(int));
 
     return ctx;
 }
 
 // ---------------------------------------------------------------------------
-// Native CUDA Multi-Depth Search Engine
-//
-// Operational Architecture:
-//   Executes a 100% on-GPU search loop with Zero CPU Stream Stalls.
-//   Traditional GPU search frameworks incur hundreds of microseconds of CPU
-//   driver latency per search step due to host-synchronizing API calls (e.g.,
-//   cudaStreamSynchronize, blocking cudaMemcpy, or host-side sorting/pruning).
-//
-// Serrex Zero-Stall Pipeline:
-//   Serrex achieves > 1 Billion states/sec by completely decoupling the CPU:
-//     1. All state tensors (frontier, expansions, sort buffers, archive) reside
-//        permanently in VRAM.
-//     2. All sorting is executed via CUB DeviceRadixSort entirely on-chip.
-//     3. Search steering (variance, plateau detection, reseed ratio) is computed
-//        by `fused_variance_controller_kernel` in shared memory (< 1.5 us).
-//     4. Termination and stratum flags use host-mapped zero-copy memory
-//        (cudaHostAllocMapped), allowing the host CPU loop to asynchronously
-//        inspect volatile flags while CUDA kernels queue uninterruptedly.
-//     5. Stratified Generational Memory flushes (cudaMemsetAsync on d_hash_table)
-//        are stream-ordered, executing between search steps without waiting.
-//     6. Only when the search terminates (solution found, max depth, or timeout)
-//        does a single `cudaStreamSynchronize(ctx->stream)` occur.
+// Native CUDA Multi-Depth Search Engine (Multi-Environment & Vector-Accelerated)
 // ---------------------------------------------------------------------------
 int serrex_cuda_swarm_search(
     CudaSwarmContext* ctx,
@@ -1598,29 +2162,35 @@ int serrex_cuda_swarm_search(
     int d = ctx->config.dim;
     int K = ctx->config.num_generators;
     int B = ctx->beam_width;
+    int E = ctx->num_envs;
     int search_depth = (max_steps < ctx->max_depth) ? max_steps : ctx->max_depth;
 
-    // Reset host-mapped pinned flags
-    *ctx->h_pinned_solve_flag = 0;
+    // Reset host-mapped pinned flags for all environments
+    for (int e = 0; e < E; e++) {
+        ctx->h_pinned_solve_flags[e] = 0;
+        ctx->h_pinned_stratum_flags[e] = 0;
+        ctx->h_pinned_best_defects[e] = 1e9f;
+    }
     *ctx->h_pinned_winning_idx = -1;
     *ctx->h_pinned_winning_depth = -1;
-    *ctx->h_pinned_best_defect = 1e9f;
-    *ctx->h_pinned_stratum_flag = 0;
+    *ctx->h_pinned_winning_env = 0;
 
-    // Initialize device controller state
-    GpuControllerState init_ctrl;
-    memset(&init_ctrl, 0, sizeof(GpuControllerState));
-    init_ctrl.prev_best = 1e9f;
-    init_ctrl.best_defect = 1e9f;
-    init_ctrl.min_var = 1e9f;
-    cudaMemcpyAsync(ctx->d_controller_state, &init_ctrl, sizeof(GpuControllerState), cudaMemcpyHostToDevice, ctx->stream);
-    cudaMemsetAsync(ctx->d_archive_count, 0, sizeof(int), ctx->stream);
-    cudaMemsetAsync(ctx->d_jump_depth, 0xff, (size_t)search_depth * B * sizeof(int), ctx->stream);
+    // Initialize device controller states
+    std::vector<GpuControllerState> init_ctrls(E);
+    for (int e = 0; e < E; e++) {
+        init_ctrls[e].prev_best = 1e9f;
+        init_ctrls[e].best_defect = 1e9f;
+        init_ctrls[e].min_var = 1e9f;
+    }
+    cudaMemcpyAsync(ctx->d_controller_state, init_ctrls.data(), (size_t)E * sizeof(GpuControllerState), cudaMemcpyHostToDevice, ctx->stream);
+    cudaMemsetAsync(ctx->d_archive_count, 0, (size_t)E * sizeof(int), ctx->stream);
+    cudaMemsetAsync(ctx->d_jump_depth, 0xff, (size_t)search_depth * E * B * sizeof(int), ctx->stream);
 
     long long total_nodes = 0;
     int solved = 0;
+    int winning_env = -1;
     int final_depth = 0;
-    float best_defect = 1e9f;
+    float global_best_defect = 1e9f;
 
     struct timespec t_start, t_now;
     clock_gettime(CLOCK_MONOTONIC, &t_start);
@@ -1633,16 +2203,41 @@ int serrex_cuda_swarm_search(
     int cur_B = 1;
 
     for (int depth = 0; depth < search_depth; depth++) {
-        int total_cand = cur_B * K;
+        int total_cand = E * cur_B * K;
         total_nodes += total_cand;
         final_depth = depth + 1;
 
-        // 1 & 2. GEMM Expansion, Fused Defect, Projection Hash & Pruning
         int block_size = 256;
         int grid_size = (total_cand + block_size - 1) / block_size;
         cudaMemsetAsync(ctx->d_dup_counter, 0, sizeof(int), ctx->stream);
 
-        if (d == 8 && ctx->config.transform_type == TRANSFORM_CONJUGACY_PAIR) {
+        // 1 & 2. State Expansion & Defect Evaluation
+        if (ctx->config.transform_type == TRANSFORM_DISCRETE_VECTOR) {
+            // Ultra-high-speed functional composition on transition vectors
+            vectorized_transition_vector_kernel<<<grid_size, block_size, 0, ctx->stream>>>(
+                ctx->d_frontier_vec[in_buf],
+                ctx->d_frontier_action[in_buf],
+                ctx->d_gen_vecs_u8,
+                ctx->d_target_vec_u8,
+                ctx->d_cand_vec,
+                ctx->d_cand_sort_keys,
+                ctx->d_cand_indices,
+                ctx->d_hash_table,
+                ctx->d_solve_flags,
+                ctx->d_winning_idx,
+                ctx->d_winning_depth,
+                ctx->d_winning_env,
+                ctx->d_best_defects,
+                ctx->d_dup_counter,
+                E, cur_B, K, d,
+                ctx->config.loss_mode,
+                ctx->config.target_rank,
+                ctx->solve_threshold,
+                depth,
+                ctx->d_controller_state,
+                B
+            );
+        } else if (d == 8 && ctx->config.transform_type == TRANSFORM_CONJUGACY_PAIR) {
             vectorized_conjugacy_gemm_defect_kernel_d8<<<grid_size, block_size, 0, ctx->stream>>>(
                 ctx->d_frontier_a[in_buf],
                 ctx->d_frontier_b[in_buf],
@@ -1653,35 +2248,54 @@ int serrex_cuda_swarm_search(
                 ctx->d_cand_sort_keys,
                 ctx->d_cand_indices,
                 ctx->d_hash_table,
-                ctx->d_solve_flag,
+                ctx->d_solve_flags,
                 ctx->d_winning_idx,
                 ctx->d_winning_depth,
-                ctx->d_best_defect,
+                ctx->d_winning_env,
+                ctx->d_best_defects,
                 ctx->d_dup_counter,
-                cur_B, K,
+                E, cur_B, K,
                 ctx->config.loss_mode,
                 ctx->config.base_norm,
                 ctx->hash_delta,
                 ctx->solve_threshold,
                 depth,
-                ctx->d_controller_state
+                ctx->d_controller_state,
+                B
             );
         } else {
-            // Unified 2D GEMM Expansion via cuBLAS (Tensor Cores)
+            // Unified GEMM Expansion via cuBLAS (Tensor Cores)
             int M_gemm = K * d;
             int K_gemm = d;
             int N_gemm = cur_B * d;
 
-            cublasSgemm(
-                ctx->cublas,
-                CUBLAS_OP_N, CUBLAS_OP_N,
-                N_gemm, M_gemm, K_gemm,
-                &alpha,
-                ctx->d_frontier_a[in_buf], N_gemm,
-                ctx->d_stacked_gens, K_gemm,
-                &beta,
-                ctx->d_gemm_out_a, N_gemm
-            );
+            if (E == 1) {
+                cublasSgemm(
+                    ctx->cublas,
+                    CUBLAS_OP_N, CUBLAS_OP_N,
+                    N_gemm, M_gemm, K_gemm,
+                    &alpha,
+                    ctx->d_frontier_a[in_buf], N_gemm,
+                    ctx->d_stacked_gens, K_gemm,
+                    &beta,
+                    ctx->d_gemm_out_a, N_gemm
+                );
+            } else {
+                cublasSgemmStridedBatched(
+                    ctx->cublas,
+                    CUBLAS_OP_N, CUBLAS_OP_N,
+                    N_gemm, M_gemm, K_gemm,
+                    &alpha,
+                    ctx->d_frontier_a[in_buf], N_gemm,
+                    (long long)d * (B * d),
+                    ctx->d_stacked_gens, K_gemm,
+                    0,
+                    &beta,
+                    ctx->d_gemm_out_a, N_gemm,
+                    (long long)(K * d) * (B * d),
+                    E
+                );
+            }
 
             if (d == 16) {
                 vectorized_defect_hash_kernel_d16<<<grid_size, block_size, 0, ctx->stream>>>(
@@ -1690,19 +2304,21 @@ int serrex_cuda_swarm_search(
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
-                    ctx->d_solve_flag,
+                    ctx->d_solve_flags,
                     ctx->d_winning_idx,
                     ctx->d_winning_depth,
-                    ctx->d_best_defect,
+                    ctx->d_winning_env,
+                    ctx->d_best_defects,
                     ctx->d_dup_counter,
-                    cur_B, K,
+                    E, cur_B, K,
                     ctx->config.loss_mode,
                     ctx->config.base_norm,
                     ctx->hash_delta,
                     ctx->solve_threshold,
                     ctx->config.transform_type,
                     depth,
-                    ctx->d_controller_state
+                    ctx->d_controller_state,
+                    B
                 );
             } else if (d == 8) {
                 vectorized_defect_hash_kernel_d8<<<grid_size, block_size, 0, ctx->stream>>>(
@@ -1711,19 +2327,21 @@ int serrex_cuda_swarm_search(
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
-                    ctx->d_solve_flag,
+                    ctx->d_solve_flags,
                     ctx->d_winning_idx,
                     ctx->d_winning_depth,
-                    ctx->d_best_defect,
+                    ctx->d_winning_env,
+                    ctx->d_best_defects,
                     ctx->d_dup_counter,
-                    cur_B, K,
+                    E, cur_B, K,
                     ctx->config.loss_mode,
                     ctx->config.base_norm,
                     ctx->hash_delta,
                     ctx->solve_threshold,
                     ctx->config.transform_type,
                     depth,
-                    ctx->d_controller_state
+                    ctx->d_controller_state,
+                    B
                 );
             } else {
                 fused_defect_hash_prune_kernel<<<grid_size, block_size, 0, ctx->stream>>>(
@@ -1732,116 +2350,152 @@ int serrex_cuda_swarm_search(
                     ctx->d_cand_sort_keys,
                     ctx->d_cand_indices,
                     ctx->d_hash_table,
-                    ctx->d_solve_flag,
+                    ctx->d_solve_flags,
                     ctx->d_winning_idx,
                     ctx->d_winning_depth,
-                    ctx->d_best_defect,
+                    ctx->d_winning_env,
+                    ctx->d_best_defects,
                     ctx->d_dup_counter,
-                    cur_B, K, d,
+                    E, cur_B, K, d,
                     ctx->config.loss_mode,
                     ctx->config.base_norm,
                     ctx->hash_delta,
                     ctx->solve_threshold,
                     ctx->config.transform_type,
                     depth,
-                    ctx->d_controller_state
+                    ctx->d_controller_state,
+                    B
                 );
             }
         }
 
-        // 3. CUB RadixSort on 64-bit Keys (Defect primary + Hash secondary tie-breaking)
-        cub::DeviceRadixSort::SortPairs(
+        // 3. Segmented RadixSort across E parallel environments
+        // Sorts each environment's candidate segment independently
+        int cands_per_env = cur_B * K;
+        for (int e = 0; e <= E; e++) {
+            ctx->h_pinned_segment_offsets[e] = e * cands_per_env;
+        }
+        cudaMemcpyAsync(ctx->d_segment_offsets, ctx->h_pinned_segment_offsets, (E + 1) * sizeof(int), cudaMemcpyHostToDevice, ctx->stream);
+
+        cub::DeviceSegmentedRadixSort::SortPairs(
             ctx->d_temp_storage, ctx->temp_storage_bytes,
             ctx->d_cand_sort_keys, ctx->d_sorted_sort_keys,
             ctx->d_cand_indices, ctx->d_sorted_indices,
-            total_cand, 0, sizeof(unsigned long long) * 8, ctx->stream
+            total_cand, E,
+            ctx->d_segment_offsets, ctx->d_segment_offsets + 1,
+            0, sizeof(unsigned long long) * 8, ctx->stream
         );
 
-        int next_B = (total_cand < B) ? total_cand : B;
+        int next_B = (cands_per_env < B) ? cands_per_env : B;
 
-        // 4. Fused Beam Variance & On-Chip Search Controller Kernel (< 1.5 microseconds)
-        fused_variance_controller_kernel<<<1, 256, 0, ctx->stream>>>(
+        // 4. Fused Multi-Block Variance Controller (1 block per environment)
+        fused_variance_controller_kernel<<<E, 256, 0, ctx->stream>>>(
             ctx->d_sorted_sort_keys,
             next_B,
-            total_cand,
+            cands_per_env,
             next_B,
             depth,
             ctx->archive_capacity,
             ctx->d_archive_count,
             ctx->d_dup_counter,
-            ctx->d_solve_flag,
-            ctx->d_best_defect,
-            ctx->d_stratum_flag,
+            ctx->d_solve_flags,
+            ctx->d_best_defects,
+            ctx->d_stratum_flags,
             ctx->d_controller_state
         );
 
-        // 5. Fused Frontier Gather, Reseed & Milestone Archive Kernel
-        int gather_grid = (next_B + block_size - 1) / block_size;
-        fused_gather_reseed_milestones_kernel<<<gather_grid, block_size, 0, ctx->stream>>>(
-            ctx->d_gemm_out_a,
-            ctx->d_gemm_out_b,
-            ctx->d_frontier_depth[in_buf],
-            ctx->d_sorted_sort_keys,
-            ctx->d_sorted_indices,
-            ctx->d_frontier_a[out_buf],
-            ctx->d_frontier_b[out_buf],
-            ctx->d_frontier_depth[out_buf],
-            ctx->d_frontier_action[out_buf],
-            ctx->d_chosen_parents,
-            ctx->d_chosen_actions,
-            ctx->d_jump_depth + depth * B,
-            cur_B, next_B, K, d,
-            ctx->config.transform_type,
-            ctx->d_archive_a,
-            ctx->d_archive_b,
-            ctx->d_archive_depth,
-            ctx->d_archive_action,
-            ctx->d_archive_defect,
-            ctx->d_archive_parent,
-            ctx->d_archive_count,
-            ctx->archive_capacity,
-            ctx->d_solve_flag,
-            ctx->d_controller_state
-        );
+        // 5. Fused Frontier Gather & Milestone Reseed
+        dim3 gather_grid(E, (next_B + block_size - 1) / block_size, 1);
+        if (ctx->config.transform_type == TRANSFORM_DISCRETE_VECTOR) {
+            fused_gather_reseed_milestones_vector_kernel<<<gather_grid, block_size, 0, ctx->stream>>>(
+                ctx->d_cand_vec,
+                ctx->d_frontier_depth[in_buf],
+                ctx->d_sorted_sort_keys,
+                ctx->d_sorted_indices,
+                ctx->d_frontier_vec[out_buf],
+                ctx->d_frontier_depth[out_buf],
+                ctx->d_frontier_action[out_buf],
+                ctx->d_chosen_parents,
+                ctx->d_chosen_actions,
+                ctx->d_jump_depth + (size_t)depth * E * B,
+                cur_B, next_B, K, d, E, B,
+                ctx->d_archive_vec,
+                ctx->d_archive_depth,
+                ctx->d_archive_action,
+                ctx->d_archive_defect,
+                ctx->d_archive_parent,
+                ctx->d_archive_count,
+                ctx->archive_capacity,
+                ctx->d_solve_flags,
+                ctx->d_controller_state
+            );
+        } else {
+            fused_gather_reseed_milestones_kernel<<<gather_grid, block_size, 0, ctx->stream>>>(
+                ctx->d_gemm_out_a,
+                ctx->d_gemm_out_b,
+                ctx->d_frontier_depth[in_buf],
+                ctx->d_sorted_sort_keys,
+                ctx->d_sorted_indices,
+                ctx->d_frontier_a[out_buf],
+                ctx->d_frontier_b[out_buf],
+                ctx->d_frontier_depth[out_buf],
+                ctx->d_frontier_action[out_buf],
+                ctx->d_chosen_parents,
+                ctx->d_chosen_actions,
+                ctx->d_jump_depth + (size_t)depth * E * B,
+                cur_B, next_B, K, d, E,
+                ctx->config.transform_type,
+                ctx->d_archive_a,
+                ctx->d_archive_b,
+                ctx->d_archive_depth,
+                ctx->d_archive_action,
+                ctx->d_archive_defect,
+                ctx->d_archive_parent,
+                ctx->d_archive_count,
+                ctx->archive_capacity,
+                ctx->d_solve_flags,
+                ctx->d_controller_state,
+                B
+            );
+        }
 
         // 6. Device-Resident Zero-Copy Backtracking Tape Update
-        // Tapes record parent indices and action selections entirely in VRAM via
-        // asynchronous device-to-device copies, avoiding any host bus traffic.
+        size_t tape_step_sz = (size_t)E * B * sizeof(int);
         cudaMemcpyAsync(
-            &ctx->d_parent_tape[depth * B],
+            &ctx->d_parent_tape[(size_t)depth * E * B],
             ctx->d_chosen_parents,
-            next_B * sizeof(int),
+            tape_step_sz,
             cudaMemcpyDeviceToDevice,
             ctx->stream
         );
         cudaMemcpyAsync(
-            &ctx->d_action_tape[depth * B],
+            &ctx->d_action_tape[(size_t)depth * E * B],
             ctx->d_chosen_actions,
-            next_B * sizeof(int),
+            tape_step_sz,
             cudaMemcpyDeviceToDevice,
             ctx->stream
         );
 
         // 6b. Stratified Generational Memory Transition Check
-        // When the on-chip variance controller detects that the swarm has dropped
-        // into a strictly deeper deficit stratum (e.g. rank r -> r-1), it sets
-        // *d_stratum_flag = 1 in host-mapped memory.
-        // We clear the flag and asynchronously enqueue a stream-ordered table flush.
-        // Because cudaMemsetAsync is placed directly onto ctx->stream:
-        //   - Zero CPU synchronization or stalls are incurred.
-        //   - The table reset executes in exact stream order before the next step's lookup.
-        //   - All 67 million hash slots become available for the new stratum.
-        if (*(volatile int*)ctx->h_pinned_stratum_flag == 1) {
-            *ctx->h_pinned_stratum_flag = 0;
-            cudaMemsetAsync(ctx->d_hash_table, 0, HASH_TABLE_SIZE * sizeof(unsigned long long), ctx->stream);
-            cudaMemsetAsync(ctx->d_archive_count, 0, sizeof(int), ctx->stream);
+        for (int e = 0; e < E; e++) {
+            if (((volatile int*)ctx->h_pinned_stratum_flags)[e] == 1) {
+                ctx->h_pinned_stratum_flags[e] = 0;
+                cudaMemsetAsync(ctx->d_hash_table + (size_t)e * ctx->env_hash_size, 0, ctx->env_hash_size * sizeof(unsigned long long), ctx->stream);
+                cudaMemsetAsync(ctx->d_archive_count + e, 0, sizeof(int), ctx->stream);
+            }
         }
 
-        // 7. Non-blocking Poll of Host-Mapped Solve Flag (zero CPU stream sync)
-        // Read directly from pinned host memory without stalling the GPU pipeline.
-        if (*(volatile int*)ctx->h_pinned_solve_flag == 1) {
-            break;
+        cudaStreamSynchronize(ctx->stream);
+
+        // 7. Non-blocking Poll of Host-Mapped Solve Flags across all environments
+        for (int e = 0; e < E; e++) {
+            if (((volatile int*)ctx->h_pinned_solve_flags)[e] == 1) {
+                solved = 1;
+                winning_env = e;
+                break;
+            }
         }
+        if (solved) break;
 
         // 8. Non-blocking Timeout Check
         clock_gettime(CLOCK_MONOTONIC, &t_now);
@@ -1860,48 +2514,59 @@ int serrex_cuda_swarm_search(
     // 9. Single Stream Synchronization at search completion
     cudaStreamSynchronize(ctx->stream);
 
-    // Retrieve controller state for telemetry
-    cudaMemcpy(ctx->h_pinned_controller_state, ctx->d_controller_state, sizeof(GpuControllerState), cudaMemcpyDeviceToHost);
+    if (!solved) {
+        for (int e = 0; e < E; e++) {
+            if (((volatile int*)ctx->h_pinned_solve_flags)[e] == 1) {
+                solved = 1;
+                winning_env = e;
+                break;
+            }
+        }
+        if (!solved && *ctx->h_pinned_winning_depth >= 0) {
+            solved = 1;
+            winning_env = *ctx->h_pinned_winning_env;
+        }
+    }
 
-    if (*ctx->h_pinned_solve_flag == 1) {
-        solved = 1;
+    // Retrieve controller state for telemetry
+    cudaMemcpy(ctx->h_pinned_controller_state, ctx->d_controller_state, (size_t)E * sizeof(GpuControllerState), cudaMemcpyDeviceToHost);
+
+    if (winning_env < 0 && solved) {
+        winning_env = *ctx->h_pinned_winning_env;
+    }
+    if (winning_env < 0 || winning_env >= E) winning_env = 0;
+
+    if (solved) {
         int win_cand = *ctx->h_pinned_winning_idx;
         int win_depth = *ctx->h_pinned_winning_depth;
         int win_parent = win_cand / K;
         int win_action = win_cand % K;
 
-        // Copy device tapes back to host memory to reconstruct path
-        cudaMemcpy(ctx->h_parent_tape, ctx->d_parent_tape, (win_depth + 1) * B * sizeof(int), cudaMemcpyDeviceToHost);
-        cudaMemcpy(ctx->h_action_tape, ctx->d_action_tape, (win_depth + 1) * B * sizeof(int), cudaMemcpyDeviceToHost);
-        cudaMemcpy(ctx->h_jump_depth, ctx->d_jump_depth, (win_depth + 1) * B * sizeof(int), cudaMemcpyDeviceToHost);
+        size_t tape_copy_sz = (size_t)(win_depth + 1) * E * B * sizeof(int);
+        cudaMemcpy(ctx->h_parent_tape, ctx->d_parent_tape, tape_copy_sz, cudaMemcpyDeviceToHost);
+        cudaMemcpy(ctx->h_action_tape, ctx->d_action_tape, tape_copy_sz, cudaMemcpyDeviceToHost);
+        cudaMemcpy(ctx->h_jump_depth, ctx->d_jump_depth, tape_copy_sz, cudaMemcpyDeviceToHost);
 
-        // DAG Tape Backtracking with Go-Explore Jump Pointers:
-        // In standard beam search, state evolution is strictly depth-linear (parent at d-1).
-        // With Go-Explore adaptive reseeding, candidates injected from the milestone archive
-        // can originate from an earlier depth d_arch < d.
-        // The jump tape records d_arch in out_jump_depth for reseed nodes (or -1 for normal steps).
-        // During backtracking:
-        //   - If jump >= 0: the node was a reseeded stepping stone; rewind directly to
-        //     curr_d = jump, curr_p = p (no intermediate dummy action appended).
-        //   - If jump < 0: standard Cayley expansion step; append action 'a',
-        //     curr_p = p, curr_d = tape_d.
-        // This guarantees that the reconstructed generator word is strictly continuous and valid.
         std::vector<int> path;
         path.push_back(win_action);
         int curr_p = win_parent;
         int curr_d = win_depth;
+        int curr_env = winning_env;
 
         while (curr_d > 0) {
             int tape_d = curr_d - 1;
-            int jump = ctx->h_jump_depth[tape_d * B + curr_p];
-            int p = ctx->h_parent_tape[tape_d * B + curr_p];
-            int a = ctx->h_action_tape[tape_d * B + curr_p];
+            size_t tape_idx = ((size_t)tape_d * E + curr_env) * B + curr_p;
+            int jump = ctx->h_jump_depth[tape_idx];
+            int p = ctx->h_parent_tape[tape_idx];
+            int a = ctx->h_action_tape[tape_idx];
+            path.push_back(a);
+            curr_p = p;
             if (jump >= 0) {
-                curr_d = jump;
-                curr_p = p;
+                int jump_d = jump & 0xFFFF;
+                int jump_env = (jump >> 16) & 0xFFFF;
+                curr_env = jump_env;
+                curr_d = jump_d - 1;
             } else {
-                path.push_back(a);
-                curr_p = p;
                 curr_d = tape_d;
             }
         }
@@ -1916,23 +2581,28 @@ int serrex_cuda_swarm_search(
         int attractor_depth = final_depth;
         int curr_p = 0;
         int curr_d = attractor_depth;
+        int curr_env = winning_env;
 
-        cudaMemcpy(ctx->h_parent_tape, ctx->d_parent_tape, attractor_depth * B * sizeof(int), cudaMemcpyDeviceToHost);
-        cudaMemcpy(ctx->h_action_tape, ctx->d_action_tape, attractor_depth * B * sizeof(int), cudaMemcpyDeviceToHost);
-        cudaMemcpy(ctx->h_jump_depth, ctx->d_jump_depth, attractor_depth * B * sizeof(int), cudaMemcpyDeviceToHost);
+        size_t tape_copy_sz = (size_t)attractor_depth * E * B * sizeof(int);
+        cudaMemcpy(ctx->h_parent_tape, ctx->d_parent_tape, tape_copy_sz, cudaMemcpyDeviceToHost);
+        cudaMemcpy(ctx->h_action_tape, ctx->d_action_tape, tape_copy_sz, cudaMemcpyDeviceToHost);
+        cudaMemcpy(ctx->h_jump_depth, ctx->d_jump_depth, tape_copy_sz, cudaMemcpyDeviceToHost);
 
         std::vector<int> path;
         while (curr_d > 0) {
             int tape_d = curr_d - 1;
-            int jump = ctx->h_jump_depth[tape_d * B + curr_p];
-            int p = ctx->h_parent_tape[tape_d * B + curr_p];
-            int a = ctx->h_action_tape[tape_d * B + curr_p];
+            size_t tape_idx = ((size_t)tape_d * E + curr_env) * B + curr_p;
+            int jump = ctx->h_jump_depth[tape_idx];
+            int p = ctx->h_parent_tape[tape_idx];
+            int a = ctx->h_action_tape[tape_idx];
+            path.push_back(a);
+            curr_p = p;
             if (jump >= 0) {
-                curr_d = jump;
-                curr_p = p;
+                int jump_d = jump & 0xFFFF;
+                int jump_env = (jump >> 16) & 0xFFFF;
+                curr_env = jump_env;
+                curr_d = jump_d - 1;
             } else {
-                path.push_back(a);
-                curr_p = p;
                 curr_d = tape_d;
             }
         }
@@ -1944,16 +2614,18 @@ int serrex_cuda_swarm_search(
         if (out_stats) out_stats->winning_word_len = path_len;
     }
 
-    if (solved) {
-        best_defect = *ctx->h_pinned_best_defect;
-        if (best_defect > ctx->solve_threshold) {
-            best_defect = 0.0f;
+    for (int e = 0; e < E; e++) {
+        float d_val = ctx->h_pinned_best_defects[e];
+        if (d_val < global_best_defect) global_best_defect = d_val;
+    }
+    if (global_best_defect > 1e8f) {
+        for (int e = 0; e < E; e++) {
+            float d_val = ctx->h_pinned_controller_state[e].best_defect;
+            if (d_val < global_best_defect) global_best_defect = d_val;
         }
-    } else {
-        best_defect = ctx->h_pinned_controller_state->best_defect;
-        if (best_defect > 1e8f && *ctx->h_pinned_best_defect < 1e8f) {
-            best_defect = *ctx->h_pinned_best_defect;
-        }
+    }
+    if (solved && global_best_defect > ctx->solve_threshold) {
+        global_best_defect = 0.0f;
     }
 
     clock_gettime(CLOCK_MONOTONIC, &t_now);
@@ -1965,16 +2637,95 @@ int serrex_cuda_swarm_search(
         out_stats->total_nodes_expanded = total_nodes;
         out_stats->duration_sec = total_sec;
         out_stats->throughput_m_sps = ((double)total_nodes / total_sec) / 1e6;
-        out_stats->min_defect = best_defect;
+        out_stats->min_defect = global_best_defect;
         out_stats->solved = solved;
-        out_stats->plateau_detected_steps = ctx->h_pinned_controller_state->plateau_steps;
-        out_stats->plateau_min_variance = (ctx->h_pinned_controller_state->min_var < 1e8f) ? ctx->h_pinned_controller_state->min_var : 0.0f;
-        out_stats->adaptive_reseed_count = ctx->h_pinned_controller_state->total_reseeds;
-        out_stats->horizon_extended = ctx->h_pinned_controller_state->horizon_extended;
-        out_stats->stratum_flushes = ctx->h_pinned_controller_state->stratum_flushes;
+        out_stats->num_envs = E;
+        out_stats->winning_env_id = winning_env;
+
+        int total_plateau_steps = 0;
+        int total_reseeds = 0;
+        int total_stratum_flushes = 0;
+        float min_var = 1e9f;
+        for (int e = 0; e < E; e++) {
+            total_plateau_steps += ctx->h_pinned_controller_state[e].plateau_steps;
+            total_reseeds += ctx->h_pinned_controller_state[e].total_reseeds;
+            total_stratum_flushes += ctx->h_pinned_controller_state[e].stratum_flushes;
+            if (ctx->h_pinned_controller_state[e].min_var < min_var) {
+                min_var = ctx->h_pinned_controller_state[e].min_var;
+            }
+        }
+        out_stats->plateau_detected_steps = total_plateau_steps;
+        out_stats->plateau_min_variance = (min_var < 1e8f) ? min_var : 0.0f;
+        out_stats->adaptive_reseed_count = total_reseeds;
+        out_stats->horizon_extended = ctx->h_pinned_controller_state[winning_env].horizon_extended;
+        out_stats->stratum_flushes = total_stratum_flushes;
     }
 
     return solved;
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic GPU VRAM Auto-Scaling Engine
+// ---------------------------------------------------------------------------
+int serrex_cuda_swarm_auto_scale(
+    const CudaProblemConfig* config,
+    int max_depth,
+    int* out_num_envs,
+    int* out_beam_width
+) {
+    if (!config || !out_num_envs || !out_beam_width) return -1;
+
+    size_t free_bytes = 0, total_bytes = 0;
+    cudaError_t err = cudaMemGetInfo(&free_bytes, &total_bytes);
+    if (err != cudaSuccess) {
+        *out_num_envs = 1;
+        *out_beam_width = 65536;
+        return 0;
+    }
+
+    size_t target_vram = (size_t)(free_bytes * 0.85);
+    size_t hash_bytes = HASH_TABLE_SIZE * sizeof(unsigned long long); // 536 MB
+    if (target_vram <= hash_bytes + (64ULL * 1024 * 1024)) {
+        *out_num_envs = 1;
+        *out_beam_width = 16384;
+        return 0;
+    }
+    size_t avail_vram = target_vram - hash_bytes;
+
+    int d = config->dim;
+    int K = config->num_generators;
+    bool is_vec = (config->transform_type == TRANSFORM_DISCRETE_VECTOR);
+
+    int tape_depth = (int)(max_depth * 1.5f) + 16;
+    if (tape_depth < 64) tape_depth = 64;
+
+    int B = 65536;
+    if (is_vec) {
+        size_t state_bytes = (size_t)d;
+        size_t bytes_per_env = (size_t)B * (2 * state_bytes + (size_t)K * state_bytes + (size_t)K * 24 + (size_t)tape_depth * 12)
+                             + (size_t)ARCHIVE_CAPACITY * state_bytes;
+        int E = (int)(avail_vram / bytes_per_env);
+        if (E < 1) E = 1;
+        if (E > 64) E = 64;
+        *out_num_envs = E;
+        *out_beam_width = B;
+    } else {
+        size_t state_bytes = (size_t)(d * d * sizeof(float));
+        size_t bytes_per_env = (size_t)B * (2 * state_bytes + (size_t)K * state_bytes + (size_t)K * 24 + (size_t)tape_depth * 12)
+                             + (size_t)ARCHIVE_CAPACITY * state_bytes;
+        int E = (int)(avail_vram / bytes_per_env);
+        if (E < 1) {
+            B = 32768;
+            bytes_per_env = (size_t)B * (2 * state_bytes + (size_t)K * state_bytes + (size_t)K * 24 + (size_t)tape_depth * 12)
+                          + (size_t)ARCHIVE_CAPACITY * state_bytes;
+            E = (int)(avail_vram / bytes_per_env);
+            if (E < 1) E = 1;
+        }
+        if (E > 16) E = 16;
+        *out_num_envs = E;
+        *out_beam_width = B;
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1986,48 +2737,58 @@ void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx) {
     for (int i = 0; i < 2; i++) {
         if (ctx->d_frontier_a[i]) cudaFree(ctx->d_frontier_a[i]);
         if (ctx->d_frontier_b[i]) cudaFree(ctx->d_frontier_b[i]);
+        if (ctx->d_frontier_vec[i]) cudaFree(ctx->d_frontier_vec[i]);
         if (ctx->d_frontier_depth[i]) cudaFree(ctx->d_frontier_depth[i]);
         if (ctx->d_frontier_action[i]) cudaFree(ctx->d_frontier_action[i]);
     }
 
+    if (ctx->d_cand_vec) cudaFree(ctx->d_cand_vec);
+    if (ctx->d_gen_vecs_u8) cudaFree(ctx->d_gen_vecs_u8);
+    if (ctx->d_target_vec_u8) cudaFree(ctx->d_target_vec_u8);
+    if (ctx->d_archive_vec) cudaFree(ctx->d_archive_vec);
+
     if (ctx->d_gemm_out_a) cudaFree(ctx->d_gemm_out_a);
     if (ctx->d_gemm_out_b) cudaFree(ctx->d_gemm_out_b);
-    cudaFree(ctx->d_stacked_gens);
-    cudaFree(ctx->d_cand_sort_keys);
-    cudaFree(ctx->d_sorted_sort_keys);
-    cudaFree(ctx->d_cand_indices);
-    cudaFree(ctx->d_sorted_indices);
-    cudaFree(ctx->d_chosen_parents);
-    cudaFree(ctx->d_chosen_actions);
-    cudaFree(ctx->d_temp_storage);
-    cudaFree(ctx->d_hash_table);
+    if (ctx->d_stacked_gens) cudaFree(ctx->d_stacked_gens);
 
-    cudaFree(ctx->d_dup_counter);
-    cudaFree(ctx->d_controller_state);
-    cudaFreeHost(ctx->h_pinned_controller_state);
+    if (ctx->d_segment_offsets) cudaFree(ctx->d_segment_offsets);
+    if (ctx->h_pinned_segment_offsets) cudaFreeHost(ctx->h_pinned_segment_offsets);
+    if (ctx->d_cand_sort_keys) cudaFree(ctx->d_cand_sort_keys);
+    if (ctx->d_sorted_sort_keys) cudaFree(ctx->d_sorted_sort_keys);
+    if (ctx->d_cand_indices) cudaFree(ctx->d_cand_indices);
+    if (ctx->d_sorted_indices) cudaFree(ctx->d_sorted_indices);
+    if (ctx->d_chosen_parents) cudaFree(ctx->d_chosen_parents);
+    if (ctx->d_chosen_actions) cudaFree(ctx->d_chosen_actions);
+    if (ctx->d_temp_storage) cudaFree(ctx->d_temp_storage);
+    if (ctx->d_hash_table) cudaFree(ctx->d_hash_table);
+
+    if (ctx->d_dup_counter) cudaFree(ctx->d_dup_counter);
+    if (ctx->d_controller_state) cudaFree(ctx->d_controller_state);
+    if (ctx->h_pinned_controller_state) cudaFreeHost(ctx->h_pinned_controller_state);
 
     if (ctx->d_archive_a) cudaFree(ctx->d_archive_a);
     if (ctx->d_archive_b) cudaFree(ctx->d_archive_b);
-    cudaFree(ctx->d_archive_depth);
-    cudaFree(ctx->d_archive_action);
-    cudaFree(ctx->d_archive_defect);
-    cudaFree(ctx->d_archive_parent);
-    cudaFree(ctx->d_archive_count);
+    if (ctx->d_archive_depth) cudaFree(ctx->d_archive_depth);
+    if (ctx->d_archive_action) cudaFree(ctx->d_archive_action);
+    if (ctx->d_archive_defect) cudaFree(ctx->d_archive_defect);
+    if (ctx->d_archive_parent) cudaFree(ctx->d_archive_parent);
+    if (ctx->d_archive_count) cudaFree(ctx->d_archive_count);
 
-    cudaFreeHost(ctx->h_pinned_solve_flag);
-    cudaFreeHost(ctx->h_pinned_winning_idx);
-    cudaFreeHost(ctx->h_pinned_winning_depth);
-    cudaFreeHost(ctx->h_pinned_best_defect);
-    cudaFreeHost(ctx->h_pinned_stratum_flag);
+    if (ctx->h_pinned_solve_flags) cudaFreeHost(ctx->h_pinned_solve_flags);
+    if (ctx->h_pinned_stratum_flags) cudaFreeHost(ctx->h_pinned_stratum_flags);
+    if (ctx->h_pinned_best_defects) cudaFreeHost(ctx->h_pinned_best_defects);
+    if (ctx->h_pinned_winning_idx) cudaFreeHost(ctx->h_pinned_winning_idx);
+    if (ctx->h_pinned_winning_depth) cudaFreeHost(ctx->h_pinned_winning_depth);
+    if (ctx->h_pinned_winning_env) cudaFreeHost(ctx->h_pinned_winning_env);
 
-    cudaFree(ctx->d_parent_tape);
-    cudaFree(ctx->d_action_tape);
-    cudaFree(ctx->d_jump_depth);
-    free(ctx->h_parent_tape);
-    free(ctx->h_action_tape);
-    free(ctx->h_jump_depth);
+    if (ctx->d_parent_tape) cudaFree(ctx->d_parent_tape);
+    if (ctx->d_action_tape) cudaFree(ctx->d_action_tape);
+    if (ctx->d_jump_depth) cudaFree(ctx->d_jump_depth);
+    if (ctx->h_parent_tape) free(ctx->h_parent_tape);
+    if (ctx->h_action_tape) free(ctx->h_action_tape);
+    if (ctx->h_jump_depth) free(ctx->h_jump_depth);
 
-    cublasDestroy(ctx->cublas);
-    cudaStreamDestroy(ctx->stream);
+    if (ctx->cublas) cublasDestroy(ctx->cublas);
+    if (ctx->stream) cudaStreamDestroy(ctx->stream);
     free(ctx);
 }
