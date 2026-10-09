@@ -133,6 +133,8 @@ def solve_single_problem(
             quiet=getattr(args, "quiet", False),
             certificate_out=cert_out,
             device=getattr(args, "device", None),
+            num_envs=getattr(args, "envs", 1),
+            auto_scale=getattr(args, "auto_scale", False),
         )
     except (ValueError, RuntimeError) as e:
         console.print(f"[bold red]Error:[/bold red] {e}")
@@ -378,6 +380,8 @@ def bench_command(args):
         beam_width=beam_width,
         max_depth=num_steps,
         device=device,
+        num_envs=getattr(args, "envs", 1),
+        auto_scale=getattr(args, "auto_scale", False),
     )
 
     t1 = time.perf_counter()
@@ -473,6 +477,19 @@ def main():
         help="Automatically scale search horizon based on preflight geodesic lower bound k_min (default: enabled)",
     )
     solve_parser.add_argument(
+        "--envs",
+        "-e",
+        type=int,
+        default=1,
+        help="Number of concurrent parallel search environments E (default: 1)",
+    )
+    solve_parser.add_argument(
+        "--auto-scale",
+        action="store_true",
+        default=False,
+        help="Dynamically scale environment count E and beam width B to saturate ~85%% GPU VRAM",
+    )
+    solve_parser.add_argument(
         "--device", type=str, default=None, help="'cuda', 'cpu', or None (auto)"
     )
     solve_parser.add_argument("--quiet", action="store_true", help="Disable live TUI dashboard")
@@ -535,6 +552,19 @@ def main():
         type=int,
         default=131072,
         help="Beam width B: frontier states per depth level (default: 131,072)",
+    )
+    bench_parser.add_argument(
+        "--envs",
+        "-e",
+        type=int,
+        default=1,
+        help="Number of concurrent parallel search environments E (default: 1)",
+    )
+    bench_parser.add_argument(
+        "--auto-scale",
+        action="store_true",
+        default=False,
+        help="Dynamically scale environment count E and beam width B to saturate ~85%% GPU VRAM",
     )
     bench_parser.add_argument(
         "--steps",

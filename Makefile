@@ -1,3 +1,5 @@
+export PATH := $(HOME)/.local/bin:$(PATH)
+
 CC ?= clang
 CFLAGS ?= -O3 -march=native -mtune=native -Wall -Wextra -Werror -Isrc -mavx2 -mfma -fopenmp -fPIC -ffast-math
 LDFLAGS ?= -lm -fopenmp

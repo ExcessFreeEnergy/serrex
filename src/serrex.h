@@ -46,7 +46,8 @@ typedef enum {
  */
 typedef enum {
     TRANSFORM_CONJUGACY_PAIR = 0,
-    TRANSFORM_LEFT_MULT      = 1
+    TRANSFORM_LEFT_MULT      = 1,
+    TRANSFORM_DISCRETE_VECTOR = 2
 } TransformType;
 
 /**
@@ -62,13 +63,9 @@ typedef enum {
  * - LOSS_SUBSPACE_CONTAINMENT (5): Projector containment defect ||S - Pi*S||_F^2 / d.
  * - LOSS_PAIRWISE_SYNCHRONIZING (6): Gauge-Invariant Quotient Synchronizing Defect:
  *     L_sync(S) = (d^2 - sum_{r=0}^{d-1} v_r^2) / (d * (d - 1))
- *   where v_r = sum_{c=0}^{d-1} S[r, c] is the row sum (number of basis elements
- *   mapped to state r).
- *   * Gauge-Invariant: Under any cyclic rotation or permutation pi in S_d, the set
- *     of row sums {v_r} is merely permuted, guaranteeing strictly zero gradient
- *     penalty (Delta L == 0.000000) along neutral permutation orbits.
- *   * Monotonic: Every state coalescence / rank reduction strictly decreases L_sync.
- *   * Bounds: L_sync(Permutation) = 1.0, L_sync(Rank-1 Constant Map) = 0.0.
+ *   where v_r is the multiplicity vector of elements mapped to coordinate r.
+ * - LOSS_IMAGE_DEFECT (7): Normalized image cardinality defect (|Im(f)| - target_rank) / (d - target_rank).
+ * - LOSS_DISCRETE_HAMMING (8): Normalized Hamming distance to target endomorphism (1/d) * sum_x [f(x) != f_target(x)].
  */
 typedef enum {
     LOSS_LIE_SOLVABILITY         = 0,
@@ -77,7 +74,9 @@ typedef enum {
     LOSS_SPECTRAL_DIAGONAL       = 3,
     LOSS_TARGET_MATRIX           = 4,
     LOSS_SUBSPACE_CONTAINMENT    = 5,
-    LOSS_PAIRWISE_SYNCHRONIZING  = 6
+    LOSS_PAIRWISE_SYNCHRONIZING  = 6,
+    LOSS_IMAGE_DEFECT            = 7,
+    LOSS_DISCRETE_HAMMING        = 8
 } LossMode;
 
 // ---------------------------------------------------------------------------
