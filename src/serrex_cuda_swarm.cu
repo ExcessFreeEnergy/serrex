@@ -15,7 +15,7 @@
 // Constants & Limits
 // ---------------------------------------------------------------------------
 #define MAX_DIM 16
-#define MAX_VEC_DIM 128
+#define MAX_VEC_DIM 256
 #define MAX_COEFFS (MAX_DIM * MAX_DIM)
 #define MAX_GENS 32
 #define HASH_M 16
@@ -1063,6 +1063,8 @@ __global__ void vectorized_transition_vector_kernel(
     } else if (loss_mode == LOSS_IMAGE_DEFECT) {
         unsigned long long mask0 = 0ULL;
         unsigned long long mask1 = 0ULL;
+        unsigned long long mask2 = 0ULL;
+        unsigned long long mask3 = 0ULL;
         #pragma unroll 16
         for (int x = 0; x < dim; x++) {
             unsigned char v = local_child[x];
@@ -1070,9 +1072,13 @@ __global__ void vectorized_transition_vector_kernel(
                 mask0 |= (1ULL << v);
             } else if (v < 128) {
                 mask1 |= (1ULL << (v - 64));
+            } else if (v < 192) {
+                mask2 |= (1ULL << (v - 128));
+            } else {
+                mask3 |= (1ULL << (v - 192));
             }
         }
-        int rank = __popcll(mask0) + __popcll(mask1);
+        int rank = __popcll(mask0) + __popcll(mask1) + __popcll(mask2) + __popcll(mask3);
         int denom = dim - target_rank;
         if (denom <= 0) denom = 1;
         defect = (float)(rank - target_rank) / (float)denom;

@@ -734,8 +734,8 @@ def main():
         degrees = [9]
 
     for n in degrees:
-        if n < 3 or n > 128:
-            console.print(f"[bold red]Error: Degree n={n} must be between 3 and 128.[/bold red]")
+        if n < 3 or n > 256:
+            console.print(f"[bold red]Error: Degree n={n} must be between 3 and 256.[/bold red]")
             sys.exit(1)
 
         out_path = (
