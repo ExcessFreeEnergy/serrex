@@ -15,6 +15,7 @@
 // Constants & Limits
 // ---------------------------------------------------------------------------
 #define MAX_DIM 16
+#define MAX_VEC_DIM 64
 #define MAX_COEFFS (MAX_DIM * MAX_DIM)
 #define MAX_GENS 32
 #define HASH_M 16
@@ -1016,7 +1017,7 @@ __global__ void vectorized_transition_vector_kernel(
     const unsigned char* g_vec = gen_vecs ? (gen_vecs + gen_idx * dim) : (c_gen_vecs + gen_idx * dim);
     unsigned char* c_vec = out_cand_vec + cand_idx * dim;
 
-    unsigned char local_child[MAX_DIM];
+    unsigned char local_child[MAX_VEC_DIM];
     #pragma unroll 16
     for (int x = 0; x < dim; x++) {
         unsigned char px = p_vec[x];
@@ -1046,7 +1047,7 @@ __global__ void vectorized_transition_vector_kernel(
     // Calculate defect
     float defect = 0.0f;
     if (loss_mode == LOSS_PAIRWISE_SYNCHRONIZING) {
-        int counts[MAX_DIM] = {0};
+        int counts[MAX_VEC_DIM] = {0};
         #pragma unroll 16
         for (int x = 0; x < dim; x++) {
             if (local_child[x] < dim) counts[local_child[x]]++;
@@ -1060,12 +1061,12 @@ __global__ void vectorized_transition_vector_kernel(
         if (denom < 1.0f) denom = 1.0f;
         defect = ((float)(dim * dim) - sum_v_sq) / denom;
     } else if (loss_mode == LOSS_IMAGE_DEFECT) {
-        unsigned int mask = 0;
+        unsigned long long mask = 0ULL;
         #pragma unroll 16
         for (int x = 0; x < dim; x++) {
-            if (local_child[x] < 32) mask |= (1U << local_child[x]);
+            if (local_child[x] < 64) mask |= (1ULL << local_child[x]);
         }
-        int rank = __popc(mask);
+        int rank = __popcll(mask);
         int denom = dim - target_rank;
         if (denom <= 0) denom = 1;
         defect = (float)(rank - target_rank) / (float)denom;
@@ -1079,7 +1080,7 @@ __global__ void vectorized_transition_vector_kernel(
         }
         defect = (float)diffs / (float)dim;
     } else {
-        int counts[MAX_DIM] = {0};
+        int counts[MAX_VEC_DIM] = {0};
         #pragma unroll 16
         for (int x = 0; x < dim; x++) {
             if (local_child[x] < dim) counts[local_child[x]]++;
@@ -1923,7 +1924,7 @@ CudaSwarmContext* serrex_cuda_swarm_create(
     int total_cand = E * B * K;
 
     // 1. Copy projection vectors, primes and tables to constant memory
-    if (config->target_mask) {
+    if (config->target_mask && config->transform_type != TRANSFORM_DISCRETE_VECTOR) {
         cudaMemcpyToSymbol(c_target_mask, config->target_mask, d * d * sizeof(float));
     }
     if (config->inverse_table) {
@@ -1937,22 +1938,24 @@ CudaSwarmContext* serrex_cuda_swarm_create(
         cudaMemcpyToSymbol(c_gen_vecs, config->gen_vecs_u8, copy_sz);
     }
 
-    // Deterministic random projection matrix
-    float h_proj[HASH_M * MAX_COEFFS];
-    srand(42);
-    for (int m = 0; m < HASH_M; m++) {
-        float norm = 0.0f;
-        for (int i = 0; i < d * d; i++) {
-            float val = ((float)rand() / (float)RAND_MAX) - 0.5f;
-            h_proj[m * MAX_COEFFS + i] = val;
-            norm += val * val;
+    // Deterministic random projection matrix (only needed for matrix mode)
+    if (config->transform_type != TRANSFORM_DISCRETE_VECTOR) {
+        float h_proj[HASH_M * MAX_COEFFS];
+        srand(42);
+        for (int m = 0; m < HASH_M; m++) {
+            float norm = 0.0f;
+            for (int i = 0; i < d * d && i < MAX_COEFFS; i++) {
+                float val = ((float)rand() / (float)RAND_MAX) - 0.5f;
+                h_proj[m * MAX_COEFFS + i] = val;
+                norm += val * val;
+            }
+            norm = sqrtf(norm > 1e-8f ? norm : 1.0f);
+            for (int i = 0; i < d * d && i < MAX_COEFFS; i++) {
+                h_proj[m * MAX_COEFFS + i] /= norm;
+            }
         }
-        norm = sqrtf(norm > 1e-8f ? norm : 1.0f);
-        for (int i = 0; i < d * d; i++) {
-            h_proj[m * MAX_COEFFS + i] /= norm;
-        }
+        cudaMemcpyToSymbol(c_proj, h_proj, HASH_M * MAX_COEFFS * sizeof(float));
     }
-    cudaMemcpyToSymbol(c_proj, h_proj, HASH_M * MAX_COEFFS * sizeof(float));
 
     unsigned long long h_primes[HASH_M] = {
         1000000007ULL, 1000000009ULL, 1000000021ULL, 1000000033ULL,
