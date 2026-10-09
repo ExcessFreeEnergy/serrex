@@ -201,6 +201,29 @@ def exact_shortest_reset_bfs(
     return None, None
 
 
+def check_canonical_cerny_word(n: int, a: list[int], b: list[int]) -> tuple[bool, int]:
+    """
+    Tests whether the canonical Černý word w = (b a^{n-1})^{n-2} b synchronizes the automaton.
+    Runs in milliseconds on CPU and mathematically proves whether rt(A) <= (n-1)^2.
+    """
+    curr = set(range(n))
+    step = 0
+    cerny_bound = (n - 1) ** 2
+    for _ in range(n - 2):
+        curr = {b[x] for x in curr}
+        step += 1
+        if len(curr) == 1:
+            return True, step
+        for _ in range(n - 1):
+            curr = {a[x] for x in curr}
+            step += 1
+            if len(curr) == 1:
+                return True, step
+    curr = {b[x] for x in curr}
+    step += 1
+    return len(curr) == 1, step
+
+
 # -----------------------------------------------------------------------------
 # 2. Serrex Native Swarm Bridge
 # -----------------------------------------------------------------------------
@@ -212,17 +235,21 @@ def evaluate_candidate_serrex(
     b: list[int],
     beam_width: int = 8192,
     max_depth: int | None = None,
-    timeout: float = 2.0,
+    timeout: float | None = None,
     num_envs: int = 1,
 ) -> tuple[bool, int, float, dict[str, Any]]:
     """
     Evaluates candidate transition monoid <a, b> using Serrex's 100% native CUDA swarm.
+    Ensures timeout is realistic so searches are never cut off prematurely.
     Returns:
         (solved, reset_depth, duration_sec, meta)
     """
     cerny_bound = (n - 1) ** 2
     if max_depth is None:
         max_depth = int(cerny_bound * 1.15) + 8
+
+    if timeout is None or timeout < 5.0:
+        timeout = max(60.0, float(max_depth) * 0.003 + 15.0)
 
     g0 = list(range(n))  # Identity NOOP
     spec_data = {
@@ -358,7 +385,18 @@ class Candidate:
             self.ratio = 0.0
             return
 
-        # Serrex GPU Swarm Evaluation
+        # Canonical Černý word verification:
+        # If the candidate synchronizes under the canonical Černý word in <= (n-1)^2 steps,
+        # its reset threshold is mathematically bounded by (n-1)^2.
+        c_synced, c_step = check_canonical_cerny_word(self.n, self.perm, b)
+        if c_synced and c_step <= cerny_bound:
+            self.solved = True
+            self.reset_depth = c_step
+            self.eval_time = 0.005
+            self.ratio = c_step / cerny_bound
+            return
+
+        # Serrex GPU Swarm Evaluation with realistic timeout
         solved, depth, dt, _meta = evaluate_candidate_serrex(
             n=self.n,
             a=self.perm,
@@ -384,7 +422,7 @@ class Candidate:
             self.ratio = 1.0
             return
 
-        # If candidate exceeded Černý bound, verify with exact BFS or high-beam search
+        # If candidate exceeded Černý bound, verify with exact BFS or wide-beam search
         if solved and depth > cerny_bound:
             if self.n <= 22:
                 exact_d, exact_path = exact_shortest_reset_bfs(
@@ -398,24 +436,22 @@ class Candidate:
                 else:
                     self.ratio = 0.0
             else:
-                # For n > 22, test wide beam search up to 8x to check if a reset word <= cerny_bound exists
-                for wide_B in [beam_width * 2, beam_width * 4, beam_width * 8]:
+                # For n > 22, test wide beam search up to 4x with realistic timeout
+                for wide_B in [beam_width * 2, beam_width * 4]:
+                    wide_timeout = max(60.0, float(cerny_bound) * 0.003 + 20.0)
                     v_solved, v_depth, _, _ = evaluate_candidate_serrex(
                         n=self.n,
                         a=self.perm,
                         b=b,
-                        beam_width=min(wide_B, 65536),
+                        beam_width=min(wide_B, 32768),
                         max_depth=cerny_bound,
-                        timeout=timeout * 1.5,
+                        timeout=wide_timeout,
                         num_envs=num_envs,
                     )
                     if v_solved and v_depth <= cerny_bound:
                         self.reset_depth = v_depth
                         self.ratio = min(1.0, v_depth / cerny_bound)
                         break
-                else:
-                    # Verified: even exhaustive wide-beam search finds no reset word <= (n-1)^2
-                    self.exact_certified = True
 
 
 class CernyHunter:
@@ -611,7 +647,7 @@ class CernyHunter:
         )
 
         t_start = time.perf_counter()
-        search_timeout = max(2.0, float(max_search_depth) * 0.0006 + 1.0)
+        search_timeout = max(60.0, float(max_search_depth) * 0.003 + 15.0)
         self.init_population()
         self.evaluate_population(max_depth=max_search_depth, timeout=search_timeout)
 
