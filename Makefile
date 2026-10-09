@@ -39,7 +39,7 @@ build_test_fixtures:
 	@uv run serrex compile problems/jacobson_dim8.json --out build/problems/jacobson_dim8.bin --export-c build/gen/jacobson_dim8.c
 	@uv run serrex compile problems/boolean_and_logic_monoid_dim8.json --out build/problems/boolean_and_logic_monoid_dim8.bin --export-c build/gen/boolean_and_logic_monoid_dim8.c
 
-test: build_test_fixtures
+test: cuda_swarm build_test_fixtures
 	@uv run python -m unittest discover tests/
 	@echo "All tests passed successfully!"
 
