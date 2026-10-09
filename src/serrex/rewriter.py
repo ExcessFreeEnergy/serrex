@@ -251,6 +251,13 @@ class GroupTermRewriter:
         dim = int(spec_data.get("active_dim", spec_data.get("dimension", 16)))
         if "generators" in spec_data:
             gens = [np.array(g, dtype=np.float64) for g in spec_data["generators"]]
+        elif "generator_vectors" in spec_data:
+            gens = []
+            for g_vec in spec_data["generator_vectors"]:
+                m = np.zeros((dim, dim), dtype=np.float64)
+                for x, dst in enumerate(g_vec):
+                    m[int(dst), x] = 1.0
+                gens.append(m)
         else:
             from serrex.compiler import build_solvable_isa, build_symplectic_isa
 

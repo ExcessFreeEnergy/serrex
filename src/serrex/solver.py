@@ -98,19 +98,24 @@ def solve_instance(
 
     # 3. Canonicalize raw trajectory with Abstract Term Rewriting System (TRS)
     canonical_tape = list(winning_word) if winning_word is not None else []
-    discrete_ops = spec_data.get("discrete_skeleton_opcodes", [1, 2, 3, 4, 5, 6])
-    irreducible_skel = [op for op in canonical_tape if op in discrete_ops]
+    discrete_ops = spec_data.get("discrete_skeleton_opcodes", None)
+    irreducible_skel = (
+        [op for op in canonical_tape if op in discrete_ops] if discrete_ops is not None else []
+    )
     if winning_word is not None:
         try:
             from serrex.rewriter import GroupTermRewriter
 
             rewriter = GroupTermRewriter.from_spec(spec_data)
-            canonical_tape = rewriter.propagate_gauge_and_reduce(
-                winning_word, discrete_skeleton_opcodes=discrete_ops
-            )
-            irreducible_skel = rewriter.extract_irreducible_skeleton(
-                canonical_tape, discrete_skeleton_opcodes=discrete_ops
-            )
+            if discrete_ops is not None:
+                canonical_tape = rewriter.propagate_gauge_and_reduce(
+                    winning_word, discrete_skeleton_opcodes=discrete_ops
+                )
+                irreducible_skel = rewriter.extract_irreducible_skeleton(
+                    canonical_tape, discrete_skeleton_opcodes=discrete_ops
+                )
+            else:
+                canonical_tape = rewriter.canonicalize_word(winning_word)
         except Exception:
             pass
 

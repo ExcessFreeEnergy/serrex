@@ -81,6 +81,7 @@ LOSS_MAP = {
     "LOSS_INVARIANT_SUBSPACE": LOSS_INVARIANT_SUBSPACE,
     "LOSS_SPECTRAL_DIAGONAL": LOSS_SPECTRAL_DIAGONAL,
     "LOSS_TARGET_MATRIX": LOSS_TARGET_MATRIX,
+    "target_matrix": LOSS_TARGET_MATRIX,
     "LOSS_SUBSPACE_CONTAINMENT": LOSS_SUBSPACE_CONTAINMENT,
     "LOSS_PAIRWISE_SYNCHRONIZING": LOSS_PAIRWISE_SYNCHRONIZING,
     "pairwise_synchronizing": LOSS_PAIRWISE_SYNCHRONIZING,
@@ -498,7 +499,8 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
 
     problem_id = int(spec_data.get("problem_id", 1))
     benchmark_id = int(spec_data.get("benchmark_id", 0))
-    max_steps = int(spec_data.get("max_steps", default_max_steps))
+    max_steps_raw = int(spec_data.get("max_steps", default_max_steps))
+    max_steps = min(max_steps_raw, 255) if dim <= 16 else max_steps_raw
     name = spec_data.get("name", "custom_problem")
 
     tt_str = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
@@ -510,9 +512,25 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     alg_str = spec_data.get("algebra_type", "ALGEBRA_GROUP")
     algebra_type = ALGEBRA_MAP.get(alg_str, ALGEBRA_GROUP)
 
-    a_raw = np.array(spec_data.get("canonical_a", np.eye(raw_dim)), dtype=np.float32)
+    if "canonical_a" in spec_data:
+        a_raw = np.array(spec_data["canonical_a"], dtype=np.float32)
+    elif "canonical_vector" in spec_data:
+        a_raw = np.zeros((raw_dim, raw_dim), dtype=np.float32)
+        for x, dst in enumerate(spec_data["canonical_vector"]):
+            a_raw[int(dst), x] = 1.0
+    else:
+        a_raw = np.eye(raw_dim, dtype=np.float32)
+
     b_raw = np.array(spec_data.get("canonical_b", np.eye(raw_dim)), dtype=np.float32)
-    tm_raw = np.array(spec_data.get("target_mask", np.eye(raw_dim)), dtype=np.float32)
+
+    if "target_mask" in spec_data:
+        tm_raw = np.array(spec_data["target_mask"], dtype=np.float32)
+    elif "target_vector" in spec_data:
+        tm_raw = np.zeros((raw_dim, raw_dim), dtype=np.float32)
+        for x, dst in enumerate(spec_data["target_vector"]):
+            tm_raw[int(dst), x] = 1.0
+    else:
+        tm_raw = np.eye(raw_dim, dtype=np.float32)
 
     state_a = pad_to_avx2(a_raw, dim)
     state_b = pad_to_avx2(b_raw, dim)
@@ -521,6 +539,13 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     gens_raw = spec_data.get("generators", None)
     if gens_raw:
         gens = [pad_to_avx2(np.array(g, dtype=np.float32), dim) for g in gens_raw]
+    elif "generator_vectors" in spec_data:
+        gens = []
+        for g_vec in spec_data["generator_vectors"]:
+            m = np.zeros((raw_dim, raw_dim), dtype=np.float32)
+            for x, dst in enumerate(g_vec):
+                m[int(dst), x] = 1.0
+            gens.append(pad_to_avx2(m, dim))
     else:
         gens = (
             build_solvable_isa(dim)

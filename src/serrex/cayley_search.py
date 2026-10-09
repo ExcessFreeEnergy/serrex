@@ -160,7 +160,12 @@ class CayleySearchSwarm:
                 vecs.append(g_v)
             self.gen_vecs_np = np.ascontiguousarray(np.stack(vecs, axis=0), dtype=vec_dtype)
             if self.init_vec_np is None:
-                self.init_vec_np = np.arange(self.dim, dtype=vec_dtype)
+                if self.init_a_np is not None and np.max(self.init_a_np) > 0.5:
+                    self.init_vec_np = np.ascontiguousarray(
+                        np.argmax(self.init_a_np, axis=0).astype(vec_dtype)
+                    )
+                else:
+                    self.init_vec_np = np.arange(self.dim, dtype=vec_dtype)
 
         # PyTorch generators tensor for testing/reflection compatibility
         self.generators = torch.tensor(self.gens_np, device=self.device, dtype=torch.float32)

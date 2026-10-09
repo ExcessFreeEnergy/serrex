@@ -218,7 +218,7 @@ def verify_certificate(
         base_norm = float(dim)
 
     # Simplify certificate word using Abstract Term Rewriting System (TRS)
-    discrete_ops = spec.get("discrete_skeleton_opcodes", [])
+    discrete_ops = spec.get("discrete_skeleton_opcodes", None)
     raw_skeleton = (
         [int(op) for op in certificate_word if op in discrete_ops] if discrete_ops else []
     )
@@ -226,12 +226,16 @@ def verify_certificate(
         from serrex.rewriter import GroupTermRewriter
 
         rewriter = GroupTermRewriter.from_spec(spec)
-        simplified = rewriter.propagate_gauge_and_reduce(
-            certificate_word, discrete_skeleton_opcodes=discrete_ops
-        )
-        irreducible_skeleton = rewriter.extract_irreducible_skeleton(
-            simplified, discrete_skeleton_opcodes=discrete_ops
-        )
+        if discrete_ops is not None:
+            simplified = rewriter.propagate_gauge_and_reduce(
+                certificate_word, discrete_skeleton_opcodes=discrete_ops
+            )
+            irreducible_skeleton = rewriter.extract_irreducible_skeleton(
+                simplified, discrete_skeleton_opcodes=discrete_ops
+            )
+        else:
+            simplified = rewriter.canonicalize_word(certificate_word)
+            irreducible_skeleton = []
     except Exception:
         simplified = simplify_word(certificate_word, inv_table, spec_data=spec)
         irreducible_skeleton = (
