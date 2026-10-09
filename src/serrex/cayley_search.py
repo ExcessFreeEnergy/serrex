@@ -176,7 +176,10 @@ class CayleySearchSwarm:
         self.inv_table = torch.tensor(self.inv_table_np, device=self.device, dtype=torch.long)
 
         # Idempotent mask
-        idempotent_list = [bool(float(np.max(np.abs(g @ g - g))) < 1e-4) for g in gens_list]
+        if self.transform_type == TRANSFORM_DISCRETE_VECTOR and self.gen_vecs_np is not None:
+            idempotent_list = [bool(np.all(g_v[g_v] == g_v)) for g_v in self.gen_vecs_np]
+        else:
+            idempotent_list = [bool(float(np.max(np.abs(g @ g - g))) < 1e-4) for g in gens_list]
         self.idempotent_np = np.ascontiguousarray(idempotent_list, dtype=np.uint8)
         self.idempotent_mask = torch.tensor(idempotent_list, device=self.device, dtype=torch.bool)
 
