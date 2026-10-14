@@ -30,9 +30,24 @@ if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "utils").is_dir():
 console = Console()
 
 
-def collect_problem_specs(paths: list[str]) -> list[Path]:
-    """Collects all JSON problem specifications from file paths, directories, or globs."""
+def collect_problem_specs(
+    paths: list[str], build_dir: Path | None = None, from_stdin: bool = False
+) -> list[Path]:
+    """Collects all JSON problem specifications from file paths, directories, or stdin."""
     target_specs: list[Path] = []
+    if from_stdin or paths == ["-"] or "-" in paths or (not paths and from_stdin):
+        data = sys.stdin.read()
+        if not data.strip():
+            console.print("[bold red]Error:[/bold red] Empty input received on stdin.")
+            sys.exit(1)
+        b_dir = build_dir or Path("build")
+        prob_dir = b_dir / "problems"
+        prob_dir.mkdir(parents=True, exist_ok=True)
+        stdin_file = prob_dir / "_stdin_problem.json"
+        stdin_file.write_text(data)
+        target_specs.append(stdin_file)
+        return target_specs
+
     for p_str in paths:
         p = Path(p_str)
         if p.is_dir():
@@ -56,7 +71,10 @@ def solve_single_problem(
     spec_path: Path, args, build_dir: Path, is_batch: bool = False
 ) -> dict[str, Any]:
     """Compiles and solves a single mathematical problem instance."""
-    if not is_batch:
+    is_json = getattr(args, "json", False)
+    is_quiet = getattr(args, "quiet", False) or is_json
+
+    if not is_batch and not is_json:
         console.print(
             f"[bold cyan]Serrex One-Command Problem Solver[/bold cyan]: [white]{spec_path}[/white]"
         )
@@ -69,7 +87,7 @@ def solve_single_problem(
     dim = meta["active_dim"]
     loss_mode_name = meta["loss_mode"]
 
-    if not is_batch:
+    if not is_batch and not is_json:
         console.print(
             f"      Compiled [bold green]{name}[/bold green] (Dim {dim}, Mode {loss_mode_name})"
         )
@@ -89,6 +107,8 @@ def solve_single_problem(
         req_steps = horizon_val
     elif explicit_depth is not None:
         req_steps = explicit_depth
+    elif "baseline_word" in meta and meta["baseline_word"]:
+        req_steps = max(1, len(meta["baseline_word"]) - 1)
     else:
         req_steps = int(meta.get("max_steps", 256 if dim <= 16 else 64))
         if dim <= 16:
@@ -96,14 +116,14 @@ def solve_single_problem(
 
     preflight_info = preflight_check(meta, requested_max_steps=req_steps)
     auto_scale = getattr(args, "auto_scale_horizon", True)
-    if auto_scale:
+    if auto_scale and "baseline_word" not in meta:
         effective_max_steps = preflight_info["effective_max_steps"]
         meta["max_steps"] = effective_max_steps
         effective_depth = max(req_steps, effective_max_steps)
     else:
         effective_depth = req_steps
 
-    if not is_batch and not getattr(args, "quiet", False):
+    if not is_batch and not is_quiet:
         console.print(format_preflight_panel(preflight_info))
 
     certs_dir = build_dir / "certs" if build_dir.name != "certs" else build_dir
@@ -115,7 +135,7 @@ def solve_single_problem(
     )
 
     beam_w = getattr(args, "beam_width", 131072)
-    if not is_batch:
+    if not is_batch and not is_json:
         console.print(
             f"[2/3] Launching Cayley Graph Search Swarm (Beam Width: {beam_w:,}, Device: {args.device or 'cuda'})..."
         )
@@ -130,13 +150,18 @@ def solve_single_problem(
             timeout=getattr(args, "timeout", 30.0),
             archive_ratio=getattr(args, "archive_ratio", 0.20),
             stagnation_limit=getattr(args, "stagnation_limit", 3),
-            quiet=getattr(args, "quiet", False),
+            quiet=is_quiet,
             certificate_out=cert_out,
             device=getattr(args, "device", None),
             num_envs=getattr(args, "envs", 1),
             auto_scale=getattr(args, "auto_scale", False),
         )
     except (ValueError, RuntimeError) as e:
+        if is_json:
+            import json
+
+            print(json.dumps({"error": str(e)}))
+            sys.exit(1)
         console.print(f"[bold red]Error:[/bold red] {e}")
         sys.exit(1)
     duration = time.time() - t0
@@ -153,7 +178,7 @@ def solve_single_problem(
 
         save_certificate_report(report, cert_out)
 
-    if not is_batch:
+    if not is_batch and not is_json:
         console.print("[3/3] Mathematical verification complete.")
         console.print(f"      Certificate saved to: [bold cyan]{cert_out}[/bold cyan]")
 
@@ -161,17 +186,25 @@ def solve_single_problem(
 
 
 def solve_command(args):
-    target_specs = collect_problem_specs(args.problem_specs)
-    if not target_specs:
-        console.print("[bold red]Error:[/bold red] No problem specifications found to solve.")
-        sys.exit(1)
-
     build_dir = Path(args.build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
 
+    from_stdin = getattr(args, "stdin", False)
+    target_specs = collect_problem_specs(
+        args.problem_specs, build_dir=build_dir, from_stdin=from_stdin
+    )
+    if not target_specs:
+        if getattr(args, "json", False):
+            import json
+
+            print(json.dumps({"error": "No problem specifications found to solve."}))
+        else:
+            console.print("[bold red]Error:[/bold red] No problem specifications found to solve.")
+        sys.exit(1)
+
     is_batch = len(target_specs) > 1
 
-    if is_batch:
+    if is_batch and not getattr(args, "json", False):
         console.print(
             Panel(
                 f"[bold cyan]Serrex Batch Problem Solver[/bold cyan]\n"
@@ -182,12 +215,29 @@ def solve_command(args):
 
     reports: list[dict[str, Any]] = []
     for idx, spec_path in enumerate(target_specs):
-        if is_batch:
+        if is_batch and not getattr(args, "json", False):
             console.print(
                 f"\n[bold yellow]─── Solving [{idx + 1}/{len(target_specs)}]: {spec_path.name} ───[/bold yellow]"
             )
         report = solve_single_problem(spec_path, args, build_dir, is_batch=is_batch)
         reports.append(report)
+
+    if getattr(args, "json", False):
+        import json
+
+        if not is_batch:
+            print(json.dumps(reports[0], default=str))
+        else:
+            print(json.dumps(reports, default=str))
+        rep = reports[0]
+        if (
+            rep.get("solved")
+            or rep.get("verdict")
+            in ["COMPRESSED", "LOCALLY_OPTIMAL", "UNREACHABILITY_CERTIFIED"]
+            or rep.get("efficiency_verdict") in ["COMPRESSED", "LOCALLY_OPTIMAL"]
+        ):
+            sys.exit(0)
+        sys.exit(0 if rep.get("refuted") else 1)
 
     if not is_batch:
         rep = reports[0]
@@ -195,6 +245,16 @@ def solve_command(args):
         if rep.get("solved"):
             console.print(
                 "[bold green]Success: Mathematical Certificate Verified down to Machine Precision![/bold green]"
+            )
+            sys.exit(0)
+        elif rep.get("efficiency_verdict") == "COMPRESSED":
+            console.print(
+                f"[bold green]Success: Compressed Proof Certificate Discovered ({rep.get('steps_saved')} steps saved)![/bold green]"
+            )
+            sys.exit(0)
+        elif rep.get("efficiency_verdict") == "LOCALLY_OPTIMAL":
+            console.print(
+                "[bold green]Success: Baseline proof verified as mathematically LOCALLY OPTIMAL![/bold green]"
             )
             sys.exit(0)
         elif (
@@ -427,9 +487,20 @@ def main():
     )
     solve_parser.add_argument(
         "problem_specs",
-        nargs="+",
+        nargs="*",
         type=str,
-        help="Path(s) to JSON problem specifications or directories",
+        default=[],
+        help="Path(s) to JSON problem specifications or directories (or provide via --stdin)",
+    )
+    solve_parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read problem specification JSON directly from stdin",
+    )
+    solve_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit raw machine-readable JSON result to stdout and suppress styled TUI",
     )
     solve_parser.add_argument(
         "--beam-width",

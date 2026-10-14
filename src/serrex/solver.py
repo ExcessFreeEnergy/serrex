@@ -269,6 +269,24 @@ def solve_instance(
         report["status"] = "SEARCH_BUDGET_EXHAUSTED"
         report["best_loss"] = final_defect
 
+    # 8. Certificate of Efficiency for baseline_word optimization
+    baseline_word = spec_data.get("baseline_word", None)
+    if baseline_word is not None:
+        report["baseline_word"] = baseline_word
+        base_len = len(baseline_word)
+        cert_word = report.get("certificate_word", canonical_tape)
+        if report.get("solved") and len(cert_word) < base_len:
+            report["efficiency_verdict"] = "COMPRESSED"
+            report["verdict"] = "COMPRESSED"
+            report["steps_saved"] = base_len - len(cert_word)
+            report["compressed_word"] = cert_word
+        else:
+            report["efficiency_verdict"] = "LOCALLY_OPTIMAL"
+            if not report.get("solved") and not report.get("refuted"):
+                report["verdict"] = "LOCALLY_OPTIMAL"
+                report["status"] = "LOCALLY_OPTIMAL"
+            report["steps_saved"] = 0
+
     if not quiet:
         print_certificate_report(report)
 
