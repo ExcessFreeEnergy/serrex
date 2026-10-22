@@ -1,6 +1,6 @@
 # Serrex
 
-Serrex is a GPU-accelerated solver for word problems on matrix groups and transformation monoids. You define a target matrix, an algebraic loss function, and a finite set of generator matrices. Serrex runs a parallel beam search on the Cayley graph of the generators to find a matrix product that reaches the target. When the search finds a path, Serrex verifies the product with double-precision arithmetic and saves a certificate file.
+Serrex is a CUDA graph search engine that solves bounded reachability, finds minimal words, and compresses geodesic paths across discrete endomorphisms and non-commutative monoids. Serrex maps rewrite rules and generator sets to deterministic transition operators on packed 64-element coordinate vectors ($\mathbf{s} \in [0, d-1]^d$ for $d \le 64$) or dense matrix rings ($M_d(\mathbb{R})$, $M_d(\mathbb{F}_p)$). A variance-controlled beam search explores the resulting Cayley digraph directly on the GPU. Warp-synchronous register pipelines evaluate every transition step without CPU round-trips or host synchronization.
 
 ## Solve a problem
 
@@ -42,38 +42,6 @@ The compiler produces two files:
 - A binary file of 18,496 bytes that matches the `ProblemDescriptor` struct layout.
 - A C source file containing the static struct definition for embedded testing.
 
-## Run benchmarks
-
-To measure expansion throughput on your GPU, run `serrex bench`:
-
-```bash
-uv run serrex bench --dim 8 --generators 38 --beam-width 131072 --steps 50
-```
-
-The benchmark reports throughput in millions of states per second.
-
-## Test and lint the code
-
-To run the unit test suite, run `make test`:
-
-```bash
-make test
-```
-
-The suite runs 48 tests. To regenerate and verify this count, run the following command:
-
-```bash
-uv run python -m unittest discover -s tests -p 'test_*.py'
-```
-
-To run C and Python linters, run `make lint`:
-
-```bash
-make lint
-```
-
-The command runs `ruff` on Python source files and `clang` on C headers with the `-Werror` flag.
-
 ## Problem specification format
 
 Problem specifications are stored as JSON files in `problems/`. The repository contains 72 problem files. To regenerate and verify this count, run the following command:
@@ -94,47 +62,6 @@ Each JSON file defines the following fields:
 - `target_matrix`: A list of $d \times d$ numbers for the goal state.
 - `generator_matrices`: A list of generator matrices, where each matrix contains $d \times d$ numbers.
 
-## Binary descriptor ABI
+## License
 
-The C runtime uses a fixed-size struct named `ProblemDescriptor`, declared in `src/serrex.h`. The struct size is exactly 18,496 bytes, aligned to 64 bytes.
-
-The struct layout contains the following fields:
-
-- `problem_id`: An unsigned 32-bit integer identifier.
-- `active_dim`: An unsigned 8-bit integer matrix dimension $d \le 16$.
-- `transform_type`: An unsigned 8-bit integer transform code.
-- `loss_mode`: An unsigned 8-bit integer loss code.
-- `max_steps`: An unsigned 8-bit integer horizon limit.
-- `num_opcodes`: An unsigned 8-bit integer count of active generators.
-- `algebra_type`: An unsigned 8-bit integer set to 0 for groups or 1 for monoids.
-- `inverse_table`: An array of 15 unsigned 8-bit integers mapping each generator index to its inverse index.
-- `state_a`: An array of 256 32-bit floating-point numbers storing the initial matrix.
-- `state_b`: An array of 256 32-bit floating-point numbers storing the auxiliary matrix.
-- `target_mask`: An array of 256 32-bit floating-point numbers storing the target matrix.
-- `generators`: A two-dimensional array of 15 by 256 32-bit floating-point numbers storing generator matrices.
-
-## Directory structure
-
-```
-serrex/
-├── AGENTS.md				# Operational rules for automated tools
-├── Makefile				# Build and test recipes
-├── problems/				# 72 canonical problem specifications in JSON
-├── pyproject.toml			# Python package metadata and tool settings
-├── src/					# C and Python source code
-│	├── serrex/				# Python package
-│	│	├── cayley_search.py # GPU beam search runner
-│	│	├── cli.py			# Command-line entry points
-│	│	├── compiler.py		# JSON problem compiler
-│	│	├── preflight.py	# Geodesic bound analyzer
-│	│	├── rewriter.py		# Word simplification rules
-│	│	├── solver.py		# One-shot solver coordinator
-│	│	└── verifier.py		# Double-precision certificate verifier
-│	├── serrex_cuda_swarm.cu # CUDA kernel implementation
-│	├── serrex_cuda_swarm.h	# CUDA host interface
-│	└── serrex.h			# C ABI struct definition
-├── tests/					# 48 unit tests
-└── utils/					# Continuous optimization utilities
-	├── continuous.py		# Variety optimization on Lie algebras
-	└── quotient.py			# Quotient boundary certifier
-```
+Serrex is released under the [MIT License](LICENSE).
