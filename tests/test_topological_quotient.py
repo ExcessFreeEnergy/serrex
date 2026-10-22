@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from serrex.compiler import load_json_spec
-from utils.quotient import (
+from serrex.quotient import (
     build_bridge_commutation_table,
     build_cnot_commutation_table,
     canonical_representative,

@@ -21,10 +21,10 @@ from serrex.compiler import (
     serialize_problem,
     validate_algebra,
 )
+from serrex.continuous import circuit_variety_matrix
 from serrex.preflight import preflight_check
 from serrex.rewriter import MonoidTermRewriter
 from serrex.verifier import verify_certificate
-from utils.continuous import circuit_variety_matrix
 
 
 class TestSemigroupMonoidSupport(unittest.TestCase):

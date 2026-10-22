@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from serrex.compiler import load_json_spec
-from utils.continuous import (
+from serrex.continuous import (
     circuit_variety_matrix,
     extract_subalgebra_basis,
     extract_warm_start_stages,

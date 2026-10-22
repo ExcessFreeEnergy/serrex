@@ -13,7 +13,22 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from serrex.compiler import load_json_spec
+from serrex.compiler import (
+    LOSS_DISCRETE_HAMMING,
+    LOSS_IMAGE_DEFECT,
+    LOSS_LIE_SOLVABILITY,
+    LOSS_MAP,
+    LOSS_PAIRWISE_SYNCHRONIZING,
+    LOSS_SPECTRAL_DIAGONAL,
+    LOSS_SUBSPACE_CONTAINMENT,
+    LOSS_SYMPLECTIC_IDENTITY,
+    TRANSFORM_CONJUGACY_PAIR,
+    TRANSFORM_LEFT_MULT,
+    TRANSFORM_MAP,
+    build_solvable_isa,
+    build_symplectic_isa,
+    load_json_spec,
+)
 
 
 def simplify_word(
@@ -68,36 +83,32 @@ def compute_trajectory_loss(
     target_rank: int = 1,
 ) -> float:
     """Computes the scalar defect/loss metric for state (A, B)."""
-    if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+    lm = LOSS_MAP.get(loss_mode, loss_mode)
+    if lm == LOSS_SYMPLECTIC_IDENTITY:
         diff = A - np.eye(dim, dtype=np.float64)
         return float(np.sum(diff * diff) / dim)
-    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+    elif lm == LOSS_LIE_SOLVABILITY:
         lower_a = np.tril(A, -1)
         lower_b = np.tril(B, -1)
         return float((np.sum(lower_a * lower_a) + np.sum(lower_b * lower_b)) / base_norm)
-    elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+    elif lm == LOSS_SPECTRAL_DIAGONAL:
         offdiag_a = A - np.diag(np.diag(A))
         offdiag_b = B - np.diag(np.diag(B))
         return float((np.sum(offdiag_a * offdiag_a) + np.sum(offdiag_b * offdiag_b)) / base_norm)
-    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+    elif lm == LOSS_SUBSPACE_CONTAINMENT:
         diff = A - (target @ A)
         return float(np.sum(diff * diff) / dim)
-    elif loss_mode in [
-        "LOSS_PAIRWISE_SYNCHRONIZING",
-        "pairwise_synchronizing",
-        "quotient_invariant",
-        6,
-    ]:
+    elif lm == LOSS_PAIRWISE_SYNCHRONIZING:
         row_sums = np.sum(A, axis=1)
         sum_v_sq = float(np.sum(row_sums * row_sums))
         denom = float(dim * (dim - 1)) if dim > 1 else 1.0
         return max(0.0, float((float(dim * dim) - sum_v_sq) / denom))
-    elif loss_mode in ["LOSS_IMAGE_DEFECT", "image_defect", 7]:
+    elif lm == LOSS_IMAGE_DEFECT:
         row_sums = np.sum(A > 1e-4, axis=1)
         active_rows = int(np.sum(row_sums > 0))
         denom = max(1, dim - target_rank)
         return max(0.0, float(active_rows - target_rank) / denom)
-    elif loss_mode in ["LOSS_DISCRETE_HAMMING", "discrete_hamming", "hamming", 8]:
+    elif lm == LOSS_DISCRETE_HAMMING:
         if A.ndim == 2 and target.ndim == 2 and A.shape == target.shape:
             col_diff = np.any(np.abs(A - target) > 1e-4, axis=0)
             return float(np.sum(col_diff) / dim)
@@ -118,31 +129,27 @@ def compute_terminal_defect(
     target_rank: int = 1,
 ) -> float:
     """Computes the maximum element-wise (L_inf) or quotient defect at termination."""
-    if loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+    lm = LOSS_MAP.get(loss_mode, loss_mode)
+    if lm == LOSS_SYMPLECTIC_IDENTITY:
         return float(np.max(np.abs(A - np.eye(dim, dtype=np.float64))))
-    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+    elif lm == LOSS_LIE_SOLVABILITY:
         return float(np.max(np.abs(np.tril(A, -1))) + np.max(np.abs(np.tril(B, -1))))
-    elif loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+    elif lm == LOSS_SPECTRAL_DIAGONAL:
         return float(
             np.max(np.abs(A - np.diag(np.diag(A)))) + np.max(np.abs(B - np.diag(np.diag(B))))
         )
-    elif loss_mode in ["LOSS_SUBSPACE_CONTAINMENT", 5]:
+    elif lm == LOSS_SUBSPACE_CONTAINMENT:
         return float(np.max(np.abs(A - (target @ A))))
-    elif loss_mode in [
-        "LOSS_PAIRWISE_SYNCHRONIZING",
-        "pairwise_synchronizing",
-        "quotient_invariant",
-        6,
-    ]:
+    elif lm == LOSS_PAIRWISE_SYNCHRONIZING:
         row_sums = np.sum(A, axis=1)
         denom = float(dim * (dim - 1)) if dim > 1 else 1.0
         return max(0.0, float((float(dim * dim) - float(np.sum(row_sums * row_sums))) / denom))
-    elif loss_mode in ["LOSS_IMAGE_DEFECT", "image_defect", 7]:
+    elif lm == LOSS_IMAGE_DEFECT:
         row_sums = np.sum(A > 1e-4, axis=1)
         active_rows = int(np.sum(row_sums > 0))
         denom = max(1, dim - target_rank)
         return max(0.0, float(active_rows - target_rank) / denom)
-    elif loss_mode in ["LOSS_DISCRETE_HAMMING", "discrete_hamming", "hamming", 8]:
+    elif lm == LOSS_DISCRETE_HAMMING:
         if A.ndim == 2 and target.ndim == 2 and A.shape == target.shape:
             col_diff = np.any(np.abs(A - target) > 1e-4, axis=0)
             return float(np.sum(col_diff) / dim)
@@ -170,8 +177,12 @@ def verify_certificate(
     spec = load_json_spec(spec_data)
 
     dim = int(spec.get("active_dim", 8))
-    transform_type = spec.get("transform_type", "TRANSFORM_LEFT_MULT")
-    loss_mode = spec.get("loss_mode", "LOSS_SYMPLECTIC_IDENTITY")
+    transform_type = TRANSFORM_MAP.get(
+        spec.get("transform_type", TRANSFORM_LEFT_MULT), TRANSFORM_LEFT_MULT
+    )
+    loss_mode = LOSS_MAP.get(
+        spec.get("loss_mode", LOSS_SYMPLECTIC_IDENTITY), LOSS_SYMPLECTIC_IDENTITY
+    )
     target_rank = int(spec.get("target_rank", 1))
 
     # Load matrices in double precision (np.float64) to eliminate roundoff error
@@ -185,9 +196,7 @@ def verify_certificate(
                 m[int(dst), x] = 1.0
             gens.append(m)
     else:
-        from serrex.compiler import build_solvable_isa, build_symplectic_isa
-
-        if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+        if transform_type == TRANSFORM_CONJUGACY_PAIR:
             gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
         else:
             gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]
@@ -259,7 +268,7 @@ def verify_certificate(
             else None
         )
 
-        if transform_type in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+        if transform_type == TRANSFORM_CONJUGACY_PAIR:
             if inv_idx is None:
                 raise ValueError(f"Action {op} has no inverse under conjugacy pair transformation!")
             G_inv = gens[inv_idx]
@@ -357,7 +366,7 @@ def verify_counterexample_obstruction(
     spec = load_json_spec(spec_data)
 
     dim = int(spec.get("active_dim", 8))
-    loss_mode = spec.get("loss_mode", "LOSS_SPECTRAL_DIAGONAL")
+    loss_mode = LOSS_MAP.get(spec.get("loss_mode", LOSS_SPECTRAL_DIAGONAL), LOSS_SPECTRAL_DIAGONAL)
     a0 = np.array(spec.get("canonical_a", np.eye(dim)), dtype=np.float64)
     b0 = np.array(spec.get("canonical_b", np.eye(dim)), dtype=np.float64)
     sem_dict = spec.get("semantic_dictionary", {})
@@ -375,7 +384,7 @@ def verify_counterexample_obstruction(
     proof_lines = []
 
     # Archetype 4: Simultaneous Spectral Diagonalization
-    if loss_mode in ["LOSS_SPECTRAL_DIAGONAL", 3]:
+    if loss_mode == LOSS_SPECTRAL_DIAGONAL:
         # 1. Complex Spectrum Obstruction: check eigenvalues of A0
         eigs_a = np.linalg.eigvals(a0)
         imag_parts = np.abs(np.imag(eigs_a))
@@ -538,7 +547,7 @@ def verify_counterexample_obstruction(
                 )
 
     # Archetype 1: Lie Solvability / Borel Triangulation
-    elif loss_mode in ["LOSS_LIE_SOLVABILITY", 0]:
+    elif loss_mode == LOSS_LIE_SOLVABILITY:
         comm = a0 @ b0 - b0 @ a0
         c_eigs = np.linalg.eigvals(comm)
         max_c_eig = float(np.max(np.abs(c_eigs)))
@@ -582,7 +591,7 @@ def verify_counterexample_obstruction(
             )
 
     # Archetype 2: Symplectic Invariant Recovery
-    elif loss_mode in ["LOSS_SYMPLECTIC_IDENTITY", 1]:
+    elif loss_mode == LOSS_SYMPLECTIC_IDENTITY:
         det_a = float(np.linalg.det(a0))
         n = dim // 2
         omega = np.zeros((dim, dim), dtype=np.float64)

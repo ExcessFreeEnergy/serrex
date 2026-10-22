@@ -12,13 +12,13 @@ import unittest
 import numpy as np
 import torch
 
+from serrex.continuous import (
+    extract_subalgebra_basis,
+    optimize_skeleton_variety,
+)
 from serrex.verifier import (
     verify_certificate,
     verify_counterexample_obstruction,
-)
-from utils.continuous import (
-    extract_subalgebra_basis,
-    optimize_skeleton_variety,
 )
 
 

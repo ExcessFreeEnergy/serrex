@@ -1,4 +1,4 @@
-#include "serrex_cuda_swarm.h"
+#include "serrex.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,34 +12,15 @@
 #include <algorithm>
 
 // ---------------------------------------------------------------------------
-// Constants & Limits
+// CUDA Swarm Limits & Storage Constants
+// (Core algebraic enums, MAX_DIM, MAX_COEFFS are defined in serrex.h)
 // ---------------------------------------------------------------------------
-#define MAX_DIM 16
 #define MAX_VEC_DIM 256
-#define MAX_COEFFS (MAX_DIM * MAX_DIM)
 #define MAX_GENS 32
 #define HASH_M 16
 #define HASH_TABLE_SIZE (1 << 26) // 67,108,864 slots (536 MB in VRAM)
 #define HASH_TABLE_MASK (HASH_TABLE_SIZE - 1)
 #define ARCHIVE_CAPACITY 8192
-
-enum {
-    TRANSFORM_CONJUGACY_PAIR = 0,
-    TRANSFORM_LEFT_MULT      = 1,
-    TRANSFORM_DISCRETE_VECTOR = 2
-};
-
-enum {
-    LOSS_LIE_SOLVABILITY      = 0,
-    LOSS_SYMPLECTIC_IDENTITY  = 1,
-    LOSS_INVARIANT_SUBSPACE   = 2,
-    LOSS_SPECTRAL_DIAGONAL    = 3,
-    LOSS_TARGET_MATRIX        = 4,
-    LOSS_SUBSPACE_CONTAINMENT = 5,
-    LOSS_PAIRWISE_SYNCHRONIZING = 6,
-    LOSS_IMAGE_DEFECT         = 7,
-    LOSS_DISCRETE_HAMMING     = 8
-};
 
 // ---------------------------------------------------------------------------
 // CUDA Constant Memory (< 26 KB total, well below 64 KB limit)

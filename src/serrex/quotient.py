@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from serrex.compiler import load_json_spec
-from utils.continuous import (
+from serrex.continuous import (
     extract_subalgebra_basis,
     optimize_skeleton_variety,
 )

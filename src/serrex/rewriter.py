@@ -259,10 +259,18 @@ class GroupTermRewriter:
                     m[int(dst), x] = 1.0
                 gens.append(m)
         else:
-            from serrex.compiler import build_solvable_isa, build_symplectic_isa
+            from serrex.compiler import (
+                TRANSFORM_CONJUGACY_PAIR,
+                TRANSFORM_LEFT_MULT,
+                TRANSFORM_MAP,
+                build_solvable_isa,
+                build_symplectic_isa,
+            )
 
-            ttype = spec_data.get("transform_type", "TRANSFORM_LEFT_MULT")
-            if ttype in ["TRANSFORM_CONJUGACY_PAIR", 0]:
+            ttype = TRANSFORM_MAP.get(
+                spec_data.get("transform_type", TRANSFORM_LEFT_MULT), TRANSFORM_LEFT_MULT
+            )
+            if ttype == TRANSFORM_CONJUGACY_PAIR:
                 gens = [g.astype(np.float64) for g in build_solvable_isa(dim)]
             else:
                 gens = [g.astype(np.float64) for g in build_symplectic_isa(dim)]

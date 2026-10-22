@@ -22,11 +22,6 @@ from serrex.compiler import compile_problem_spec
 from serrex.preflight import format_preflight_panel, preflight_check
 from serrex.solver import solve_instance
 
-# Ensure repository root is on sys.path so top-level packages like utils are resolvable
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(_REPO_ROOT) not in sys.path and (_REPO_ROOT / "utils").is_dir():
-    sys.path.insert(0, str(_REPO_ROOT))
-
 console = Console()
 
 
@@ -107,7 +102,7 @@ def solve_single_problem(
         req_steps = horizon_val
     elif explicit_depth is not None:
         req_steps = explicit_depth
-    elif "baseline_word" in meta and meta["baseline_word"]:
+    elif meta.get("baseline_word"):
         req_steps = max(1, len(meta["baseline_word"]) - 1)
     else:
         req_steps = int(meta.get("max_steps", 256 if dim <= 16 else 64))
@@ -232,8 +227,7 @@ def solve_command(args):
         rep = reports[0]
         if (
             rep.get("solved")
-            or rep.get("verdict")
-            in ["COMPRESSED", "LOCALLY_OPTIMAL", "UNREACHABILITY_CERTIFIED"]
+            or rep.get("verdict") in ["COMPRESSED", "LOCALLY_OPTIMAL", "UNREACHABILITY_CERTIFIED"]
             or rep.get("efficiency_verdict") in ["COMPRESSED", "LOCALLY_OPTIMAL"]
         ):
             sys.exit(0)
@@ -716,7 +710,7 @@ def main():
     elif args.command == "bench":
         bench_command(args)
     elif args.command == "quotient":
-        from utils.quotient import main as quotient_main
+        from serrex.quotient import main as quotient_main
 
         quotient_main(args)
     else:

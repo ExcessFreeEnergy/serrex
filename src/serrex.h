@@ -116,6 +116,100 @@ static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must b
 _Static_assert(sizeof(ProblemDescriptor) == 18496, "ProblemDescriptor size must be 18496 bytes");
 #endif
 
+// ---------------------------------------------------------------------------
+// CUDA Swarm Problem Configuration
+// Contiguous host pointers and metadata passed to the GPU initialization engine.
+// ---------------------------------------------------------------------------
+typedef struct {
+    int dim;                        // Algebraic matrix dimension d (e.g. 8, 16, 48, 256)
+    int num_generators;             // Total active generator count K (including identity)
+    int transform_type;             // 0 = TRANSFORM_CONJUGACY_PAIR, 1 = TRANSFORM_LEFT_MULT, 2 = TRANSFORM_DISCRETE_VECTOR
+    int loss_mode;                  // 0..8 (e.g. 6 = LOSS_PAIRWISE_SYNCHRONIZING, 7 = LOSS_IMAGE_DEFECT, 8 = LOSS_DISCRETE_HAMMING)
+    int algebra_type;               // 0 = ALGEBRA_GROUP, 1 = ALGEBRA_MONOID
+    int target_rank;                // Target rank bound for monoid problems
+    float base_norm;                // Base matrix Frobenius norm squared ||A_0||_F^2
+    const float* init_a;            // (dim, dim) initial ground state matrix
+    const float* init_b;            // (dim, dim) initial auxiliary matrix (if conjugacy pair)
+    const float* target_mask;       // (dim, dim) target matrix or subspace projector
+    const float* generators;        // (num_generators * dim * dim) stacked generator matrices
+    const float* gen_invs;          // (num_generators * dim * dim) stacked inverse generators (optional)
+    const int* inverse_table;       // (num_generators) inverse mapping table: G_inv[k] (255 if none)
+    const uint8_t* idempotent_mask; // (num_generators) boolean mask: 1 if G_k^2 = G_k
+    const uint8_t* init_vec_u8;     // (dim) initial transition vector (if d <= 256)
+    const uint8_t* gen_vecs_u8;     // (num_generators * dim) stacked generator transition vectors (d <= 256)
+    const uint16_t* init_vec_u16;   // (dim) initial transition vector (if d > 256)
+    const uint16_t* gen_vecs_u16;   // (num_generators * dim) stacked generator transition vectors (d > 256)
+    const uint8_t* target_vec_u8;   // (dim) target transition vector (if d <= 256)
+    const uint16_t* target_vec_u16; // (dim) target transition vector (if d > 256)
+    int num_envs;                   // Number of parallel search environments E (default 1)
+} CudaProblemConfig;
+
+// ---------------------------------------------------------------------------
+// Search Performance & Telemetry Statistics
+// High-resolution hardware counters and telemetry populated during search.
+// ---------------------------------------------------------------------------
+typedef struct {
+    int depth_reached;              // Maximum frontier depth traversed or winning depth + 1
+    long long total_nodes_expanded; // Total candidate matrices generated across all depths
+    double duration_sec;            // Total wall-clock search duration in seconds
+    double throughput_m_sps;        // Effective expansions throughput in Millions of States/sec (SPS)
+    float min_defect;               // Lowest defect metric achieved by the swarm
+    int solved;                     // 1 if target threshold reached, 0 otherwise
+    int winning_word_len;           // Length of the certified winning or attractor word
+    int plateau_detected_steps;     // Depths where variance controller triggered plateau mode (var < 0.02)
+    float plateau_min_variance;     // Minimum beam variance observed on neutral manifolds
+    int adaptive_reseed_count;      // Total states reseeded from the Go-Explore milestone archive
+    int horizon_extended;           // 1 if search horizon was automatically extended 1.5x on plateaus
+    int stratum_flushes;            // Number of Stratified Generational Memory transposition table flushes
+    int num_envs;                   // Number of parallel environments active
+    int winning_env_id;             // Index of the environment that found the solution
+} CudaSwarmStats;
+
+// Opaque swarm handle encapsulating preallocated double-buffered GPU VRAM
+typedef struct CudaSwarmContext CudaSwarmContext;
+
+// ---------------------------------------------------------------------------
+// Lifecycle & Execution API
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates and initializes the native GPU search engine.
+ */
+CudaSwarmContext* serrex_cuda_swarm_create(
+    const CudaProblemConfig* config,
+    int beam_width,
+    int max_depth,
+    float hash_delta,
+    float solve_threshold
+);
+
+/**
+ * Executes multi-depth search 100% on GPU with zero Python in the loop.
+ */
+int serrex_cuda_swarm_search(
+    CudaSwarmContext* ctx,
+    int max_steps,
+    float timeout_sec,
+    int* out_word,
+    CudaSwarmStats* out_stats
+);
+
+/**
+ * Automatically calculates optimal environment count E and beam width B based on available GPU VRAM.
+ */
+int serrex_cuda_swarm_auto_scale(
+    const CudaProblemConfig* config,
+    int max_depth,
+    int* out_num_envs,
+    int* out_beam_width
+);
+
+/**
+ * Destroys context and frees all device VRAM buffers, cuBLAS handles, CUDA streams,
+ * and pinned host memory mappings.
+ */
+void serrex_cuda_swarm_destroy(CudaSwarmContext* ctx);
+
 #ifdef __cplusplus
 }
 #endif
