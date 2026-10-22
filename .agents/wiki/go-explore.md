@@ -242,9 +242,9 @@ In games like Pitfall, many rooms in different parts of the world are visually i
 
 ---
 
-## 8. PufferLib Integration & Automated Proof Search in Serrex
+## 8. High-Throughput Search & Automated Proof Discovery in Serrex
 
-While Go-Explore was pioneered on Atari games, its principles—when combined with **PufferLib's ultra-high-throughput C engine** and **curriculum scaffolding** (Choe, 2025)—form the theoretical and practical foundation for automated mathematical proof search and discrete Lie group untangling in Serrex.
+While Go-Explore was pioneered on Atari games, its principles—when combined with **Serrex's ultra-high-throughput C engine** and **curriculum scaffolding** (Choe, 2025)—form the theoretical and practical foundation for automated mathematical proof search and discrete Lie group untangling in Serrex.
 
 ```
                   SERREX GO-EXPLORE PROOF ENGINE
@@ -252,7 +252,7 @@ While Go-Explore was pioneered on Atari games, its principles—when combined wi
            [Algebraic Problem JSON / Generator Actions]
                                 │
                                 ▼
-         PufferLib Shared-Memory Vectorized C Simulator
+         Serrex Shared-Memory Vectorized C Simulator
                    (1M - 10M+ Steps/Sec/Core)
                                 │
                                 ▼
@@ -271,15 +271,15 @@ While Go-Explore was pioneered on Atari games, its principles—when combined wi
             │ Sample Stepping Stone                 │ Discovered
             │ (Roulette-Wheel on Recency/Novelty)   │ Frontier S'
             ▼                                       │
-    PufferLib Worker Envs (OpenMP SIMD) ────────────+
+    Serrex Worker Envs (OpenMP SIMD) ────────────+
     - Practice Local Algebraic Reductions
     - Endgame-Only Envs (< 5 steps to Identity)
     - Full Hypothesis Search (Homotopy lambda in [0, 1])
 ```
 
-### 8.1 The PufferLib High-Throughput C Advantage
+### 8.1 The Serrex High-Throughput C Advantage
 In standard Python/ALE Atari environments, Go-Explore is bottlenecked by emulator step latency (~1,000 to 5,000 SPS), requiring cluster-level compute to build archives.
-- **PufferLib SIMD C Engine**: Serrex compiles JSON problem specifications directly into pure C structs (`ProblemDescriptor`) and vectorizes environments across OpenMP threads, achieving **1M to 10M+ steps per second per core**.
+- **Serrex SIMD C Engine**: Serrex compiles JSON problem specifications directly into pure C structs (`ProblemDescriptor`) and vectorizes environments across OpenMP threads, achieving **1M to 10M+ steps per second per core**.
 - **Instantaneous State Restoration**: In complex simulators, returning to a state requires deep checkpoint deserialization or trajectory replay. In Serrex's C engine, an environment state $S_t$ is a contiguous array of IEEE 754 double/float matrices (a few hundred bytes). Returning to an archived stepping stone is a single `memcpy` operation taking $< 10\text{ nanoseconds}$, eliminating derailment with zero computational overhead.
 
 ### 8.2 Cell Representations for Discrete Group Manifolds
@@ -291,7 +291,7 @@ In theorem proving and Lie group untangling ($SL(d, \mathbb{R})$, $Sp(2n, \mathb
 States with identical algebraic structures map to the same cell, collapsing redundant continuous fluctuations into canonical algebraic stepping stones.
 
 ### 8.3 Manual Scaffolding (2048) vs. Automated Lemma Discovery (Serrex)
-In his breakthrough PufferLib work, Kyoung Whan Choe demonstrated that reinforcement learning solves ultra-hard combinatorial puzzles (like 2048 and Tetris) through **curriculum scaffolding**:
+In his breakthrough work, Kyoung Whan Choe demonstrated that reinforcement learning solves ultra-hard combinatorial puzzles (like 2048 and Tetris) through **curriculum scaffolding**:
 - **The 2048 Paradigm**: Humans know the target endgame hierarchy (spawn directly with 8192 and 16384 tiles in the corner). By practicing the endgame first, the agent easily masters 32k and 65k tiles.
 - **The Theorem Proving Dilemma**: In unproved mathematical conjectures or arbitrary matrix reduction problems, **the intermediate stepping stones are unknown to humans a priori**.
 - **Go-Explore as Automated Scaffolding**: Go-Explore automates the scaffolding generation. As Serrex's C workers explore the Cayley graph, discovered matrix states with reduced algebraic defects are automatically archived as stepping stones. The archive becomes a dynamically generated curriculum of intermediate mathematical lemmas, allowing the agent to "climb the scaffolding" toward identity $I_d$ without human guidance.
@@ -335,6 +335,6 @@ Adopting the key finding from Choe (2025):
   author       = {Kyoung Whan Choe},
   howpublished = {\url{https://kywch.github.io/blog/2025/12/curriculum-learning-2048-tetris/}},
   year         = {2025},
-  note         = {PufferLib Technical Blog}
+  note         = {Technical Blog}
 }
 ```

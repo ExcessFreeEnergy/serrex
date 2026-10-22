@@ -4,7 +4,7 @@ Provides the single-command solving pipeline:
     serrex solve <path/to/problem.json...> [options]
     serrex solve problems/
 Ingests problem specification(s), generates C structs and .bin descriptors into build/problems/,
-runs high-speed PPO solver with authentic PufferLib TUI, and certifies proofs or refutations.
+runs high-speed GPU Cayley beam search swarm, and certifies proofs or refutations.
 """
 
 import argparse
