@@ -1,42 +1,35 @@
+// Problem Statement (Jacobson's Lemma / Lie Solvability):
+// Let A and B be elements of an associative algebra M_d(R) such that [A, [A, B]] = 0.
+// Prove that the commutator [A, B] is nilpotent.
+// In Serrex: Formulated as simultaneous upper-triangularization (Borel reduction) under SL(8, Z) conjugacy.
 {
   "problem_id": 101,
-  "name": "jacobson_solvability",
+  "name": "jacobson_lemma_solvability",
   "active_dim": 8,
   "transform_type": "TRANSFORM_CONJUGACY_PAIR",
   "loss_mode": "LOSS_LIE_SOLVABILITY",
   "max_steps": 64,
-  "benchmark_id": 0,
-  "is_instance": 0,
-  "inverse_table": [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13],
+  "is_instance": 1,
+  "inverse_table": [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13],
   "canonical_a": [
-    [-6.000000000000002, 4.000000000000001, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [-9.000000000000004, 6.000000000000002, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  ],
-  "canonical_b": [
-    [10.000000000000002, -2.000000000000001, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [5.9999999999999964, 3.0000000000000018, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  ],
-  "target_mask": [
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    [2.0, 2.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
     [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    [-2.0, -2.0, -1.0, 0.0, -2.0, 0.0, 0.0, 1.0]
+  ],
+  "canonical_b": [
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    [-4.0, -4.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0]
   ],
   "generators": [
     [
@@ -60,8 +53,8 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ],
     [
-      [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-      [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -70,8 +63,8 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ],
     [
-      [1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-      [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -170,8 +163,8 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ],
     [
-      [1.0512710809707642, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-      [0.0, 0.951229453086853, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [1.0512711, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.95122945, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -180,8 +173,8 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ],
     [
-      [0.951229453086853, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-      [0.0, 1.0512710809707642, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.95122945, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 1.0512711, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
@@ -189,5 +182,39 @@
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
     ]
-  ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Lie Algebras & Associative Rings (Jacobson's Lemma)",
+    "statement": "Let A, B in M_d(R) satisfy [A, [A, B]] = 0. Prove that [A, B] is nilpotent via simultaneous Borel upper-triangularization.",
+    "theorem_statement": "Let A, B in M_d(R) satisfy [A, [A, B]] = 0. Prove that [A, B] is nilpotent via simultaneous Borel upper-triangularization.",
+    "coordinate_basis": [
+      "e_0: Canonical coordinate basis state 0",
+      "e_1: Canonical coordinate basis state 1",
+      "e_2: Canonical coordinate basis state 2",
+      "e_3: Canonical coordinate basis state 3",
+      "e_4: Canonical coordinate basis state 4",
+      "e_5: Canonical coordinate basis state 5",
+      "e_6: Canonical coordinate basis state 6",
+      "e_7: Canonical coordinate basis state 7"
+    ],
+    "generator_meanings": {
+      "G_0": "Identity operator I_d (No-Op)",
+      "G_1": "Elementary shear transvection T_{0,1}(+1) = I + e_{0,1}",
+      "G_2": "Inverse shear transvection T_{0,1}(-1) = I - e_{0,1}",
+      "G_3": "Lower elementary transvection T_{1,0}(+1) = I + e_{1,0}",
+      "G_4": "Inverse lower transvection T_{1,0}(-1) = I - e_{1,0}",
+      "G_5": "Elementary shear transvection T_{1,2}(+1) = I + e_{1,2}",
+      "G_6": "Inverse shear transvection T_{1,2}(-1) = I - e_{1,2}",
+      "G_7": "Lower elementary transvection T_{2,1}(+1) = I + e_{2,1}",
+      "G_8": "Inverse lower transvection T_{2,1}(-1) = I - e_{2,1}",
+      "G_9": "Elementary shear transvection T_{2,3}(+1) = I + e_{2,3}",
+      "G_10": "Inverse shear transvection T_{2,3}(-1) = I - e_{2,3}",
+      "G_11": "Signed Weyl swap W_{0,1} (e_0 -> -e_1, e_1 -> e_0)",
+      "G_12": "Inverse signed Weyl swap W_{0,1}^{-1} (e_0 -> e_1, e_1 -> -e_0)",
+      "G_13": "Signed Weyl swap W_{1,2} (e_1 -> -e_2, e_2 -> e_1)",
+      "G_14": "Inverse signed Weyl swap W_{1,2}^{-1} (e_1 -> e_2, e_2 -> -e_1)"
+    },
+    "target_invariant_meaning": "Simultaneous upper-triangular Borel normal form ||tril(A,-1)||_F^2 + ||tril(B,-1)||_F^2 = 0 certifying nilpotency of [A, B].",
+    "proof_decompilation_template": "Step {step}: Applied generator {opcode} ({meaning}) -> Invariant defect reduced to {loss:.6e}"
+  }
 }

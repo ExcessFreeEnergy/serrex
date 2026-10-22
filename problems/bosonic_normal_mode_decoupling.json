@@ -221,6 +221,9 @@
       "G_14": "Inverse momentum-coordinate entangling kick K_{0,2}(-1): p_0 -> p_0 - q_2, p_2 -> p_2 - q_0"
     },
     "loss_semantics": "The vanishing loss ||off_diag(S)||_F^2 -> 0 certifies that all inter-mode cross-correlations have been eliminated while exact symplecticity ||S^T Omega S - Omega||_F^2 = 0 is maintained, yielding decoupled single-mode Hamiltonians.",
-    "proof_template": "Step {step}: Executed {action_name} ({action_math}) -> Inter-mode coupling defect reduced to {loss:.6e}"
+    "proof_template": "Step {step}: Executed {action_name} ({action_math}) -> Inter-mode coupling defect reduced to {loss:.6e}",
+    "theorem_statement": "Every coupled 4-mode bosonic Gaussian frame S in Sp(8, R) can be untangled into uncoupled normal modes via discrete symplectic transvections and squeezers, driving inter-mode off-diagonal defect to zero while strictly preserving S^T Omega S = Omega.",
+    "target_invariant_meaning": "Symplectic identity frame restoration ||W - I_d||_F^2 + ||W^T Omega W - Omega||_F^2 = 0.",
+    "proof_decompilation_template": "Step {step}: Executed {action_name} ({action_math}) -> Inter-mode coupling defect reduced to {loss:.6e}"
   }
 }

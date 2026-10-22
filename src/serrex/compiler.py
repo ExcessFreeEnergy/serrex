@@ -112,8 +112,8 @@ ALGEBRA_MAP = {
     1: ALGEBRA_MONOID,
 }
 
-INVERSE_TABLE_SOLVABLE = [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
-INVERSE_TABLE_SYMPLECTIC = [0, 3, 4, 1, 2, 6, 5, 8, 7, 10, 9, 11, 12, 14, 13]
+INVERSE_TABLE_SOLVABLE = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
+INVERSE_TABLE_SYMPLECTIC = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13]
 
 
 def pad_to_avx2(mat: np.ndarray, target_dim: int = 8) -> np.ndarray:
@@ -127,64 +127,57 @@ def pad_to_avx2(mat: np.ndarray, target_dim: int = 8) -> np.ndarray:
 
 
 def build_solvable_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarray]:
-    """Certified 15-Action SL(d) Solvable / Borel Lie algebra ISA."""
+    """Certified 15-Action SL(d) Solvable / Borel Lie algebra ISA (7-slot paired inverses)."""
     gens = [np.eye(dim, dtype=np.float32) for _ in range(NUM_OPCODES)]
     half_dim = dim // 2
     ea = float(np.exp(alpha))
     e_inv = float(np.exp(-alpha))
 
-    # OP_1: Transv_{01}^+
+    # Slot 1 (OP_1 / OP_2): Transv_{01}^+ and Transv_{01}^-
     gens[1][0, 1] += 1.0
-    # OP_2: Transv_{10}^+
-    gens[2][1, 0] += 1.0
-    # OP_3: Transv_{01}^-
-    gens[3][0, 1] -= 1.0
-    # OP_4: Transv_{10}^-
+    gens[2][0, 1] -= 1.0
+
+    # Slot 2 (OP_3 / OP_4): Transv_{10}^+ and Transv_{10}^-
+    gens[3][1, 0] += 1.0
     gens[4][1, 0] -= 1.0
 
-    # OP_5: SignedSwap_{01}
+    # Slot 3 (OP_5 / OP_6): SignedSwap_{01} and SignedSwap_{01}^-1
     gens[5][0, 0] = 0.0
     gens[5][1, 1] = 0.0
     gens[5][0, 1] = 1.0
     gens[5][1, 0] = -1.0
 
-    # OP_6: SignedSwap_{01}^-1
     gens[6][0, 0] = 0.0
     gens[6][1, 1] = 0.0
     gens[6][0, 1] = -1.0
     gens[6][1, 0] = 1.0
 
-    # OP_7: SignedSwap_{0, d/2}
+    # Slot 4 (OP_7 / OP_8): SignedSwap_{0, d/2} and SignedSwap_{0, d/2}^-1
     gens[7][0, 0] = 0.0
     gens[7][half_dim, half_dim] = 0.0
     gens[7][0, half_dim] = 1.0
     gens[7][half_dim, 0] = -1.0
 
-    # OP_8: SignedSwap_{0, d/2}^-1
     gens[8][0, 0] = 0.0
     gens[8][half_dim, half_dim] = 0.0
     gens[8][0, half_dim] = -1.0
     gens[8][half_dim, 0] = 1.0
 
-    # OP_9: SignedBraid^+
+    # Slot 5 (OP_9 / OP_10): SignedBraid^+ and SignedBraid^-
     gens[9] = np.zeros((dim, dim), dtype=np.float32)
     for k in range(dim - 1):
         gens[9][k + 1, k] = 1.0
     gens[9][0, dim - 1] = -1.0
-
-    # OP_10: SignedBraid^-
     gens[10] = gens[9].T.copy()
 
-    # OP_11: Transv_{12}^+
+    # Slot 6 (OP_11 / OP_12): Transv_{12}^+ and Transv_{12}^-
     gens[11][1, 2] += 1.0
-    # OP_12: Transv_{12}^-
     gens[12][1, 2] -= 1.0
 
-    # OP_13: Cartan^+
+    # Slot 7 (OP_13 / OP_14): Cartan^+ and Cartan^-
     gens[13][0, 0] = ea
     gens[13][1, 1] = e_inv
 
-    # OP_14: Cartan^-
     gens[14][0, 0] = e_inv
     gens[14][1, 1] = ea
 
@@ -192,31 +185,35 @@ def build_solvable_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarray]
 
 
 def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarray]:
-    """Certified 15-Action Sp(2n) Symplectic ISA."""
+    """Certified 15-Action Sp(2n) Symplectic ISA (7-slot paired inverses)."""
     gens = [np.eye(dim, dtype=np.float32) for _ in range(NUM_OPCODES)]
     n = dim // 2
-    half_n = n // 2
     ea = float(np.exp(alpha))
     e_inv = float(np.exp(-alpha))
 
+    # Slot 1 (OP_1 / OP_2): Coordinate Transvection T_{q0, q1}(+1) and (-1)
     gens[1][0, 1] += 1.0
     gens[1][n + 1, n] -= 1.0
 
-    gens[2][1, 0] += 1.0
-    gens[2][n, n + 1] -= 1.0
+    gens[2][0, 1] -= 1.0
+    gens[2][n + 1, n] += 1.0
 
-    gens[3][0, 1] -= 1.0
-    gens[3][n + 1, n] += 1.0
+    # Slot 2 (OP_3 / OP_4): Coordinate Transvection T_{q1, q0}(+1) and (-1)
+    gens[3][1, 0] += 1.0
+    gens[3][n, n + 1] -= 1.0
 
     gens[4][1, 0] -= 1.0
     gens[4][n, n + 1] += 1.0
 
+    # Slot 3 (OP_5 / OP_6): Momentum Kick K_0(+1) and (-1)
     gens[5][n, 0] += 1.0
     gens[6][n, 0] -= 1.0
 
+    # Slot 4 (OP_7 / OP_8): Position Shear S_0(+1) and (-1)
     gens[7][0, n] += 1.0
     gens[8][0, n] -= 1.0
 
+    # Slot 5 (OP_9 / OP_10): Symplectic Phase Quarter-Turn J_0 and J_0^-1
     gens[9][0, 0] = 0.0
     gens[9][n, n] = 0.0
     gens[9][n, 0] = 1.0
@@ -227,24 +224,14 @@ def build_symplectic_isa(dim: int, alpha: float = TORUS_ALPHA) -> list[np.ndarra
     gens[10][n, 0] = -1.0
     gens[10][0, n] = 1.0
 
-    gens[11][0, 0] = 0.0
-    gens[11][1, 1] = 0.0
-    gens[11][0, 1] = 1.0
-    gens[11][1, 0] = 1.0
-    gens[11][n, n] = 0.0
-    gens[11][n + 1, n + 1] = 0.0
-    gens[11][n, n + 1] = 1.0
-    gens[11][n + 1, n] = 1.0
+    # Slot 6 (OP_11 / OP_12): Cross-Mode Squeezing Transvection S_{0,1}(+1) and (-1)
+    gens[11][0, n + 1] += 1.0
+    gens[11][1, n] += 1.0
 
-    gens[12][0, 0] = 0.0
-    gens[12][half_n, half_n] = 0.0
-    gens[12][0, half_n] = 1.0
-    gens[12][half_n, 0] = 1.0
-    gens[12][n, n] = 0.0
-    gens[12][n + half_n, n + half_n] = 0.0
-    gens[12][n, n + half_n] = 1.0
-    gens[12][n + half_n, n] = 1.0
+    gens[12][0, n + 1] -= 1.0
+    gens[12][1, n] -= 1.0
 
+    # Slot 7 (OP_13 / OP_14): Symplectic Cartan Scaling D_0(e^alpha) and D_0(e^-alpha)
     gens[13][0, 0] = ea
     gens[13][n, n] = e_inv
 

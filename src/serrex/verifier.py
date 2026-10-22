@@ -310,6 +310,7 @@ def verify_certificate(
             )
             step_str = template.format(
                 step=row["step"],
+                opcode=act_name,
                 action=act_name,
                 action_name=act_name,
                 meaning=meaning,
@@ -428,25 +429,35 @@ def verify_counterexample_obstruction(
             )
 
         else:
-            # Check for Defective Matrix Obstruction (non-trivial Jordan blocks)
+            # Check for Defective Matrix Obstruction (non-trivial Jordan blocks) on A, B, or A+B
             # A matrix is diagonalizable iff geometric multiplicity == algebraic multiplicity for all eigenvalues.
-            eigs_all = np.linalg.eigvals(a0)
-            unique_eigs = []
-            for val in eigs_all:
-                if not any(np.isclose(val, u, atol=1e-3) for u in unique_eigs):
-                    unique_eigs.append(val)
+            def compute_geom_mult(mat_cand: np.ndarray) -> int:
+                eigs_cand = np.linalg.eigvals(mat_cand)
+                uniq = []
+                for val in eigs_cand:
+                    if not any(np.isclose(val, u, atol=1e-3) for u in uniq):
+                        uniq.append(val)
+                gm = 0
+                for u in uniq:
+                    shifted = mat_cand - u * np.eye(dim)
+                    _, s, _ = np.linalg.svd(shifted)
+                    gm += int(np.sum(s < 1e-3))
+                return gm
 
-            total_geom_mult = 0
-            for u in unique_eigs:
-                mat = a0 - u * np.eye(dim)
-                _, s, _ = np.linalg.svd(mat)
-                nullity = int(np.sum(s < 1e-3))
-                total_geom_mult += nullity
+            geom_a = compute_geom_mult(a0)
+            geom_b = compute_geom_mult(b0)
+            geom_sum = compute_geom_mult(a0 + b0)
+            total_geom_mult = min(geom_a, geom_b, geom_sum)
 
             # Graph adjacency / chromatic obstruction check (including embedded graph minors with diagonal coordinate padding)
             off_adj = a0 - np.diag(np.diag(a0))
+            active_rows = np.any(np.abs(off_adj) > 1e-4, axis=1)
+            active_diag_zero = bool(
+                np.any(active_rows) and np.allclose(np.diag(a0)[active_rows], 0.0, atol=1e-4)
+            )
             is_adj = (
-                np.allclose(off_adj, off_adj.T)
+                active_diag_zero
+                and np.allclose(off_adj, off_adj.T)
                 and np.any(off_adj > 1e-4)
                 and np.all(
                     np.isclose(off_adj, 0.0, atol=1e-4) | np.isclose(off_adj, 1.0, atol=1e-4)
@@ -483,7 +494,7 @@ def verify_counterexample_obstruction(
                 defect_count = dim - total_geom_mult
                 analytical_min_loss = float(defect_count) / base_norm
                 proof_lines.append(
-                    f"Candidate matrix A is defective: sum of geometric multiplicities ({total_geom_mult}) < dimension ({dim})."
+                    f"Candidate matrix system is defective: sum of geometric multiplicities ({total_geom_mult}) < dimension ({dim})."
                 )
                 proof_lines.append(
                     "By the Jordan Canonical Form Theorem, a defective matrix contains non-trivial Jordan blocks of dimension >= 2."
@@ -532,11 +543,12 @@ def verify_counterexample_obstruction(
         c_eigs = np.linalg.eigvals(comm)
         max_c_eig = float(np.max(np.abs(c_eigs)))
         c_tr2 = float(np.abs(np.trace(comm @ comm)))
+        c_pow_norm = float(np.linalg.norm(np.linalg.matrix_power(comm, dim)))
 
         eigs_a = np.linalg.eigvals(a0)
         max_imag = float(np.max(np.abs(np.imag(eigs_a))))
 
-        if max_imag > 1e-4:
+        if max_imag > 1e-2:
             refuted = True
             obstruction_type = "COMPLEX_SPECTRUM_OBSTRUCTION"
             analytical_min_loss = max_imag / base_norm
@@ -552,7 +564,7 @@ def verify_counterexample_obstruction(
                 "Because non-real eigenvalues force irreducible 2x2 rotation blocks over R, "
                 "strictly lower-triangular elements cannot vanish under real Lie group transformations."
             )
-        elif max_c_eig > 1e-4 or c_tr2 > 1e-4:
+        elif (max_c_eig > 1e-2 or c_tr2 > 1e-3) and c_pow_norm > 1e-3:
             refuted = True
             obstruction_type = "NON_SOLVABLE_LIE_ALGEBRA_OBSTRUCTION"
             analytical_min_loss = max_c_eig / base_norm

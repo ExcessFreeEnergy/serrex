@@ -13,26 +13,8 @@
   "target_rank": 1,
   "archive_ratio": 0.0,
   "is_instance": 1,
-  "inverse_table": [
-    0,
-    255,
-    0,
-    255,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-  ],
-  "canonical_vector": [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-  ],
+  "inverse_table": [0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  "canonical_vector": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
   "generator_vectors": [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0],
@@ -53,7 +35,7 @@
   "semantic_dictionary": {
     "domain": "Automata Theory / Transformation Monoids",
     "conjecture": "Every synchronizing automaton on n = 16 states has reset threshold rt(A) <= (16-1)^2 = 225.",
-    "statement": "Pure Atomic Černý C_16 reset word discovery over strictly unidirectional alphabet Sigma = {a, b}.",
+    "statement": "Pure Atomic \u010cern\u00fd C_16 reset word discovery over strictly unidirectional alphabet Sigma = {a, b}.",
     "target_rank": 1,
     "reset_threshold": 225,
     "canonical_reset_word": "(b a^15)^14 b",
@@ -157,6 +139,7 @@
       "G_14": "Padding Identity (NOOP)"
     },
     "target_invariant_meaning": "Collapse of full transformation monoid M(C_16) to rank-1 constant mapping certifies synchronization.",
-    "proof_decompilation_template": "Step {step}: Applied {action} ({meaning}) -> Defect: {loss:.6f}"
+    "proof_decompilation_template": "Step {step}: Applied {action} ({meaning}) -> Defect: {loss:.6f}",
+    "theorem_statement": "Pure Atomic \u010cern\u00fd C_16 reset word discovery over strictly unidirectional alphabet Sigma = {a, b}."
   }
 }
