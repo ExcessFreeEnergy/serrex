@@ -177,6 +177,18 @@ class TestGroupTermRewriter(unittest.TestCase):
             "Matrix equivalence violated!",
         )
 
+    def test_large_dim_generator_relation_discovery_no_oom(self):
+        """Regression test ensuring d=64, N=49 relation discovery stays bounded in RAM."""
+        spec_path = Path("problems/borel_solvable_flag_dim64.json")
+        if not spec_path.exists():
+            return
+        spec = load_json_spec(spec_path)
+        rewriter = GroupTermRewriter.from_spec(spec)
+        self.assertEqual(rewriter.dim, 64)
+        self.assertEqual(len(rewriter.gens), 49)
+        self.assertGreater(len(rewriter.inverses), 40)
+        self.assertGreater(len(rewriter.commutators), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,17 +85,19 @@ def discover_group_relations(
     inv_b, inv_a = np.where(diff_eye < tol)
     inverses: dict[int, int] = {int(a): int(b) for a, b in zip(inv_a, inv_b, strict=True)}
 
-    # Pair reductions: pairs[b, a] == gens_tensor[c]
-    diff_gens = np.max(
-        np.abs(pairs[:, :, None, :, :] - gens_tensor[None, None, :, :, :]), axis=(-2, -1)
-    )
-    pr_b, pr_a, pr_c = np.where(diff_gens < tol)
+    # Pair reductions: pairs[b, a] == gens_tensor[c] (chunked over b to keep memory O(N^2 d^2))
     pair_reductions: dict[tuple[int, int], int] = {}
-    for a, b, c in zip(pr_a, pr_b, pr_c, strict=True):
-        a_i, b_i, c_i = int(a), int(b), int(c)
-        # Avoid trivial self-reductions like (a, 0) -> a
-        if a_i != identity_op and b_i != identity_op:
-            pair_reductions[(a_i, b_i)] = c_i
+    for b_i in range(N):
+        if b_i == identity_op:
+            continue
+        diff_b = np.max(
+            np.abs(pairs[b_i, :, None, :, :] - gens_tensor[None, :, :, :]), axis=(-2, -1)
+        )
+        pr_a, pr_c = np.where(diff_b < tol)
+        for a_val, c_val in zip(pr_a, pr_c, strict=True):
+            a_i, c_i = int(a_val), int(c_val)
+            if a_i != identity_op:
+                pair_reductions[(a_i, b_i)] = c_i
 
     # Commutators: pairs[b, a] == pairs[a, b] for a > b
     diff_comm = np.max(np.abs(pairs - np.swapaxes(pairs, 0, 1)), axis=(-2, -1))
@@ -108,51 +110,56 @@ def discover_group_relations(
     triple_reductions: dict[tuple[int, int, int], int] = {}
 
     if discover_depth3:
-        # Triples: for word [a, b, c], composite matrix is G_c @ (G_b @ G_a)
-        # pairs[b, a] has shape (N, N, d, d) -> flat (N*N, d, d)
-        pairs_flat = pairs.reshape(N * N, d, d)
-        # triples[c, b, a] = gens_tensor[c] @ pairs_flat[b, a]
-        triples = np.matmul(gens_tensor[:, None, :, :], pairs_flat[None, :, :, :]).reshape(
-            N, N, N, d, d
-        )
-
-        # Braid relations: for word [a, b, a], operator is G_a G_b G_a
-        # Check if G_a G_b G_a == G_b G_a G_b for a > b
-        # triples[a, b, a] vs triples[b, a, b]
+        # Braid relations: G_a G_b G_a == G_b G_a G_b for a > b without allocating (N^3, d, d)
         for a in range(N):
+            if a == identity_op:
+                continue
             for b in range(a):
-                if a == identity_op or b == identity_op:
+                if b == identity_op:
                     continue
-                diff_br = np.max(np.abs(triples[a, b, a] - triples[b, a, b]))
-                if diff_br < tol:
+                lhs = gens_tensor[a] @ pairs[b, a]
+                rhs = gens_tensor[b] @ pairs[a, b]
+                if np.max(np.abs(lhs - rhs)) < tol:
                     braids.append((a, b))
 
-        # Order 3 cycles: triples[c, b, a] == eye
-        diff_eye3 = np.max(np.abs(triples - eye), axis=(-2, -1))
-        c3_c, c3_b, c3_a = np.where(diff_eye3 < tol)
-        for a, b, c in zip(c3_a, c3_b, c3_c, strict=True):
-            a_i, b_i, c_i = int(a), int(b), int(c)
-            if a_i != identity_op and b_i != identity_op and c_i != identity_op:
-                order3_cycles.append((a_i, b_i, c_i))
+        # Order-3 cycles & triple reductions processed per slice c with Holder-exact dot-product filter
+        # so peak temporary memory is O(N^2 d^2) instead of O(N^4 d^2).
+        rng_sig = np.random.default_rng(0)
+        sig_proj = rng_sig.standard_normal((d * d, 2))
+        sig_l1 = np.sum(np.abs(sig_proj), axis=0)  # shape (2,)
+        gens_flat = gens_tensor.reshape(N, d * d)
+        gens_sig = gens_flat @ sig_proj  # (N, 2)
+        eye_sig = eye.reshape(1, d * d) @ sig_proj  # (1, 2)
+        sig_thresh = np.maximum(tol * sig_l1, 1e-12)
 
-        # Triple reductions: triples[c, b, a] == gens_tensor[d]
-        triples_flat = triples.reshape(N * N * N, d, d)
-        diff_tred = np.max(
-            np.abs(triples_flat[:, None, :, :] - gens_tensor[None, :, :, :]), axis=(-2, -1)
-        )
-        tr_idx, tr_d = np.where(diff_tred < tol)
-        for idx, d_op in zip(tr_idx, tr_d, strict=True):
-            c_op = int(idx // (N * N))
-            b_op = int((idx % (N * N)) // N)
-            a_op = int(idx % N)
-            d_i = int(d_op)
-            if (
-                a_op != identity_op
-                and b_op != identity_op
-                and c_op != identity_op
-                and d_i != identity_op
-            ):
-                triple_reductions[(a_op, b_op, c_op)] = d_i
+        for c_i in range(N):
+            if c_i == identity_op:
+                continue
+            triples_c = np.matmul(gens_tensor[c_i], pairs).reshape(N * N, d, d)
+            tc_flat = triples_c.reshape(N * N, d * d)
+            tc_sig = tc_flat @ sig_proj  # (N^2, 2)
+
+            # Exact order-3 cycles: G_c @ pairs[b, a] == eye
+            cand_eye = np.where(np.all(np.abs(tc_sig - eye_sig) < sig_thresh, axis=1))[0]
+            for idx in cand_eye:
+                b_op = int(idx // N)
+                a_op = int(idx % N)
+                if a_op != identity_op and b_op != identity_op:
+                    if np.max(np.abs(triples_c[idx] - eye)) < tol:
+                        order3_cycles.append((a_op, b_op, c_i))
+
+            # Exact triple reductions: G_c @ pairs[b, a] == G_d
+            cand_mask = (np.abs(tc_sig[:, None, 0] - gens_sig[None, :, 0]) < sig_thresh[0]) & (
+                np.abs(tc_sig[:, None, 1] - gens_sig[None, :, 1]) < sig_thresh[1]
+            )
+            cand_idx, cand_d = np.where(cand_mask)
+            for idx, d_op in zip(cand_idx, cand_d, strict=True):
+                b_op = int(idx // N)
+                a_op = int(idx % N)
+                d_i = int(d_op)
+                if a_op != identity_op and b_op != identity_op and d_i != identity_op:
+                    if np.max(np.abs(triples_c[idx] - gens_tensor[d_i])) < tol:
+                        triple_reductions[(a_op, b_op, c_i)] = d_i
 
     # Absorbing Zero Element Detection: 0 matrix or Z @ G == Z and G @ Z == Z for all G
     zero_op: int | None = None

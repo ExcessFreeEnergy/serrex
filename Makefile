@@ -5,9 +5,9 @@ CFLAGS ?= -O3 -march=native -mtune=native -Wall -Wextra -Werror -Isrc -mavx2 -mf
 LDFLAGS ?= -lm -fopenmp
 
 NVCC ?= nvcc
-NVCCFLAGS ?= -O3 -arch=native --use_fast_math --extra-device-vectorization \
+NVCCFLAGS ?= -O3 -arch=native --fmad=true --extra-device-vectorization \
              -Xptxas -O3 \
-             -Xcompiler -O3,-fPIC,-march=native,-ffast-math,-Wall,-Wextra \
+             -Xcompiler -O3,-fPIC,-march=native,-Wall,-Wextra \
              -Isrc
 
 SRC_DIR = src

@@ -1,0 +1,99 @@
+{
+  "problem_id": 1201,
+  "name": "cerny_conjecture_dim12",
+  "active_dim": 12,
+  "transform_type": "TRANSFORM_DISCRETE_VECTOR",
+  "loss_mode": "LOSS_PAIRWISE_SYNCHRONIZING",
+  "algebra_type": "ALGEBRA_MONOID",
+  "max_steps": 200,
+  "is_instance": 1,
+  "inverse_table": [
+    0,
+    2,
+    1,
+    255
+  ],
+  "canonical_vector": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "generator_vectors": [
+    [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      0
+    ],
+    [
+      11,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    [
+      1,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  ],
+  "semantic_dictionary": {
+    "domain": "Automata Theory \u2014 Extremal Cerny Automaton C_12",
+    "theorem_statement": "For Cerny's extremal 12-state automaton C_12 (G_1: cyclic shift x+1 mod 12, G_3: pin 0->1), find a synchronizing word (unique shortest word (b a^{11})^{10} b has length 121).",
+    "generator_meanings": {
+      "G_0": "Identity map I_12",
+      "G_1": "Cyclic shift a(x) = (x + 1) mod 12",
+      "G_2": "Inverse cyclic shift a^{-1}(x) = (x - 1) mod 12",
+      "G_3": "Synchronizing contraction b(0) = 1, b(x) = x for x >= 1"
+    },
+    "target_invariant_meaning": "Vanishing pairwise defect proves complete reset of all 12 states."
+  }
+}

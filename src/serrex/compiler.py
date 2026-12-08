@@ -477,7 +477,12 @@ def export_to_c(
 def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int = 64):
     """Parses JSON specification into validated problem matrices."""
     raw_dim = int(spec_data.get("active_dim", default_dim))
-    if raw_dim <= 8:
+    tt_str = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
+    transform_type = TRANSFORM_MAP.get(tt_str, TRANSFORM_CONJUGACY_PAIR)
+
+    if transform_type == TRANSFORM_DISCRETE_VECTOR:
+        dim = raw_dim
+    elif raw_dim <= 8:
         dim = 8
     elif raw_dim <= 16:
         dim = 16
@@ -489,9 +494,6 @@ def compile_spec(spec_data: dict, default_dim: int = 8, default_max_steps: int =
     max_steps_raw = int(spec_data.get("max_steps", default_max_steps))
     max_steps = min(max_steps_raw, 255) if dim <= 16 else max_steps_raw
     name = spec_data.get("name", "custom_problem")
-
-    tt_str = spec_data.get("transform_type", "TRANSFORM_CONJUGACY_PAIR")
-    transform_type = TRANSFORM_MAP.get(tt_str, TRANSFORM_CONJUGACY_PAIR)
 
     lm_str = spec_data.get("loss_mode", "LOSS_LIE_SOLVABILITY")
     loss_mode = LOSS_MAP.get(lm_str, LOSS_LIE_SOLVABILITY)

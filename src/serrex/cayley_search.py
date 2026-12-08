@@ -7,6 +7,7 @@ Go-Explore stepping-stone archives, and host-offloaded backtracking.
 
 from __future__ import annotations
 
+import ctypes
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,110 @@ from serrex.compiler import (
     build_solvable_isa,
     build_symplectic_isa,
 )
+
+
+class _CudaProblemConfig(ctypes.Structure):
+    _fields_ = [
+        ("dim", ctypes.c_int),
+        ("num_generators", ctypes.c_int),
+        ("transform_type", ctypes.c_int),
+        ("loss_mode", ctypes.c_int),
+        ("algebra_type", ctypes.c_int),
+        ("target_rank", ctypes.c_int),
+        ("base_norm", ctypes.c_float),
+        ("init_a", ctypes.POINTER(ctypes.c_float)),
+        ("init_b", ctypes.POINTER(ctypes.c_float)),
+        ("target_mask", ctypes.POINTER(ctypes.c_float)),
+        ("generators", ctypes.POINTER(ctypes.c_float)),
+        ("gen_invs", ctypes.POINTER(ctypes.c_float)),
+        ("inverse_table", ctypes.POINTER(ctypes.c_int)),
+        ("idempotent_mask", ctypes.POINTER(ctypes.c_uint8)),
+        ("init_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
+        ("gen_vecs_u8", ctypes.POINTER(ctypes.c_uint8)),
+        ("init_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
+        ("gen_vecs_u16", ctypes.POINTER(ctypes.c_uint16)),
+        ("target_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
+        ("target_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
+        ("num_envs", ctypes.c_int),
+        ("archive_ratio", ctypes.c_float),
+        ("stagnation_limit", ctypes.c_int),
+    ]
+
+
+class _CudaSwarmStats(ctypes.Structure):
+    _fields_ = [
+        ("depth_reached", ctypes.c_int),
+        ("total_nodes_expanded", ctypes.c_longlong),
+        ("duration_sec", ctypes.c_double),
+        ("throughput_m_sps", ctypes.c_double),
+        ("min_defect", ctypes.c_float),
+        ("solved", ctypes.c_int),
+        ("winning_word_len", ctypes.c_int),
+        ("plateau_detected_steps", ctypes.c_int),
+        ("plateau_min_variance", ctypes.c_float),
+        ("adaptive_reseed_count", ctypes.c_int),
+        ("horizon_extended", ctypes.c_int),
+        ("stratum_flushes", ctypes.c_int),
+        ("num_envs", ctypes.c_int),
+        ("winning_env_id", ctypes.c_int),
+    ]
+
+
+_CUDA_LIB: ctypes.CDLL | None = None
+_DEFAULT_CUDA_LIB_PATH = (
+    Path(__file__).resolve().parents[2] / "build" / "lib" / "libserrex_cuda_swarm.so"
+)
+
+
+def _get_cuda_lib() -> ctypes.CDLL:
+    """Loads and caches the native CUDA swarm shared library with configured ctypes signatures."""
+    global _CUDA_LIB
+    if _CUDA_LIB is not None:
+        return _CUDA_LIB
+
+    lib_path = _DEFAULT_CUDA_LIB_PATH
+    if not lib_path.exists():
+        cwd_fallback = Path("build/lib/libserrex_cuda_swarm.so").resolve()
+        if cwd_fallback.exists():
+            lib_path = cwd_fallback
+        else:
+            raise RuntimeError(
+                f"Serrex native CUDA library not found at '{lib_path}'. Run 'make cuda_swarm' first."
+            )
+
+    lib = ctypes.CDLL(str(lib_path))
+    lib.serrex_cuda_swarm_create.argtypes = [
+        ctypes.POINTER(_CudaProblemConfig),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_float,
+        ctypes.c_float,
+    ]
+    lib.serrex_cuda_swarm_create.restype = ctypes.c_void_p
+
+    lib.serrex_cuda_swarm_search.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_float,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(_CudaSwarmStats),
+    ]
+    lib.serrex_cuda_swarm_search.restype = ctypes.c_int
+
+    lib.serrex_cuda_swarm_auto_scale.argtypes = [
+        ctypes.POINTER(_CudaProblemConfig),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.serrex_cuda_swarm_auto_scale.restype = ctypes.c_int
+
+    lib.serrex_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
+    lib.serrex_cuda_swarm_destroy.restype = None
+
+    _CUDA_LIB = lib
+    return lib
 
 
 class CayleySearchSwarm:
@@ -66,6 +171,8 @@ class CayleySearchSwarm:
         self.max_depth = int(max_depth)
         self.hash_delta = float(hash_delta)
         self.solve_threshold = float(solve_threshold)
+        self.archive_ratio = float(archive_ratio)
+        self.stagnation_limit = int(stagnation_limit)
 
         # Parse problem specification using canonical compiler maps
         self.transform_type = TRANSFORM_MAP.get(
@@ -167,18 +274,9 @@ class CayleySearchSwarm:
                 else:
                     self.init_vec_np = np.arange(self.dim, dtype=vec_dtype)
 
-        # PyTorch generators tensor for testing/reflection compatibility
-        self.generators = torch.tensor(self.gens_np, device=self.device, dtype=torch.float32)
-        self.init_a = torch.tensor(self.init_a_np, device=self.device, dtype=torch.float32)
-        self.init_b = torch.tensor(self.init_b_np, device=self.device, dtype=torch.float32)
-        self.target_mask = torch.tensor(
-            self.target_mask_np, device=self.device, dtype=torch.float32
-        )
-
         # Inverses
         raw_inv = spec_data.get("inverse_table", [0] * self.num_generators)
         self.inv_table_np = np.ascontiguousarray(raw_inv, dtype=np.int32)
-        self.inv_table = torch.tensor(self.inv_table_np, device=self.device, dtype=torch.long)
 
         # Idempotent mask
         if self.transform_type == TRANSFORM_DISCRETE_VECTOR and self.gen_vecs_np is not None:
@@ -186,39 +284,98 @@ class CayleySearchSwarm:
         else:
             idempotent_list = [bool(float(np.max(np.abs(g @ g - g))) < 1e-4) for g in gens_list]
         self.idempotent_np = np.ascontiguousarray(idempotent_list, dtype=np.uint8)
-        self.idempotent_mask = torch.tensor(idempotent_list, device=self.device, dtype=torch.bool)
+        self._idempotent_list = idempotent_list
 
-        # Discretized Random Projection Hash setup (used for offline hash evaluation/testing)
+        # Lazy PyTorch tensor caches (avoid creating a PyTorch CUDA context on native CUDA runs)
         self.hash_m = 16
-        g_rng = torch.Generator(device="cpu").manual_seed(42)
-        r_cpu = torch.randn(
-            (self.hash_m, self.dim * self.dim), generator=g_rng, dtype=torch.float32
-        )
-        r_cpu = r_cpu / torch.norm(r_cpu, dim=-1, keepdim=True).clamp_min(1e-6)
-        self.proj_matrix = r_cpu.to(self.device)  # (m, d*d)
+        self._generators_t: torch.Tensor | None = None
+        self._init_a_t: torch.Tensor | None = None
+        self._init_b_t: torch.Tensor | None = None
+        self._target_mask_t: torch.Tensor | None = None
+        self._inv_table_t: torch.Tensor | None = None
+        self._idempotent_mask_t: torch.Tensor | None = None
+        self._proj_matrix_t: torch.Tensor | None = None
+        self._hash_primes_t: torch.Tensor | None = None
 
-        self.hash_primes = torch.tensor(
-            [
-                1000000007,
-                1000000009,
-                1000000021,
-                1000000033,
-                1000000087,
-                1000000093,
-                1000000097,
-                1000000103,
-                1000000123,
-                1000000181,
-                1000000207,
-                1000000223,
-                1000000241,
-                1000000271,
-                1000000289,
-                1000000297,
-            ],
-            device=self.device,
-            dtype=torch.int64,
-        )
+    @property
+    def generators(self) -> torch.Tensor:
+        if self._generators_t is None:
+            self._generators_t = torch.tensor(self.gens_np, device=self.device, dtype=torch.float32)
+        return self._generators_t
+
+    @property
+    def init_a(self) -> torch.Tensor:
+        if self._init_a_t is None:
+            self._init_a_t = torch.tensor(self.init_a_np, device=self.device, dtype=torch.float32)
+        return self._init_a_t
+
+    @property
+    def init_b(self) -> torch.Tensor:
+        if self._init_b_t is None:
+            self._init_b_t = torch.tensor(self.init_b_np, device=self.device, dtype=torch.float32)
+        return self._init_b_t
+
+    @property
+    def target_mask(self) -> torch.Tensor:
+        if self._target_mask_t is None:
+            self._target_mask_t = torch.tensor(
+                self.target_mask_np, device=self.device, dtype=torch.float32
+            )
+        return self._target_mask_t
+
+    @property
+    def inv_table(self) -> torch.Tensor:
+        if self._inv_table_t is None:
+            self._inv_table_t = torch.tensor(
+                self.inv_table_np, device=self.device, dtype=torch.long
+            )
+        return self._inv_table_t
+
+    @property
+    def idempotent_mask(self) -> torch.Tensor:
+        if self._idempotent_mask_t is None:
+            self._idempotent_mask_t = torch.tensor(
+                self._idempotent_list, device=self.device, dtype=torch.bool
+            )
+        return self._idempotent_mask_t
+
+    @property
+    def proj_matrix(self) -> torch.Tensor:
+        if self._proj_matrix_t is None:
+            g_rng = torch.Generator(device="cpu").manual_seed(42)
+            r_cpu = torch.randn(
+                (self.hash_m, self.dim * self.dim), generator=g_rng, dtype=torch.float32
+            )
+            r_cpu = r_cpu / torch.norm(r_cpu, dim=-1, keepdim=True).clamp_min(1e-6)
+            self._proj_matrix_t = r_cpu.to(self.device)
+        return self._proj_matrix_t
+
+    @property
+    def hash_primes(self) -> torch.Tensor:
+        if self._hash_primes_t is None:
+            self._hash_primes_t = torch.tensor(
+                [
+                    1000000007,
+                    1000000009,
+                    1000000021,
+                    1000000033,
+                    1000000087,
+                    1000000093,
+                    1000000097,
+                    1000000103,
+                    1000000123,
+                    1000000181,
+                    1000000207,
+                    1000000223,
+                    1000000241,
+                    1000000271,
+                    1000000289,
+                    1000000297,
+                ],
+                device=self.device,
+                dtype=torch.int64,
+            )
+        return self._hash_primes_t
 
     def compute_projected_hashes(self, mat_a: torch.Tensor, mat_b: torch.Tensor) -> torch.Tensor:
         """
@@ -244,85 +401,10 @@ class CayleySearchSwarm:
         timeout: float = 30.0,
         console: Console | None = None,
     ) -> tuple[bool, list[int], float, dict[str, Any]]:
-        import ctypes
-
-        class CudaProblemConfig(ctypes.Structure):
-            _fields_ = [
-                ("dim", ctypes.c_int),
-                ("num_generators", ctypes.c_int),
-                ("transform_type", ctypes.c_int),
-                ("loss_mode", ctypes.c_int),
-                ("algebra_type", ctypes.c_int),
-                ("target_rank", ctypes.c_int),
-                ("base_norm", ctypes.c_float),
-                ("init_a", ctypes.POINTER(ctypes.c_float)),
-                ("init_b", ctypes.POINTER(ctypes.c_float)),
-                ("target_mask", ctypes.POINTER(ctypes.c_float)),
-                ("generators", ctypes.POINTER(ctypes.c_float)),
-                ("gen_invs", ctypes.POINTER(ctypes.c_float)),
-                ("inverse_table", ctypes.POINTER(ctypes.c_int)),
-                ("idempotent_mask", ctypes.POINTER(ctypes.c_uint8)),
-                ("init_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
-                ("gen_vecs_u8", ctypes.POINTER(ctypes.c_uint8)),
-                ("init_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
-                ("gen_vecs_u16", ctypes.POINTER(ctypes.c_uint16)),
-                ("target_vec_u8", ctypes.POINTER(ctypes.c_uint8)),
-                ("target_vec_u16", ctypes.POINTER(ctypes.c_uint16)),
-                ("num_envs", ctypes.c_int),
-            ]
-
-        class CudaSwarmStats(ctypes.Structure):
-            _fields_ = [
-                ("depth_reached", ctypes.c_int),
-                ("total_nodes_expanded", ctypes.c_longlong),
-                ("duration_sec", ctypes.c_double),
-                ("throughput_m_sps", ctypes.c_double),
-                ("min_defect", ctypes.c_float),
-                ("solved", ctypes.c_int),
-                ("winning_word_len", ctypes.c_int),
-                ("plateau_detected_steps", ctypes.c_int),
-                ("plateau_min_variance", ctypes.c_float),
-                ("adaptive_reseed_count", ctypes.c_int),
-                ("horizon_extended", ctypes.c_int),
-                ("stratum_flushes", ctypes.c_int),
-                ("num_envs", ctypes.c_int),
-                ("winning_env_id", ctypes.c_int),
-            ]
-
-        lib_path = Path("build/lib/libserrex_cuda_swarm.so").resolve()
-        lib = ctypes.CDLL(str(lib_path))
-
-        lib.serrex_cuda_swarm_create.argtypes = [
-            ctypes.POINTER(CudaProblemConfig),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_float,
-            ctypes.c_float,
-        ]
-        lib.serrex_cuda_swarm_create.restype = ctypes.c_void_p
-
-        lib.serrex_cuda_swarm_search.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_float,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(CudaSwarmStats),
-        ]
-        lib.serrex_cuda_swarm_search.restype = ctypes.c_int
-
-        lib.serrex_cuda_swarm_auto_scale.argtypes = [
-            ctypes.POINTER(CudaProblemConfig),
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_int),
-        ]
-        lib.serrex_cuda_swarm_auto_scale.restype = ctypes.c_int
-
-        lib.serrex_cuda_swarm_destroy.argtypes = [ctypes.c_void_p]
-        lib.serrex_cuda_swarm_destroy.restype = None
+        lib = _get_cuda_lib()
 
         # Prepare contiguous numpy arrays and keep references alive
-        cfg = CudaProblemConfig()
+        cfg = _CudaProblemConfig()
         cfg.dim = self.dim
         cfg.num_generators = self.num_generators
         cfg.transform_type = self.transform_type
@@ -371,6 +453,8 @@ class CayleySearchSwarm:
             cfg.target_vec_u16 = None
 
         cfg.num_envs = self.num_envs
+        cfg.archive_ratio = self.archive_ratio
+        cfg.stagnation_limit = self.stagnation_limit
 
         if self.auto_scale:
             out_e = ctypes.c_int(self.num_envs)
@@ -389,9 +473,13 @@ class CayleySearchSwarm:
         if console is not None:
             name = self.spec_data.get("name", "serrex_problem")
             engine_str = (
-                "Vectorized Transition Vectors"
+                "Warp-Cooperative Transition Vectors"
                 if self.transform_type == TRANSFORM_DISCRETE_VECTOR
-                else "Tensor Core Zero-Copy"
+                else (
+                    "Warp-Cooperative Matrix FP32"
+                    if self.dim in (8, 16)
+                    else "cuBLAS Batched Matrix FP32"
+                )
             )
             console.print(
                 f"[bold cyan][cayley-cuda][/bold cyan] Launching 100% Native CUDA Swarm on [bold green]{name}[/bold green] "
@@ -411,10 +499,15 @@ class CayleySearchSwarm:
         try:
             alloc_word_capacity = int(self.max_depth * 1.5 + 16)
             out_word = (ctypes.c_int * alloc_word_capacity)()
-            stats = CudaSwarmStats()
+            stats = _CudaSwarmStats()
 
             res = lib.serrex_cuda_swarm_search(
-                ctx, self.max_depth, float(timeout), out_word, ctypes.byref(stats)
+                ctx,
+                self.max_depth,
+                float(timeout),
+                out_word,
+                alloc_word_capacity,
+                ctypes.byref(stats),
             )
 
             solved = bool(res)
@@ -484,13 +577,9 @@ class CayleySearchSwarm:
         Executes the Cayley Graph Search loop exclusively on the Native CUDA Swarm.
         Expands hundreds of millions of nodes per second until goal discovery or search budget exhaustion.
         """
-        cuda_lib = Path("build/lib/libserrex_cuda_swarm.so")
-        if not cuda_lib.exists():
-            raise RuntimeError(
-                f"Serrex native CUDA library not found at '{cuda_lib}'. Run 'make cuda_swarm' first."
-            )
         if self.device.type != "cuda":
             raise RuntimeError(
                 "CayleySearchSwarm requires a CUDA-enabled GPU. Python CPU search is disabled."
             )
+        _get_cuda_lib()
         return self._search_native_cuda(timeout=timeout, console=console)

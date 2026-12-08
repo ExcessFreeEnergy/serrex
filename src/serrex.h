@@ -132,16 +132,18 @@ typedef struct {
     const float* init_b;            // (dim, dim) initial auxiliary matrix (if conjugacy pair)
     const float* target_mask;       // (dim, dim) target matrix or subspace projector
     const float* generators;        // (num_generators * dim * dim) stacked generator matrices
-    const float* gen_invs;          // (num_generators * dim * dim) stacked inverse generators (optional)
+    const float* gen_invs;          // (num_generators * dim * dim) optional explicit inverse matrices (used in conjugacy mode if provided)
     const int* inverse_table;       // (num_generators) inverse mapping table: G_inv[k] (255 if none)
     const uint8_t* idempotent_mask; // (num_generators) boolean mask: 1 if G_k^2 = G_k
     const uint8_t* init_vec_u8;     // (dim) initial transition vector (if d <= 256)
     const uint8_t* gen_vecs_u8;     // (num_generators * dim) stacked generator transition vectors (d <= 256)
-    const uint16_t* init_vec_u16;   // (dim) initial transition vector (if d > 256)
-    const uint16_t* gen_vecs_u16;   // (num_generators * dim) stacked generator transition vectors (d > 256)
+    const uint16_t* init_vec_u16;   // (dim) reserved for d > 256 transition vectors (not yet supported on GPU)
+    const uint16_t* gen_vecs_u16;   // (num_generators * dim) reserved for d > 256 transition vectors (not yet supported on GPU)
     const uint8_t* target_vec_u8;   // (dim) target transition vector (if d <= 256)
-    const uint16_t* target_vec_u16; // (dim) target transition vector (if d > 256)
+    const uint16_t* target_vec_u16; // (dim) reserved for d > 256 target vectors (not yet supported on GPU)
     int num_envs;                   // Number of parallel search environments E (default 1)
+    float archive_ratio;            // Reseed fraction on plateau (<= 0 uses default 0.20f)
+    int stagnation_limit;           // Consecutive stagnant depths before reseed (<= 0 uses default 3)
 } CudaProblemConfig;
 
 // ---------------------------------------------------------------------------
@@ -191,6 +193,7 @@ int serrex_cuda_swarm_search(
     int max_steps,
     float timeout_sec,
     int* out_word,
+    int out_word_capacity,
     CudaSwarmStats* out_stats
 );
 

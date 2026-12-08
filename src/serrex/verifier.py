@@ -458,31 +458,20 @@ def verify_counterexample_obstruction(
             geom_sum = compute_geom_mult(a0 + b0)
             total_geom_mult = min(geom_a, geom_b, geom_sum)
 
-            # Graph adjacency / chromatic obstruction check (including embedded graph minors with diagonal coordinate padding)
-            off_adj = a0 - np.diag(np.diag(a0))
-            active_rows = np.any(np.abs(off_adj) > 1e-4, axis=1)
-            active_diag_zero = bool(
-                np.any(active_rows) and np.allclose(np.diag(a0)[active_rows], 0.0, atol=1e-4)
-            )
-            is_adj = (
-                active_diag_zero
-                and np.allclose(off_adj, off_adj.T)
-                and np.any(off_adj > 1e-4)
-                and np.all(
-                    np.isclose(off_adj, 0.0, atol=1e-4) | np.isclose(off_adj, 1.0, atol=1e-4)
-                )
-            )
-            hoffman_bound = 0.0
-            lmin = 0.0
-            lmax = 0.0
-            if is_adj:
-                eigs_off = np.linalg.eigvals(off_adj)
-                lmin = float(np.min(np.real(eigs_off)))
-                lmax = float(np.max(np.real(eigs_off)))
-                if lmin < -1e-4:
-                    hoffman_bound = 1.0 - lmax / lmin
+            # Algebraic field extension check: matrix has rational entries (q * A in Z) but irrational algebraic spectrum.
+            # Only valid if ALL discrete generators also live in GL(d, Q).
+            raw_gens = spec.get("generators")
+            all_gens_rational = True
+            if raw_gens:
+                for g_raw in raw_gens:
+                    g_arr = np.asarray(g_raw, dtype=np.float64)
+                    if not any(
+                        np.allclose(q * g_arr, np.round(q * g_arr), atol=1e-4)
+                        for q in [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
+                    ):
+                        all_gens_rational = False
+                        break
 
-            # Algebraic field extension check: matrix has rational entries (q * A in Z) but irrational algebraic spectrum
             is_rational_mat = any(
                 np.allclose(q * a0, np.round(q * a0))
                 for q in [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64]
@@ -495,7 +484,7 @@ def verify_counterexample_obstruction(
                 )
                 for e in eigs_a
             )
-            is_irrational = is_rational_mat and has_irrational_eigs
+            is_irrational = all_gens_rational and is_rational_mat and has_irrational_eigs
 
             if total_geom_mult < dim:
                 refuted = True
@@ -513,20 +502,6 @@ def verify_counterexample_obstruction(
                 )
                 proof_lines.append(
                     "Because off-diagonal elements cannot vanish under similarity transformations, simultaneous diagonalization is mathematically impossible."
-                )
-
-            elif is_adj and hoffman_bound > 1.99:
-                refuted = True
-                obstruction_type = "HOFFMAN_CHROMATIC_OBSTRUCTION"
-                analytical_min_loss = abs(lmin) / base_norm
-                proof_lines.append(
-                    f"Graph adjacency spectrum has extremal eigenvalues: lambda_max = {lmax:.4f}, lambda_min = {lmin:.4f}."
-                )
-                proof_lines.append(
-                    f"By Hoffman's Bound on Graph Chromatic Numbers (1970), chi(G) >= 1 - lambda_max / lambda_min = {hoffman_bound:.2f}."
-                )
-                proof_lines.append(
-                    "Spectral lower bound prevents reduction to independent 3-partite block-diagonal form."
                 )
 
             elif is_irrational:
@@ -555,15 +530,20 @@ def verify_counterexample_obstruction(
         c_pow_norm = float(np.linalg.norm(np.linalg.matrix_power(comm, dim)))
 
         eigs_a = np.linalg.eigvals(a0)
-        max_imag = float(np.max(np.abs(np.imag(eigs_a))))
+        eigs_b = np.linalg.eigvals(b0)
+        max_imag_a = float(np.max(np.abs(np.imag(eigs_a))))
+        max_imag_b = float(np.max(np.abs(np.imag(eigs_b))))
+        max_imag = max(max_imag_a, max_imag_b)
 
         if max_imag > 1e-2:
             refuted = True
             obstruction_type = "COMPLEX_SPECTRUM_OBSTRUCTION"
             analytical_min_loss = max_imag / base_norm
-            eig_str = ", ".join(f"{z.real:+.4f}{z.imag:+.4f}i" for z in eigs_a)
+            offending_name = "A" if max_imag_a >= max_imag_b else "B"
+            offending_eigs = eigs_a if max_imag_a >= max_imag_b else eigs_b
+            eig_str = ", ".join(f"{z.real:+.4f}{z.imag:+.4f}i" for z in offending_eigs)
             proof_lines.append(
-                f"Candidate matrix A has non-real complex conjugate eigenvalues: [{eig_str}]."
+                f"Candidate matrix {offending_name} has non-real complex conjugate eigenvalues: [{eig_str}]."
             )
             proof_lines.append(
                 "By Lie's Theorem and the Jordan-Chevalley decomposition, upper-triangularization over R "
@@ -590,7 +570,7 @@ def verify_counterexample_obstruction(
                 "Simultaneous triangularization under SL(d, R) conjugacy is mathematically impossible."
             )
 
-    # Archetype 2: Symplectic Invariant Recovery
+    # Archetype 2: Symplectic Invariant Recovery / Word Problem
     elif loss_mode == LOSS_SYMPLECTIC_IDENTITY:
         det_a = float(np.linalg.det(a0))
         n = dim // 2
@@ -599,18 +579,28 @@ def verify_counterexample_obstruction(
         omega[n:, :n] = -np.eye(n, dtype=np.float64)
 
         symp_defect = float(np.linalg.norm(a0.T @ omega @ a0 - omega))
+        raw_gens = spec.get("generators")
+        if raw_gens:
+            gen_mats = [np.asarray(g, dtype=np.float64) for g in raw_gens]
+            all_gens_det_one = all(abs(float(np.linalg.det(g)) - 1.0) < 1e-3 for g in gen_mats)
+            all_gens_symplectic = (dim % 2 == 0) and all(
+                float(np.linalg.norm(g.T @ omega @ g - omega)) < 1e-3 for g in gen_mats
+            )
+        else:
+            all_gens_det_one = True
+            all_gens_symplectic = dim % 2 == 0
 
-        if abs(det_a - 1.0) > 1e-3:
+        if all_gens_det_one and abs(det_a - 1.0) > 1e-3:
             refuted = True
             obstruction_type = "DETERMINANT_INVARIANT_MISMATCH"
             analytical_min_loss = abs(det_a - 1.0)
             proof_lines.append(
-                f"Initial matrix det(S_0) = {det_a:.6f} != 1.0. All generators G in Sp(2n, R) have det(G) = 1.0."
+                f"Initial matrix det(S_0) = {det_a:.6f} != 1.0. All generators G have det(G) = 1.0."
             )
             proof_lines.append(
-                "Multiplication by symplectic generators preserves determinant: det(G S) = det(S) != 1.0. Geodesic reduction to I is impossible."
+                "Multiplication by unimodular generators preserves determinant: det(G S) = det(S) != 1.0. Geodesic reduction to I is impossible."
             )
-        elif symp_defect > 1e-4:
+        elif all_gens_symplectic and symp_defect > 1e-4:
             refuted = True
             obstruction_type = "SYMPLECTIC_METRIC_VIOLATION_OBSTRUCTION"
             analytical_min_loss = symp_defect / base_norm

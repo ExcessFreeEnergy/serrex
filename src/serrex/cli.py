@@ -93,7 +93,7 @@ def solve_single_problem(
             console.print(f"      Generated C struct: [magenta]{c_path}[/magenta]")
         else:
             console.print(
-                f"      GPU Native Descriptor (Dim {dim} > 16; executed exclusively via CUDA Tensor Cores)"
+                f"      GPU Native Descriptor (Dim {dim} > 16; executed via Native CUDA Swarm)"
             )
 
     horizon_val = getattr(args, "horizon", None)
@@ -384,7 +384,7 @@ def bench_command(args):
 
     console.print(
         Panel.fit(
-            f"[bold cyan]PROJECT SERREX: Cayley Graph Search Swarm Tensor Core Benchmark[/bold cyan]\n"
+            f"[bold cyan]PROJECT SERREX: Cayley Graph Search Swarm CUDA Benchmark[/bold cyan]\n"
             f"Dim (d): [bold green]{dim}[/bold green] | Generators (K): [bold yellow]{num_gens}[/bold yellow] | Beam Width (B): [bold magenta]{beam_width:,}[/bold magenta] | Device: [bold cyan]{device}[/bold cyan]",
             border_style="cyan",
         )
@@ -452,14 +452,14 @@ def bench_command(args):
     table.add_column("MNPS", style="bold green")
 
     table.add_row(
-        "Tensor Core GEMM Branching",
+        "PyTorch Batched GEMM Branching",
         f"{total_gemm_expansions:,}",
         f"{elapsed_gemm:.3f} s",
         f"{gemm_sps:,.0f} expansions/s",
         f"{gemm_sps / 1e6:.2f} M/s",
     )
     table.add_row(
-        "End-to-End Swarm Search (GEMM+Hash+Prune)",
+        "End-to-End CUDA Swarm Search",
         f"{total_swarm_expansions:,}",
         f"{elapsed_swarm:.3f} s",
         f"{swarm_sps:,.0f} expansions/s",
